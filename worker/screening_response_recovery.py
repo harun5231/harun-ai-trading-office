@@ -286,6 +286,8 @@ PROVIDER_ERROR_KIND = 'NATIVE_SCREENING_TERMINAL_PROVIDER_ERROR_V1'
 PROVIDER_ERROR_TERMINAL = 'REJECTED_PROVIDER_ERROR'
 PROVIDER_ERROR_REASON = 'NEUROBRO_WEB_PROCESSING_FAILED'
 PROVIDER_ERROR_BACKOFF = (60, 120, 240, 480, 900)
+SCREENING_DATA_REFUSAL = 'DIALOGUE_PRICE_PROPOSAL_REFUSED'
+SCREENING_DATA_RETRY = 'NEUROBRO_SCREENING_DATA_UNAVAILABLE_RETRY_PENDING'
 SCREENING_HISTORY_SEARCH = 'NATIVE_SCREENING_HISTORY_SEARCH_V1'
 UNKNOWN_NOEXEC = 'SCREENING_UNKNOWN_NOEXEC_V1'
 UNKNOWN_TERMINAL = 'SCREENING_OUTCOME_UNKNOWN_NOEXEC'
@@ -1374,8 +1376,23 @@ def _ended_screening_return(proof, payload, created, *, max_age):
             and inner == prefix + [('neurobro_reply.py', name)
                 for name in ('screening_interpretation', '_screening_json_choices', '_public_json_tail', '_explanation_scope')])
     elif chain[1]['class'] == 'DialogueError':
-        _require(chain[1]['reason'] == 'DIALOGUE_MODEL_UNAVAILABLE' and 'gate_failure' not in value
+        _require(chain[1]['reason'] in ('DIALOGUE_MODEL_UNAVAILABLE', SCREENING_DATA_REFUSAL)
+            and 'gate_failure' not in value
             and inner == prefix + [('dialogue_client.py', 'request'), ('dialogue_client.py', '_request')])
+        if chain[1]['reason'] == SCREENING_DATA_REFUSAL:
+            from agent.neurobro_reply import ReplyIncomplete, _json_tail, _TECHNICAL
+            _require(value['phase'] == 'INITIAL'
+                and proof.get('room_initial_state') == 'BOUND'
+                and proof['room_witness'].get('journal_url_matches') is True
+                and not proof['review_receipts']
+                and chain[1]['message_sha256'] == _sha(SCREENING_DATA_REFUSAL)
+                and chain[1]['message_characters'] == len(SCREENING_DATA_REFUSAL))
+            try:
+                summary = _json_tail(rows[-1]['text'], preserve_keys=True)
+            except ReplyIncomplete:
+                raise Review('SCREENING_RESPONSE_RECOVERY_UNVERIFIED') from None
+            _require(summary is not None and summary[0] == {'SYMBOLS': []}
+                and _TECHNICAL.search(summary[1]) is not None)
     else:
         gate = value.get('gate_failure')
         _require(chain[1]['class'] == 'OutcomeUnknown' and chain[1]['reason'] is None
@@ -1495,15 +1512,19 @@ def _retire_ended_screening(provider, envelope, payload, before, *, index, count
         disposition='TECHNICAL_REPLY_RECEIVED' if _TECHNICAL.search(proof['rows'][-1]['text']) else 'REPLY_RECEIVED',
         failure_sha256=proof['screening_ended_return']['sha256'], max_age=max_age,
         preimage_sha256=_sha(_wire(before)))
-    raw = _wire(sealed); data = json.loads(cycle['data'])
+    data_refusal = ended['chain'][1]['reason'] == SCREENING_DATA_REFUSAL
+    data = json.loads(cycle['data'])
     data.update(screen=index, replacement_due=count)
     if index: data['replacements'] += 1
     db.execute('BEGIN IMMEDIATE')
     try:
         _require(permitted() is True and _snapshot(db, operation, cycle['id']) == before, 'RESEARCH_PAUSED')
         _require(not db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?', (operation,)).fetchone())
-        if ended['chain'][1]['class'] == 'ReplyIncomplete':
+        if ended['chain'][1]['class'] == 'ReplyIncomplete' or data_refusal:
             _screening_no_descendants(db, operation, cycle['id'], data['seen'])
+        if data_refusal:
+            sealed['retirement']['retry_not_before'] = _screening_data_retry_not_before(db, operation, current)
+        raw = _wire(sealed)
         _require(db.execute('SELECT 1 FROM screening_response_recoveries WHERE operation=?', (operation,)).fetchone() is None)
         db.execute('INSERT INTO screening_response_recoveries VALUES(?,?,?,?,?,?,?,?)',
             (operation, payload['request_sha256'], _sha(raw), raw, _wire(before), 'NOEXEC', current, current))
@@ -1526,8 +1547,8 @@ def _sealed_ended_screening(db, journal, body, request_hash):
     from agent.neurobro_reply import _TECHNICAL
     envelope = json.loads(journal['proof']); before = json.loads(journal['preimage'])
     retirement = envelope.get('retirement'); operation = body['operation']
-    _require(type(retirement) is dict and set(retirement) == {'kind', 'canonical_result',
-        'disposition', 'failure_sha256', 'max_age', 'preimage_sha256'}
+    fields = {'kind', 'canonical_result', 'disposition', 'failure_sha256', 'max_age', 'preimage_sha256'}
+    _require(type(retirement) is dict and set(retirement) in (fields, fields | {'retry_not_before'})
         and retirement['kind'] == ENDED_NOEXEC and retirement['canonical_result'] is False
         and retirement['preimage_sha256'] == _sha(journal['preimage'])
         and journal['phase'] == 'NOEXEC' and journal['request_sha256'] == request_hash
@@ -1544,6 +1565,11 @@ def _sealed_ended_screening(db, journal, body, request_hash):
         and before['research_browser_responses'] is None)
     proof, ended, stale = _validate_ended_screening(envelope, {**body, 'request_sha256': request_hash},
         api['created'], max_age=retirement['max_age'], now=journal['created'], retained=True)
+    if ended['chain'][1]['reason'] == SCREENING_DATA_REFUSAL:
+        _require(retirement.get('retry_not_before') == _screening_data_retry_not_before(
+            db, operation, journal['created']))
+    else:
+        _require('retry_not_before' not in retirement)
     _require(stale and retirement['failure_sha256'] == proof['screening_ended_return']['sha256']
         and retirement['disposition'] == ('TECHNICAL_REPLY_RECEIVED'
             if _TECHNICAL.search(proof['rows'][-1]['text']) else 'REPLY_RECEIVED')
@@ -1553,6 +1579,25 @@ def _sealed_ended_screening(db, journal, body, request_hash):
         and _row(db, 'research_browser_responses', 'operation', operation) is None
         and not db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?', (operation,)).fetchone())
     return before, envelope
+
+
+def _screening_data_retry_not_before(db, operation, current):
+    # Allow one retry after a new 15m market-data window. Consecutive no-data
+    # replies wait through the next WIB reset to avoid spending site quota on
+    # the same failed request. A real decision breaks that streak.
+    retry = current + PROVIDER_ERROR_BACKOFF[-1]
+    previous = db.execute('''SELECT r.* FROM robot_jobs j
+        LEFT JOIN screening_response_recoveries r ON r.operation=j.operation
+        WHERE j.kind='SCREENING' AND j.rowid < (SELECT rowid FROM robot_jobs WHERE operation=?)
+        ORDER BY j.rowid DESC LIMIT 1''', (operation,)).fetchone()
+    if previous is None or previous['phase'] != 'NOEXEC':
+        return retry
+    _require(previous['proof_sha256'] == _sha(previous['proof']))
+    retirement = json.loads(previous['proof']).get('retirement', {})
+    if retirement.get('kind') == ENDED_NOEXEC and 'retry_not_before' in retirement:
+        wib = datetime.fromtimestamp(current, ZoneInfo('Asia/Jakarta'))
+        retry = max(retry, (wib.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).timestamp())
+    return retry
 
 
 def _duplicate_screening_source(envelope, payload, created, *, catalog, max_age, now, retained=False):
@@ -2182,7 +2227,7 @@ def received_screening_replacement_due(db, cycle_id, data, *, _cycle=None):
             if index: expected_data['replacements'] += 1
             cycle = _row(db, 'robot_cycles', 'id', cycle_id) if _cycle is None else _cycle
             _require(data == expected_data and json.loads(cycle['data']) == data and cycle['state'] == 'ACTIVE')
-            return due
+            return due if time.time() >= envelope['retirement'].get('retry_not_before', 0) else 0
         api = _row(db, 'api_requests', 'operation', operation); job = _row(db, 'robot_jobs', 'operation', operation)
         cycle = _row(db, 'robot_cycles', 'id', cycle_id) if _cycle is None else _cycle
         receipt = _row(db, 'research_browser_responses', 'operation', operation)
@@ -2534,8 +2579,18 @@ def _resume_unknown_cooldown(coordinator, today, account):
     if row is None:
         return None
     journal = _row(db, 'screening_response_recoveries', 'operation', row['operation'])
-    if (journal is None or journal['phase'] != 'NOEXEC'
-            or json.loads(journal['proof']).get('retirement', {}).get('kind') != UNKNOWN_NOEXEC):
+    if journal is None or journal['phase'] != 'NOEXEC':
+        return None
+    retirement = json.loads(journal['proof']).get('retirement', {})
+    kind = retirement.get('kind')
+    if kind == ENDED_NOEXEC and 'retry_not_before' in retirement:
+        body, request_hash, _ = stored_screening_request(db, row['operation'])
+        _, envelope = _sealed_ended_screening(db, journal, body, request_hash)
+        if time.time() < envelope['retirement']['retry_not_before']:
+            return coordinator.store.report('WAITING', account, wait_reason=(
+                SCREENING_DATA_RETRY if coordinator.allowed(today) else coordinator.pause_reason()))
+        return None
+    if kind != UNKNOWN_NOEXEC:
         return None
     body, request_hash, match = stored_screening_request(db, row['operation'])
     _, retirement = _sealed_unknown_screening(db, journal, body, request_hash, match)
@@ -2669,6 +2724,10 @@ def resume_uncertain_screening(coordinator, today, account):
             'WAITING', account, wait_reason='SCREENING_UNKNOWN_REPLACEMENT_PENDING')
     if state == RECEIVED_INELIGIBLE_TERMINAL:
         return coordinator.store.report('WAITING', account, wait_reason='SCREENING_INELIGIBLE_REPLACEMENT_PENDING')
+    if state == RECEIVED_TERMINAL:
+        cooldown = _resume_unknown_cooldown(coordinator, today, account)
+        if cooldown is not None:
+            return cooldown
     return coordinator.store.report('WAITING', account, wait_reason=(
         'SCREENING_HOLD_REPLACEMENT_PENDING' if held else
         'SCREENING_RECEIVED_STALE_REPLACEMENT_PENDING' if phase == 'NOEXEC' else 'SCREENING_RECEIVED_RESUME_PENDING'))
