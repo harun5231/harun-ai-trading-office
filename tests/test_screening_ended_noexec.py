@@ -310,6 +310,95 @@ class EndedScreeningTests(unittest.TestCase):
         self.assertEqual(self.recover(), 'NOEXEC'); self.assert_sealed()
         self.assertEqual(json.loads(self.row('screening_response_recoveries')['proof'])['retirement']['disposition'], 'REPLY_RECEIVED')
 
+    def unavailable_screening_data(self):
+        self.technical_initial()
+        proof = self.envelope['observation']
+        proof['rows'] = proof['rows'][:2]
+        proof['rows'][-1]['text'] = (
+            'Saya belum bisa memilih satu coin dengan dasar yang bisa diverifikasi: data Binance USD-M '
+            'terkini untuk momentum, volume, indikator teknikal, dan funding tidak tersedia dalam bahan '
+            'yang saya terima. Saya tidak akan menyebut BCHUSDT sebagai kandidat tanpa bukti pasar.\n\n'
+            'COIN: belum dipilih - belum ada data terkini untuk menilai peluangnya.\n\n{"SYMBOLS":[]}')
+        proof['review_receipts'] = []
+        self.resize_scope()
+        proof['room_initial_state'] = 'BOUND'
+        proof['room_witness']['journal_url_matches'] = True
+        ended = proof['screening_ended_return'] = failure(self.case.payload, proof['page_url'],
+            phase='INITIAL', model=True, hook=native.ANALYSIS_COMPOSE_RETURN_FAILURE_HOOK)
+        reason = recovery.SCREENING_DATA_REFUSAL
+        ended['value']['chain'][1].update(reason=reason, message_sha256=recovery._sha(reason),
+            message_characters=len(reason))
+        self.seal_unavailable_screening_data()
+
+    def seal_unavailable_screening_data(self):
+        ended = self.envelope['observation']['screening_ended_return']
+        raw = recovery._wire(ended['value'], ascii=True)
+        ended.update(sha256=recovery._sha(raw), bytes=len(raw.encode()))
+        self.seal()
+
+    def test_unavailable_screening_data_is_sealed_without_output_and_uses_persisted_cooldown(self):
+        self.unavailable_screening_data()
+        finances = self.finances()
+        self.assertEqual(self.recover(), 'NOEXEC')
+        journal = self.row('screening_response_recoveries')
+        sealed = json.loads(journal['proof'])
+        retirement = sealed['retirement']
+        self.assertEqual(retirement['disposition'], 'TECHNICAL_REPLY_RECEIVED')
+        self.assertFalse(retirement['canonical_result'])
+        retry = fixture.NOW + recovery.PROVIDER_ERROR_BACKOFF[-1]
+        self.assertEqual(retirement['retry_not_before'], retry)
+        self.assertIsNone(self.row('research_browser_responses'))
+        self.assertIsNone(self.row('api_requests')['output'])
+        self.assertEqual(self.row('api_requests')['state'], recovery.RECEIVED_TERMINAL)
+        self.assertEqual(self.row('robot_jobs')['state'], 'COMPLETE')
+        self.assertEqual(self.finances(), finances)
+        snapshot = tuple(self.db.iterdump())
+        restarted = sqlite3.connect(':memory:', isolation_level=None)
+        self.addCleanup(restarted.close)
+        restarted.row_factory = sqlite3.Row
+        self.db.backup(restarted)
+        self.case.provider.db = restarted
+        self.assertEqual(self.recover(), 'NOEXEC')
+        self.assertEqual(tuple(self.db.iterdump()), snapshot)
+        coordinator = Mock(db=self.db, neuro=self.case.provider)
+        coordinator.store.report.side_effect = lambda _, account, **kwargs: kwargs
+        data = json.loads(self.row('robot_cycles')['data'])
+        with patch.object(recovery.time, 'time', return_value=retry - 1):
+            self.assertEqual(recovery.resume_uncertain_screening(coordinator, '2026-11-29', {}),
+                {'wait_reason': recovery.SCREENING_DATA_RETRY})
+            self.assertEqual(recovery.received_screening_replacement_due(self.db, fixture.CYCLE, data), 0)
+        with patch.object(recovery.time, 'time', return_value=retry):
+            self.assertIsNone(recovery._resume_unknown_cooldown(coordinator, '2026-11-29', {}))
+            self.assertEqual(recovery.received_screening_replacement_due(self.db, fixture.CYCLE, data), 2)
+        self.db.execute('INSERT INTO robot_jobs VALUES(?,?,?,?,?,?)',
+            ('another-screening', fixture.CYCLE, 'SCREENING', None, 'PENDING', None))
+        before_rollover = datetime.fromisoformat('2026-11-28T18:00:00+07:00').timestamp()
+        self.assertEqual(recovery._screening_data_retry_not_before(self.db, 'another-screening', before_rollover),
+            datetime.fromisoformat('2026-11-29T00:00:00+07:00').timestamp())
+
+    def test_screening_data_refusal_cannot_retire_an_ambiguous_reply_or_one_with_a_descendant(self):
+        for change in ('symbols', 'no_technical_reason', 'wrong_room', 'bad_return', 'descendant'):
+            with self.subTest(change=change):
+                self.unavailable_screening_data()
+                proof = self.envelope['observation']
+                if change == 'symbols':
+                    proof['rows'][-1]['text'] = proof['rows'][-1]['text'].replace('[]', '["BCHUSDT"]')
+                elif change == 'no_technical_reason':
+                    proof['rows'][-1]['text'] = 'Pasar sedang konsolidasi.\n{"SYMBOLS":[]}'
+                elif change == 'wrong_room':
+                    proof['room_witness']['journal_url_matches'] = False
+                elif change == 'bad_return':
+                    proof['screening_ended_return']['value']['chain'][1]['message_characters'] = 0
+                else:
+                    self.db.execute('INSERT INTO robot_jobs VALUES(?,?,?,?,?,?)',
+                        (fixture.CYCLE + ':analysis-v9:BCHUSDT', fixture.CYCLE, 'ANALYSIS',
+                            'BCHUSDT', 'PENDING', '5'))
+                self.seal_unavailable_screening_data()
+                before = tuple(self.db.iterdump())
+                with self.assertRaises(Review):
+                    self.recover()
+                self.assertEqual(tuple(self.db.iterdump()), before)
+
     def test_six_owned_rows_use_each_actual_clarify_without_a_round_cap(self):
         proof = self.envelope['observation']; question = 'Apa bukti data yang benar-benar tersedia?'
         proof['review_receipts'].append(review_entry(self.case.payload, proof['rows'], question, fixture.NOW - 800))
