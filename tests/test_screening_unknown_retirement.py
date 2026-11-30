@@ -223,6 +223,56 @@ class ScreeningUnknownRetirementTests(unittest.TestCase):
         self.assertEqual(self.row('api_requests')['state'], 'NEEDS_REVIEW')
         self.assertIsNone(self.row('screening_response_recoveries'))
 
+    def test_sealed_ancestor_can_preserve_an_independent_earlier_accepted_entry(self):
+        from worker import order_gateway
+        from worker.robot_store import RobotStore
+
+        symbol = 'SANDUSDT'
+        earlier = CYCLE + ':analysis-v9:' + symbol
+        client_id = 'hao-' + '0' * 28
+        intent = {'intent_id': earlier, 'symbol': symbol, 'client_order_id': client_id}
+        stamp = lambda clock: datetime.fromtimestamp(clock, timezone.utc).isoformat()
+        result = dict(source='BINANCE_FUTURES', state='ENTRY_PENDING', symbol=symbol, filled_quantity='0.0',
+            client_order_id=client_id, order_id='123', accepted_at=stamp(CREATED-8), observed_at=stamp(CREATED+1))
+        self.db.execute('ALTER TABLE order_intents ADD COLUMN result TEXT')
+        self.db.execute('ALTER TABLE order_intents ADD COLUMN created TEXT')
+        self.db.execute("UPDATE robot_candidates SET status='ENTRY_PENDING' WHERE id=?", (earlier,))
+        self.db.execute('INSERT INTO order_intents VALUES(?,?,?,?,?,?,?)',
+            (earlier, earlier, symbol, 'ENTRY_PENDING', json.dumps(intent), json.dumps(result), stamp(CREATED-10)))
+        self.db.execute('INSERT INTO api_requests VALUES(?,?,?,?,?,?,?,?)',
+            (earlier, None, 'a' * 64, 'COMPLETE', CREATED-12, 1, '{}', None))
+
+        def check(*, admit=True):
+            kwargs = {'earlier_accepted_before': CREATED} if admit else {}
+            recovery._screening_no_descendants(self.db, OPERATION, CYCLE, self.data['seen'], **kwargs)
+
+        original = self.custody()
+        with (patch.object(self.source, 'source_evidence',
+                return_value={'source_type': self.source.BROWSER_SOURCE}) as source,
+              patch.object(RobotStore, 'verified_plan', return_value={}) as verify,
+              patch.object(order_gateway, 'build_intent', return_value=intent) as frozen):
+            check()
+            source.assert_called_once_with(self.db, earlier)
+            self.assertEqual(verify.call_args.args[0]['id'], earlier)
+            frozen.assert_called_once_with({}, earlier)
+            with self.assertRaises(Review):
+                check(admit=False)
+            self.assertEqual(self.custody(), original)
+            for field, value in (('accepted_at', stamp(CREATED)), ('source', 'UNKNOWN'),
+                    ('client_order_id', 'foreign'), ('order_id', '0'), ('filled_quantity', '1')):
+                with self.subTest(field=field), self.assertRaises(Review):
+                    self.db.execute('UPDATE order_intents SET result=? WHERE id=?',
+                        (json.dumps({**result, field: value}), earlier))
+                    check()
+            self.db.execute('UPDATE order_intents SET result=? WHERE id=?', (json.dumps(result), earlier))
+            self.db.execute("UPDATE robot_jobs SET state='PENDING' WHERE operation=?", (earlier,))
+            with self.assertRaises(Review):
+                check()
+            self.db.execute("UPDATE robot_jobs SET state='COMPLETE' WHERE operation=?", (earlier,))
+            self.db.execute("UPDATE order_intents SET state='NEEDS_REVIEW' WHERE id=?", (earlier,))
+            with self.assertRaises(Review):
+                check()
+
     def test_original_ended_return_is_retained_with_unknown_and_write_is_atomic(self):
         envelope = self.envelope()
         failure = dict(schema_version=1, operation=OPERATION, request_sha256=self.request_hash,

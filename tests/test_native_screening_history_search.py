@@ -9,6 +9,7 @@ from agent import native_received_analysis as observer
 from agent import native_received_screening as screening
 from agent.native_daily_room import DailyRoom, JOURNAL_NAME, identities, retain_prefix_snapshot
 from agent.native_prompt_composition import PromptCompositionCache
+from agent.native_screening_recovery import NATIVE_DOM_SHA256
 from tests import test_received_screening_rounds as rounds
 from tests.test_native_daily_room import History
 from tests.test_native_received_analysis import ReadBridge
@@ -120,6 +121,88 @@ class ScreeningHistorySearchTests(unittest.TestCase):
         self.assertEqual(proof['room']['day'], '2026-11-05')
         self.assertTrue(proof['operation_scope']['verified'])
         self.assertEqual(proof['screening_history_search']['outcome'], 'TARGET_OBSERVED')
+
+    def retained_terminal_predecessor(self):
+        operation = self.fixture.payload['operation'].rsplit(':', 2)[0] + ':8:1'
+        body = {key: value for key, value in self.fixture.payload.items() if key != 'request_sha256'}
+        body.update(operation=operation, marker='HARUN_' + observer.text_sha(operation)[:32])
+        prior = {**body, 'request_sha256': observer.digest(body)}
+        rendered = self.case.cache.store(prior, body['prompt'], 'b'*64)
+        prefix = self.prefix + [dict(role='user', text=rendered, attachments=[])]
+        self.bind(prefix, state='SENT')
+        self.journal = (self.case.root / JOURNAL_NAME).read_bytes()
+        anchors = identities(prefix)
+        ui = screening.terminal_body_ui(rendered + '\n15.24\n'
+            'Neurobro tidak dapat menjawab pertanyaan ini\nTanyakan apa saja\n\n'
+            'Neurobro bisa keliru. Bukan nasihat keuangan.', rendered, prior['marker'])
+        proof = dict(kind=screening.TERMINAL_ERROR_KIND, schema_version=1, operation=operation,
+            request_sha256=prior['request_sha256'], marker=prior['marker'],
+            payload_sha256=observer.native_digest(prior), native_source_sha256=NATIVE_DOM_SHA256,
+            room=dict(day='2026-11-05', room_id='a'*32, url=self.case.raw.page.url),
+            rendered_prompt_sha256=observer.text_sha(rendered), row_count=len(anchors),
+            user_row=len(anchors)-1, row_identities=anchors, user_identity_sha256=anchors[-1],
+            rows_identity_sha256=observer.native_digest(anchors),
+            prefix_identity_sha256=observer.native_digest(anchors[:-1]),
+            terminal_ui=ui, observed_at=self.epoch-5, stable_snapshot_reads=4)
+        path = self.case.root / screening.retain_terminal_error(self.case.root, proof, rendered)
+        reopened = copy.deepcopy(prefix)
+        reopened[1]['id'] = 'rehydrated-old-assistant'
+        reopened.append(dict(role='assistant', complete=True, id='late-predecessor',
+            text='{"SYMBOLS":["SOLUSDT"]}'))
+        return proof, path, reopened
+
+    def test_late_predecessor_reply_proves_only_target_absence_in_owned_room(self):
+        predecessor, _, reopened = self.retained_terminal_predecessor()
+        raw = self.case.raw
+        self.keep_only_reads(raw)
+        self.case.room.history.rooms = [('Analisis RUNE', reopened)]
+        result, proof = self.observe()
+        search = proof['screening_history_search']
+        self.assertEqual(self.case.room.history.selected, ['Analisis RUNE'])
+        self.assertEqual(result['error_count'], 0)
+        self.assertTrue(result['history_restored'])
+        self.assertGreaterEqual(raw.current, 5)
+        self.assertEqual(proof['stable_snapshot_reads'], 4)
+        self.assertEqual(search['outcome'], 'TARGET_ABSENT_AFTER_TERMINAL_ANCESTOR')
+        self.assertTrue(search['strict_prefix_verified'])
+        self.assertEqual(search['rows_count'], search['anchors_count'] + 1)
+        self.assertEqual(search['target_matches'], 0)
+        self.assertEqual(search['marker_mentions'], 0)
+        self.assertEqual(search['terminal_ancestor'], {
+            **{key: predecessor[key] for key in ('operation','request_sha256','rendered_prompt_sha256',
+                'rows_identity_sha256','user_identity_sha256')},
+            'assistant_sha256': observer.text_sha(reopened[-1]['text'])})
+        self.assertEqual(proof['rows'], [])
+        self.assertEqual(proof['operation_scope']['reason'], 'INITIAL_PROMPT_NOT_FOUND')
+        self.assertFalse(proof['operation_scope']['verified'])
+        self.assertEqual((self.case.root / JOURNAL_NAME).read_bytes(), self.journal)
+
+    def test_foreign_incomplete_or_unproved_late_tail_does_not_prove_absence(self):
+        from agent.native_screening_recovery import _room_record
+
+        _, path, reopened = self.retained_terminal_predecessor()
+        payload = self.fixture.payload
+        record = _room_record(self.case.root, payload['operation'][:10], allow_sent=True)
+        cached = self.case.cache.read(payload)
+
+        def classify(rows, url=record['url']):
+            return screening.history_target(rows, record, cached, payload, self.case.root, url, 'SENT')
+
+        for name, changed, url in (
+                ('incomplete', reopened[:-1]+[{**reopened[-1], 'complete': False}], record['url']),
+                ('extra user', reopened[:-1]+[dict(role='user', text='Unrelated user')], record['url']),
+                ('foreign', reopened, 'https://app.neurobro.ai/other'),
+                ('duplicate assistant ID', reopened[:-1]+[{**reopened[-1], 'id': reopened[1]['id']}], record['url']),
+                ('quoted target marker', reopened[:-1]+[{**reopened[-1], 'text': payload['marker']}], record['url']),
+                ('unbound marker', reopened[:-1]+[dict(role='user', text='Partial '+payload['marker'])], record['url'])):
+            with self.subTest(name=name):
+                result = classify(changed, url)
+                self.assertIsNone(result['target'])
+                self.assertNotIn('terminal_ancestor', result)
+        path.unlink()
+        result = classify(reopened)
+        self.assertIsNone(result['target'])
+        self.assertNotIn('terminal_ancestor', result)
 
     def test_historical_assistant_ids_can_rehydrate_repeatedly_during_sampling(self):
         fixture = json.loads((Path(__file__).parent / 'fixtures' /

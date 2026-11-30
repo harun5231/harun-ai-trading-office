@@ -748,7 +748,7 @@ def observe(actor, delegated, value):
             search = None
             initial_search_exhausted = False
             if screening:
-                from .native_received_screening import (HISTORY_SEARCH_KIND, claim_history_search,
+                from .native_received_screening import (HISTORY_SEARCH_KIND, TERMINAL_ANCESTOR_ABSENT, claim_history_search,
                     history_target, retained_reviewed_observation)
 
                 marker_seen = False
@@ -915,10 +915,12 @@ def observe(actor, delegated, value):
                             outcome = 'TARGET_OBSERVED'
                         elif (capture['session_observation'].get('reason') == 'CONNECTED'
                                 and not marker_seen and target is False):
-                            outcome = 'TARGET_ABSENT'
+                            outcome = TERMINAL_ANCESTOR_ABSENT if 'terminal_ancestor' in sampled else 'TARGET_ABSENT'
                         elif (capture['session_observation'].get('reason') == 'CONNECTED'
                                 and not marker_seen and initial_search_exhausted):
                             outcome = 'UNBOUND_INITIAL_EXHAUSTED'
+                    if outcome != TERMINAL_ANCESTOR_ABSENT:
+                        sampled.pop('terminal_ancestor', None)
                     search.update(sampled, outcome=outcome, finished_at=time.time())
                     capture['screening_history_search'] = search
                 if (snapshot['state']=='SENT' and capture['status']=='CONNECTED'
