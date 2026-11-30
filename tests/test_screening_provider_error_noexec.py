@@ -505,6 +505,67 @@ class TerminalProviderErrorRecoveryTests(unittest.TestCase):
         self.assertEqual(tuple(self.db.iterdump()), protected)
         self.assertEqual(c.finances(), finances)
 
+    def late_predecessor(self):
+        prior = self.operation
+        self.assertEqual(self.recover(), 'NOEXEC')
+        former = self.row('screening_response_recoveries')
+        terminal = json.loads(former['proof'])['observation']['screening_terminal_error']
+        self.next_claim(10, now=fixture.NOW + 180)
+        now = fixture.NOW + 1800
+        proof = self.envelope['observation']
+        proof.pop('screening_terminal_error')
+        room = proof['room']
+        room['anchors'] = terminal['row_identities']
+        proof.update(rows=[], row_offset=None, history_restore_attempted=True, history_restored=True,
+            observed_at=now-9, finished_at=now-1, session_observation={'reason': 'CONNECTED'},
+            room_initial_state='SENT', screening_ended_return=None, operation_scope=dict(
+                verified=False, reason='INITIAL_PROMPT_NOT_FOUND', initial_user=None, latest_user=None,
+                reply_row=None, reply_complete=False, user_rows=[], unmatched_intents=[]))
+        proof['room_witness'] = dict(native_room_matches=True,journal_url_matches=True,
+            same_loaded_room_verified=False, initial_screening_user_rows=[], followup_user_rows=[])
+        proof['screening_history_search'] = dict(kind=recovery.SCREENING_HISTORY_SEARCH, stage='SCREENING',
+            operation=self.operation, request_sha256=self.case.request_hash,
+            day=room['day'], room_id=room['room_id'],
+            rendered_prompt_sha256=proof['rendered_prompt_receipt']['rendered_sha256'],
+            started_at=now-8, finished_at=now-2, actor_owned=True, history_reselected=True,
+            strict_prefix_verified=True, journal_url_matches=True, marker_mentions=0, target_matches=0,
+            outcome=recovery.TERMINAL_ANCESTOR_ABSENT, rows_count=len(room['anchors'])+1,
+            anchors_count=len(room['anchors']), rows_sha256='e'*64, anchors_sha256=recovery._digest(room['anchors']),
+            terminal_ancestor={**{key:terminal[key] for key in ('request_sha256','rendered_prompt_sha256',
+                'rows_identity_sha256','user_identity_sha256')}, 'operation':prior, 'assistant_sha256':'f'*64})
+        key = recovery._digest({name: self.case.payload[name] for name in ('operation', 'request_sha256')})[:16]
+        self.envelope['capture_name'] = ('received-analysis-observation-' + key + '-'
+            + self.envelope['capture_sha256'] + '.json')
+        return now, former
+
+    def test_late_reply_of_sealed_predecessor_keeps_current_delivery_unknown_and_noexec(self):
+        now, former = self.late_predecessor()
+        expected = self.case.finances()
+        self.assertEqual(self.recover(self.case.seal(self.envelope), now=now), 'NOEXEC')
+        self.assertEqual(self.case.finances(), expected)
+        self.assertEqual(self.row('api_requests')['state'], recovery.UNKNOWN_TERMINAL)
+        self.assertIsNone(self.row('research_browser_responses'))
+        seal = json.loads(self.row('screening_response_recoveries')['proof'])
+        self.assertEqual(seal['retirement']['delivery_outcome'], 'UNKNOWN')
+        self.assertFalse(seal['retirement']['canonical_result'])
+        self.assertEqual(recovery._row(self.db, 'screening_response_recoveries', 'operation', former['operation']), former)
+        self.assertEqual(self.recover({'operation': self.operation, 'request_sha256': self.case.request_hash},
+            now=now+1), 'NOEXEC')
+
+    def test_late_ancestor_cannot_substitute_for_the_bound_terminal_user_or_target_marker(self):
+        now, _ = self.late_predecessor()
+        for key, value in (('marker_mentions', 1), ('rows_count', 2),
+                ('user_identity_sha256', '0'*64), ('rendered_prompt_sha256', '0'*64),
+                ('request_sha256', '0'*64), ('operation', fixture.CYCLE+':screening:8:1')):
+            with self.subTest(key=key):
+                invalid = copy.deepcopy(self.envelope)
+                search = invalid['observation']['screening_history_search']
+                destination = search if key in ('marker_mentions', 'rows_count') else search['terminal_ancestor']
+                destination[key] = value
+                with self.assertRaises(Review):
+                    self.recover(self.case.seal(invalid), now=now)
+                self.assertIsNone(self.row('screening_response_recoveries'))
+
     def test_native_coordinator_reads_terminal_research_and_next_replacement_without_touching_owned_position(self):
         self.db.execute("UPDATE order_intents SET state='POSITION_PROTECTED' WHERE id='accepted-inj'")
         self.db.execute("UPDATE robot_candidates SET status='POSITION_PROTECTED' WHERE symbol='INJUSDT'")

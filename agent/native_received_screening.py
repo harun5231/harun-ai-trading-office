@@ -35,6 +35,7 @@ RETURN_FAILURE_SOURCES=frozenset(((RETURN_FAILURE_PRODUCER,RETURN_FAILURE_HOOK),
 REVIEW_IDENTITY_KIND='NATIVE_SCREENING_RECEIVED_REVIEW_IDENTITIES_V1'
 TERMINAL_ERROR_KIND='NATIVE_SCREENING_TERMINAL_PROVIDER_ERROR_V1'
 HISTORY_SEARCH_KIND='NATIVE_SCREENING_HISTORY_SEARCH_V1'
+TERMINAL_ANCESTOR_ABSENT='TARGET_ABSENT_AFTER_TERMINAL_ANCESTOR'
 HISTORY_RETRY_SECONDS=60
 TERMINAL_BODY_CONTRACT='RENDERED_BODY_TERMINAL_SUFFIX_ID_V1'
 # Some provider error views omit the composer placeholder. That layout still
@@ -77,16 +78,23 @@ def history_target(rows, record, cached, payload, archive_root, page_url, state)
         and record['marker'] == marker and record['first_prompt_sha256'] == text_sha(
             prompt.replace('\r\n', '\n').strip()))
     marker_mentions = sum(row.get('text', '').count(marker) for row in rows if row.get('role') == 'user')
-    target = None
+    target = terminal_ancestor = None
     if full_prefix or first_send:
         if matches and marker_mentions == len(matches):
             target = True  # Duplicates remain visible for the existing refusal path.
         elif len(rows) == len(anchors) and not marker_mentions:
             target = False
-    return dict(target=target, strict_prefix_verified=full_prefix,
+        elif full_prefix and state in ('SENT', 'BOUND') and not marker_mentions:
+            terminal_ancestor = _late_terminal_ancestor(rows, record, payload, archive_root)
+            if terminal_ancestor is not None:
+                target = False
+    result = dict(target=target, strict_prefix_verified=full_prefix,
         journal_url_matches=url_matches, target_matches=len(matches),
         marker_mentions=marker_mentions, rows_count=len(rows), anchors_count=len(anchors),
         rows_sha256=native_digest(rows), anchors_sha256=native_digest(anchors))
+    if terminal_ancestor is not None:
+        result['terminal_ancestor'] = terminal_ancestor
+    return result
 
 
 def same_historical_prefix(before, after, prefix_size):
@@ -345,6 +353,63 @@ def terminal_error_proof(capture,payload,ui):
 def _terminal_error_name(day,room_id,anchors):
     from .native_received_analysis import native_digest
     return 'terminal-screening-error-'+native_digest(dict(day=day,room_id=room_id,anchors=anchors))+'.json'
+
+
+def _late_terminal_ancestor(rows, record, payload, root):
+    """Identify a single late assistant after a proved prior screening error."""
+    import os
+    from .native_chart_followup import _directory, _private_file, pairs
+    from .native_daily_room import identities
+    from .native_received_analysis import native_digest, text_sha
+    from .native_screening_recovery import NATIVE_DOM_SHA256
+
+    anchors = record['anchors']
+    if not anchors or len(rows) != len(anchors) + 1:
+        return None
+    user, assistant = rows[-2:]
+    if (user.get('role') != 'user' or user.get('attachments', []) != []
+            or identities([user]) != [anchors[-1]] or type(user.get('text')) is not str
+            or assistant.get('role') != 'assistant' or assistant.get('complete') is not True
+            or assistant.get('attachments', []) != [] or type(assistant.get('id')) is not str
+            or re.fullmatch('[A-Za-z0-9_.:-]{1,160}', assistant['id']) is None
+            or any(row.get('id') == assistant['id'] for row in rows[:-1])
+            or type(assistant.get('text')) is not str or not assistant['text'].strip()
+            or payload['marker'] in assistant['text']):
+        return None
+    name = _terminal_error_name(record['day'], record['room_id'], anchors)
+    pattern = r'(\d{4}-\d\d-\d\d:robot-v9:(?:0|[1-9]\d{0,11})):screening:(0|[1-9]\d{0,11}):[12]'
+    try:
+        directory = _directory(root)
+        try:
+            proof = json.loads(_private_file(directory, name, 8*1024*1024), object_pairs_hook=pairs)
+        finally:
+            os.close(directory)
+        old = re.fullmatch(pattern, proof['operation'])
+        new = re.fullmatch(pattern, payload['operation'])
+        expected_marker = 'HARUN_' + text_sha(proof['operation'])[:32]
+        age = proof['observed_at']
+        need(old is not None and new is not None and old[1] == new[1]
+            and int(old[2]) + 1 == int(new[2]) and proof['operation'][:10] == record['day']
+            and proof['room'] == {key:record[key] for key in ('day','room_id','url')}
+            and proof['kind'] == TERMINAL_ERROR_KIND and type(proof['schema_version']) is int
+            and proof['schema_version'] == 1 and proof['native_source_sha256'] == NATIVE_DOM_SHA256
+            and type(age) in (int, float) and math.isfinite(age) and 0 < age <= time.time()+5
+            and type(proof['stable_snapshot_reads']) is int and proof['stable_snapshot_reads'] == 4
+            and proof['row_identities'] == anchors and type(proof['row_count']) is int
+            and proof['row_count'] == len(anchors) and type(proof['user_row']) is int
+            and proof['user_row'] == len(anchors)-1
+            and proof['user_identity_sha256'] == anchors[-1]
+            and proof['rows_identity_sha256'] == native_digest(anchors)
+            and proof['prefix_identity_sha256'] == native_digest(anchors[:-1])
+            and proof['rendered_prompt_sha256'] == text_sha(user['text'])
+            and proof['marker'] == expected_marker and user['text'].count(expected_marker) == 1
+            and type(proof['request_sha256']) is str and re.fullmatch('[a-f0-9]{64}', proof['request_sha256'])
+            and proof['request_sha256'] != payload['request_sha256']
+            and valid_terminal_ui(proof['terminal_ui'], user['text'], expected_marker))
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+    return {**{key:proof[key] for key in ('operation','request_sha256','rendered_prompt_sha256',
+        'rows_identity_sha256','user_identity_sha256')}, 'assistant_sha256':text_sha(assistant['text'])}
 
 
 def retain_terminal_error(root,proof,rendered):

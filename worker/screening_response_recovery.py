@@ -292,7 +292,8 @@ SCREENING_HISTORY_SEARCH = 'NATIVE_SCREENING_HISTORY_SEARCH_V1'
 UNKNOWN_NOEXEC = 'SCREENING_UNKNOWN_NOEXEC_V1'
 UNKNOWN_TERMINAL = 'SCREENING_OUTCOME_UNKNOWN_NOEXEC'
 UNKNOWN_REASON = 'NEUROBRO_BROWSER_OUTCOME_UNKNOWN'
-UNKNOWN_HISTORY_OUTCOMES = ('TARGET_ABSENT', 'UNBOUND_INITIAL_EXHAUSTED')
+TERMINAL_ANCESTOR_ABSENT = 'TARGET_ABSENT_AFTER_TERMINAL_ANCESTOR'
+UNKNOWN_HISTORY_OUTCOMES = ('TARGET_ABSENT', 'UNBOUND_INITIAL_EXHAUSTED', TERMINAL_ANCESTOR_ABSENT)
 # The dispatch admission allows 900 seconds. Keep the existing 45-second
 # observation window as additional grace before closing an ended operation.
 UNKNOWN_DISPATCH_GRACE_SECONDS = 45
@@ -919,7 +920,31 @@ def _provider_error_cycle_data(before, *, index, count):
     return data
 
 
-def _absent_screening_history(envelope, payload, created, *, now, retained=False):
+def _terminal_ancestor_seal(db, payload, room, ancestor, created):
+    """A late assistant row can only belong to the immediately preceding sealed job."""
+    _require(db is not None and type(ancestor) is dict and set(ancestor) == {
+        'operation', 'request_sha256', 'rendered_prompt_sha256', 'rows_identity_sha256',
+        'user_identity_sha256', 'assistant_sha256'})
+    _require(all(type(ancestor[key]) is str and re.fullmatch('[a-f0-9]{64}', ancestor[key])
+        for key in ancestor if key != 'operation'))
+    current = payload['operation'].rsplit(':', 2)
+    prior = ancestor['operation']
+    _require(type(prior) is str and int(current[1]) > 0
+        and prior in (current[0] + ':' + str(int(current[1]) - 1) + ':1',
+                      current[0] + ':' + str(int(current[1]) - 1) + ':2'))
+    before_body, request_hash, _ = stored_screening_request(db, prior)
+    journal = _row(db, 'screening_response_recoveries', 'operation', prior)
+    _require(journal is not None and request_hash == ancestor['request_sha256']
+        and journal['created'] < created)
+    _, envelope = _sealed_provider_error(db, journal, before_body, request_hash)
+    terminal = envelope['observation']['screening_terminal_error']
+    _require(terminal['room'] == {key: room[key] for key in ('day', 'room_id', 'url')}
+        and terminal['row_identities'] == room['anchors']
+        and all(terminal[key] == ancestor[key] for key in (
+            'rendered_prompt_sha256', 'rows_identity_sha256', 'user_identity_sha256')))
+
+
+def _absent_screening_history(envelope, payload, created, *, now, retained=False, db=None):
     """Accept a bounded search of the owned room, never infer non-delivery."""
     from .owner_source_protocol import NEW_OPERATION_SECONDS
 
@@ -932,6 +957,7 @@ def _absent_screening_history(envelope, payload, created, *, now, retained=False
     search = proof.get('screening_history_search')
     _require(type(search) is dict and search.get('outcome') in UNKNOWN_HISTORY_OUTCOMES)
     unbound = search['outcome'] == 'UNBOUND_INITIAL_EXHAUSTED'
+    late_ancestor = search['outcome'] == TERMINAL_ANCESTOR_ABSENT
     raw = _wire(proof)
     capture_hash = envelope.get('capture_sha256')
     capture_key = _digest({key: payload[key] for key in ('operation', 'request_sha256')})[:16]
@@ -981,10 +1007,11 @@ def _absent_screening_history(envelope, payload, created, *, now, retained=False
         and cache.get('payload_sha256') == proof['payload_sha256']
         and type(cache.get('rendered_prompt')) is str and cache['rendered_prompt'].count(payload['marker']) == 1
         and cache.get('rendered_sha256') == _sha(cache['rendered_prompt']))
-    _require(type(search) is dict and set(search) == {'kind', 'operation', 'request_sha256', 'day', 'room_id',
+    search_fields = {'kind', 'operation', 'request_sha256', 'day', 'room_id',
             'rendered_prompt_sha256', 'started_at', 'finished_at', 'outcome', 'history_reselected',
             'strict_prefix_verified', 'journal_url_matches', 'target_matches', 'marker_mentions',
             'rows_count', 'anchors_count', 'rows_sha256', 'anchors_sha256', 'actor_owned', 'stage'}
+    _require(set(search) == (search_fields | {'terminal_ancestor'} if late_ancestor else search_fields)
         and search['kind'] == SCREENING_HISTORY_SEARCH and search['stage'] == 'SCREENING'
         and search['operation'] == payload['operation'] and search['request_sha256'] == payload['request_sha256']
         and search['day'] == room['day'] and search['room_id'] == room['room_id']
@@ -1007,7 +1034,10 @@ def _absent_screening_history(envelope, payload, created, *, now, retained=False
             and room.get('first_prompt_sha256') == _sha(cache['rendered_prompt'].replace('\r\n', '\n').strip()))
     else:
         _require(search['journal_url_matches'] is True
-            and search['rows_count'] == search['anchors_count'] > 0)
+            and search['anchors_count'] > 0
+            and search['rows_count'] == search['anchors_count'] + int(late_ancestor))
+        if late_ancestor:
+            _terminal_ancestor_seal(db, payload, room, search['terminal_ancestor'], created)
     observed = proof.get('observed_at'); finished = proof.get('finished_at')
     _require(all(_finite(value) for value in (created, observed, finished, now, search['started_at'], search['finished_at']))
         and 0 < created <= observed <= search['started_at'] <= search['finished_at'] <= finished <= now
@@ -1062,7 +1092,46 @@ def _unknown_screening_preimage(before, operation, request_hash, match):
     return data
 
 
-def _screening_no_descendants(db, operation, cycle_id, seen):
+def _earlier_accepted_screening_intent(db, intent_id, operation, cycle_id, accepted_before):
+    """Distinguish an existing accepted entry from descendants of this screening."""
+    from .order_gateway import build_intent
+    from .research_provider import BROWSER_SOURCE, source_evidence
+    from .robot_store import RobotStore
+
+    order = _row(db, 'order_intents', 'id', intent_id)
+    candidate = _row(db, 'robot_candidates', 'id', intent_id)
+    _require(order is not None and candidate is not None and intent_id != operation
+        and order['candidate_id'] == intent_id and order['state'] == 'ENTRY_PENDING'
+        and candidate['cycle'] == cycle_id and candidate['status'] == 'ENTRY_PENDING'
+        and order['symbol'] == candidate['symbol']
+        and intent_id == cycle_id + ':analysis-v9:' + order['symbol'])
+    analysis = db.execute('''SELECT a.created FROM robot_jobs j JOIN api_requests a ON a.operation=j.operation
+        WHERE j.operation=? AND j.cycle=? AND j.kind='ANALYSIS' AND j.state='COMPLETE'
+        AND j.symbol=? AND j.rowid < (SELECT rowid FROM robot_jobs WHERE operation=?)
+        AND a.state='COMPLETE' AND a.output IS NOT NULL''',
+        (intent_id, cycle_id, order['symbol'], operation)).fetchone()
+    _require(analysis is not None and _finite(analysis['created']) and _finite(accepted_before))
+    try:
+        intent = json.loads(order['payload'])
+        result = json.loads(order['result'])
+        created, accepted, observed = (datetime.fromisoformat(value) for value in
+            (order['created'], result['accepted_at'], result['observed_at']))
+        _require(all(stamp.tzinfo is not None for stamp in (created, accepted, observed))
+            and analysis['created'] <= created.timestamp() <= accepted.timestamp() < accepted_before
+            and accepted <= observed
+            and result['source'] == 'BINANCE_FUTURES' and result['state'] == 'ENTRY_PENDING'
+            and result['symbol'] == intent['symbol'] == order['symbol']
+            and result['client_order_id'] == intent['client_order_id']
+            and type(result['order_id']) is str and re.fullmatch(r'[1-9][0-9]{0,29}', result['order_id'])
+            and type(result['filled_quantity']) is str and re.fullmatch(r'0(?:\.0+)?', result['filled_quantity'])
+            and source_evidence(db, intent_id).get('source_type') == BROWSER_SOURCE)
+        expected = build_intent(RobotStore(db, initialize=False).verified_plan(candidate), intent_id)
+        _require(intent == expected)
+    except (AttributeError, KeyError, OverflowError, OSError, TypeError, ValueError):
+        _require(False)
+
+
+def _screening_no_descendants(db, operation, cycle_id, seen, *, earlier_accepted_before=None):
     # The request has no output and its cycle has not advanced. Any later
     # job, unaccounted candidate, or unresolved linked intent defeats that
     # proof. Older completed records and every order row stay untouched.
@@ -1071,11 +1140,14 @@ def _screening_no_descendants(db, operation, cycle_id, seen):
     candidates = db.execute('SELECT id,symbol FROM robot_candidates WHERE cycle=? OR id=?', (cycle_id, operation))
     _require(all(row['id'] == cycle_id + ':analysis-v9:' + row['symbol'] and row['symbol'] in seen
         for row in candidates))
-    _require(not db.execute('''SELECT 1 FROM order_intents i
+    blocked = db.execute('''SELECT i.id FROM order_intents i
         LEFT JOIN robot_candidates c ON c.id=i.candidate_id
         WHERE i.id=? OR i.candidate_id=? OR ((c.cycle=? OR instr(i.candidate_id,? || ':')=1)
-            AND (c.id IS NULL OR i.state NOT IN ('CLOSED','REJECTED','POSITION_PROTECTED'))) LIMIT 1''',
-        (operation, operation, cycle_id, cycle_id)).fetchone())
+            AND (c.id IS NULL OR i.state NOT IN ('CLOSED','REJECTED','POSITION_PROTECTED')))''',
+        (operation, operation, cycle_id, cycle_id))
+    for row in blocked:
+        _require(earlier_accepted_before is not None)
+        _earlier_accepted_screening_intent(db, row['id'], operation, cycle_id, earlier_accepted_before)
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='screening_interpretations'").fetchone():
         _require(not db.execute('SELECT 1 FROM screening_interpretations WHERE operation=? LIMIT 1',
             (operation,)).fetchone())
@@ -1129,7 +1201,7 @@ def _sealed_unknown_screening(db, journal, body, request_hash, match):
     _unknown_screening_preimage(before, operation, request_hash, match)
     api = before['api_requests']; job = before['robot_jobs']; cycle = before['robot_cycles']
     _absent_screening_history(envelope, {**body, 'request_sha256': request_hash}, api['created'],
-        now=journal['created'], retained=True)
+        now=journal['created'], retained=True, db=db)
     current_cycle = _row(db, 'robot_cycles', 'id', cycle['id'])
     _require(current_cycle is not None and all(current_cycle[key] == cycle[key] for key in ('id', 'day', 'entry_epoch'))
         and _row(db, 'api_requests', 'operation', operation) == {**api, 'state': UNKNOWN_TERMINAL, 'failure_code': UNKNOWN_REASON}
@@ -1143,8 +1215,9 @@ def _retire_unknown_screening(provider, envelope, payload, before, match, *, cur
     db = provider.db; operation = payload['operation']; request_hash = payload['request_sha256']
     cycle = before['robot_cycles']; api = before['api_requests']; job = before['robot_jobs']
     data = _unknown_screening_preimage(before, operation, request_hash, match)
-    proof = _absent_screening_history(envelope, payload, api['created'], now=current)
-    unbound = proof['screening_history_search']['outcome'] == 'UNBOUND_INITIAL_EXHAUSTED'
+    proof = _absent_screening_history(envelope, payload, api['created'], now=current, db=db)
+    outcome = proof['screening_history_search']['outcome']
+    unbound = outcome == 'UNBOUND_INITIAL_EXHAUSTED'
     current_day = datetime.fromtimestamp(current, ZoneInfo('Asia/Jakarta')).date().isoformat()
     _require(cycle['day'] <= current_day)
     cycle_state, replacement = _unknown_cycle_disposition(before, int(match[3]), int(match[4]), current_day, unbound=unbound)
@@ -1153,7 +1226,8 @@ def _retire_unknown_screening(provider, envelope, payload, before, match, *, cur
         _require(permitted() is True and _snapshot(db, operation, cycle['id']) == before, 'RESEARCH_PAUSED')
         _completed_stale_recovery_schema(db)
         _require(_row(db, 'screening_response_recoveries', 'operation', operation) is None)
-        _screening_no_descendants(db, operation, cycle['id'], data['seen'])
+        _screening_no_descendants(db, operation, cycle['id'], data['seen'],
+            earlier_accepted_before=api['created'] if outcome == TERMINAL_ANCESTOR_ABSENT else None)
         preimage = _wire(before)
         sealed = {**envelope, 'retirement': dict(kind=UNKNOWN_NOEXEC, delivery_outcome='UNKNOWN',
             canonical_result=False, preimage_sha256=_sha(preimage),
