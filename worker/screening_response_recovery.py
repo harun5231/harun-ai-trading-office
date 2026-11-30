@@ -2608,20 +2608,28 @@ def resume_uncertain_screening(coordinator, today, account):
     observe = getattr(coordinator.neuro, 'observe_received_screening', None)
     if not callable(observe):
         return None
-    jobs = list(coordinator.db.execute('''SELECT j.* FROM robot_jobs j JOIN api_requests a ON a.operation=j.operation
+    has_recoveries = coordinator.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='screening_response_recoveries'").fetchone()
+    # A later request can put the same cycle in NEEDS_REVIEW again. A
+    # previously sealed provider failure must not take one of the two slots
+    # used to detect conflicting recovery work.
+    unsealed_provider = '''
+        AND NOT EXISTS (SELECT 1 FROM screening_response_recoveries r
+            WHERE r.operation=j.operation AND r.request_sha256=a.body_hash AND r.phase='NOEXEC')
+        ''' if has_recoveries else ''
+    jobs = list(coordinator.db.execute(f'''SELECT j.* FROM robot_jobs j JOIN api_requests a ON a.operation=j.operation
         JOIN robot_cycles c ON c.id=j.cycle
         WHERE j.kind='SCREENING' AND a.attempts=1 AND a.output IS NULL AND (
         (j.state IN ('PENDING','NEEDS_REVIEW') AND ((a.state='NEEDS_REVIEW' AND a.failure_code IN
         ('NEUROBRO_BROWSER_OUTCOME_UNKNOWN','LOCAL_PROCESSING_FAILED')) OR a.state='PENDING')) OR
         (j.state='REQUEST_REJECTED' AND a.state='REJECTED_PROVIDER_ERROR'
-        AND a.failure_code='NEUROBRO_WEB_PROCESSING_FAILED' AND c.state='NEEDS_REVIEW' AND c.day=?))
+        AND a.failure_code='NEUROBRO_WEB_PROCESSING_FAILED' AND c.state='NEEDS_REVIEW' AND c.day=?
+        {unsealed_provider}))
         ORDER BY a.created LIMIT 2''', (today,)))
     accepted = list(coordinator.db.execute('''SELECT j.* FROM robot_jobs j JOIN api_requests a ON a.operation=j.operation
         WHERE j.kind='SCREENING' AND j.state='PENDING' AND a.state='COMPLETE'
         AND a.attempts=1 ORDER BY a.created LIMIT 2'''))
     jobs.extend(job for job in accepted if completed_screening_market_hold(coordinator.db, job['operation'])
         and job['operation'] not in {item['operation'] for item in jobs})
-    has_recoveries = coordinator.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='screening_response_recoveries'").fetchone()
     if has_recoveries:
         prepared = list(coordinator.db.execute('''SELECT j.* FROM robot_jobs j JOIN api_requests a ON a.operation=j.operation
             JOIN screening_response_recoveries r ON r.operation=j.operation WHERE j.kind='SCREENING'

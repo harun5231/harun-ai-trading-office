@@ -428,6 +428,46 @@ class TerminalProviderErrorRecoveryTests(unittest.TestCase):
         self.assertEqual(self.row('api_requests')['state'], recovery.PROVIDER_ERROR_TERMINAL)
         self.assertIsNone(self.row('research_browser_responses'))
 
+    def test_sealed_provider_errors_do_not_compete_with_the_next_unknown_screening(self):
+        original = self.operation
+        self.assertEqual(self.recover(), 'NOEXEC')
+        tables = ('api_requests', 'robot_jobs', 'research_browser_requests',
+            'screening_response_recoveries')
+        original_rows = {table: self.row(table) for table in tables}
+        finances = self.case.finances()
+        now = fixture.NOW + 160
+        for index, delay in ((10, 120), (11, 240)):
+            with self.subTest(index=index):
+                self.next_claim(index, now=now)
+                coordinator = self.coordinator()
+                with patch.object(recovery.time, 'time', return_value=now):
+                    result = recovery.resume_uncertain_screening(coordinator, fixture.DAY, {})
+                self.assertIsNotNone(result)
+                self.assertEqual(result['wait_reason'], 'NEUROBRO_WEB_PROCESSING_FAILED_RETRY_PENDING')
+                coordinator.neuro.observe_received_screening.assert_called_once_with(self.operation)
+                coordinator.market.catalog.assert_not_called()
+                self.assertEqual(self.row('api_requests')['state'], recovery.PROVIDER_ERROR_TERMINAL)
+                self.assertEqual(self.row('robot_jobs')['state'], 'REQUEST_REJECTED')
+                self.assertIsNone(self.row('research_browser_responses'))
+                seal = json.loads(self.row('screening_response_recoveries')['proof'])['retirement']
+                self.assertEqual(seal['failure_streak'], index - 8)
+                self.assertEqual(seal['retry_not_before'], now + delay)
+                self.assertEqual({table: recovery._row(self.db, table, 'operation', original)
+                    for table in tables}, original_rows)
+                self.assertEqual(self.case.finances(), finances)
+                now += delay + 100
+
+    def test_two_unresolved_screenings_do_not_choose_an_operation_to_observe(self):
+        now = fixture.NOW + 160
+        self.next_claim(10, now=now)
+        coordinator = self.coordinator()
+        rows = tuple(self.db.iterdump())
+        with patch.object(recovery.time, 'time', return_value=now):
+            self.assertIsNone(recovery.resume_uncertain_screening(coordinator, fixture.DAY, {}))
+        coordinator.neuro.observe_received_screening.assert_not_called()
+        coordinator.market.catalog.assert_not_called()
+        self.assertEqual(tuple(self.db.iterdump()), rows)
+
     def test_actual_observer_projection_is_compatible_with_worker_without_synthetic_assistant(self):
         from tests.test_native_terminal_screening_error import TerminalScreeningErrorTests
         browser = TerminalScreeningErrorTests('test_existing_observer_seals_negative_four_reads_without_assistant_or_completion')
