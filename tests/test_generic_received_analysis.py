@@ -233,6 +233,7 @@ class SentRoomCompletionObservationTests(unittest.TestCase):
         self.fixture.setUp();self.addCleanup(self.fixture.doCleanups)
         self.fixture.configure('SUIUSDT',followup=False)
         self.c=self.fixture.case;self.payload=self.fixture.payload
+        self.c.raw.session_observation = lambda: {'reason': self.c.status}
         self.names=self.fixture.names
         first_marker='HARUN_'+'e'*32
         self.c.raw.messages[0]['text']+=' '+first_marker
@@ -372,6 +373,45 @@ class SentRoomCompletionObservationTests(unittest.TestCase):
         self.assertEqual(self.row()['state'],'BOUND')
         self.assertEqual((self.c.raw.fresh_calls,self.c.raw.clicks),(0,0))
         self.assertFalse(result['operation_completed'])
+
+    def test_sent_analysis_absence_is_bound_to_a_completed_same_room_search(self):
+        self.c.raw.messages = self.c.raw.messages[:6]
+        self.c.room.history.rooms = [('Analisis RUNE', copy.deepcopy(self.c.raw.messages))]
+        result = self.invoke()
+        proof = result['observation']
+        private = json.loads((self.c.root / result['capture_name']).read_text())
+        self.assertTrue(proof['history_restore_attempted'])
+        self.assertTrue(proof['history_restored'])
+        self.assertEqual(proof['stable_snapshot_reads'], 4)
+        self.assertEqual(proof['analysis_history_absence'], {
+            'rows_count': 6, 'rows_sha256': observer.digest(private['rows']), 'marker_mentions': 0,
+        })
+        self.assertEqual(proof['rows'], [])
+        self.assertFalse(result['operation_completed'])
+        self.assertNotIn('output', result)
+        self.assertEqual(self.row(), self.before)
+        self.assertEqual((self.c.raw.fresh_calls, self.c.raw.clicks), (0, 0))
+
+    def test_sent_analysis_absence_refuses_any_prior_continuation_admission(self):
+        self.c.raw.messages = self.c.raw.messages[:6]
+        self.c.room.history.rooms = [('Analisis RUNE', copy.deepcopy(self.c.raw.messages))]
+        admission = self.c.root / ('analysis-continuation-' + 'a' * 64 + '.admitted.json')
+        admission.write_text(json.dumps({'grant': {'operation': self.payload['operation']}}))
+        admission.chmod(0o600)
+        proof = self.invoke()['observation']
+        self.assertTrue(proof['history_restored'])
+        self.assertNotIn('analysis_history_absence', proof)
+        self.assertEqual(self.row(), self.before)
+
+    def test_sent_analysis_absence_cannot_ignore_an_observed_operation_marker(self):
+        full = copy.deepcopy(self.c.raw.messages)
+        self.c.raw.messages = full[:6]
+        self.c.raw.messages[-1]['text'] += ' ' + self.payload['marker']
+        self.c.room.history.rooms = [('Analisis RUNE', full[:6])]
+        proof = self.invoke()['observation']
+        self.assertTrue(proof['history_restore_attempted'])
+        self.assertNotIn('analysis_history_absence', proof)
+        self.assertEqual(self.row(), self.before)
 
     def test_empty_sent_history_cannot_be_bound_from_title_foreign_rows_or_a_challenge(self):
         saved=copy.deepcopy(self.c.raw.messages)

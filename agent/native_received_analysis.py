@@ -689,6 +689,24 @@ def _seal_sent_room(actor, room, raw, payload, capture, snapshot, *, screening):
     capture['room_recovery']['state']='SEALED'
 
 
+def _has_analysis_continuation_admission(root, payload):
+    """Every native continuation writes an admission before it can start."""
+    directory = _directory(root)
+    try:
+        names = [name for name in os.listdir(directory) if re.fullmatch(
+            r'analysis-continuation-[a-f0-9]{64}(?:\.(?:[2-9]|[1-9][0-9]+))?\.admitted\.json', name)]
+        if len(names) > 512:
+            return True
+        for name in names:
+            raw = _private_file(directory, name, 262144)
+            grant = json.loads(raw, object_pairs_hook=pairs)['grant']
+            if grant['operation'] == payload['operation']:
+                return True
+        return False
+    finally:
+        os.close(directory)
+
+
 def observe(actor, delegated, value):
     payload = validate(value); _gate(actor)
     screening = value['action']=='SCREENING_RECEIVED_OBSERVE'
@@ -762,6 +780,8 @@ def observe(actor, delegated, value):
                 history_state, archive_root=room.store.root, prefix_identity=prefix_identity)
             restore_options = {'prefix_identity': prefix_identity}
             search = None
+            analysis_search = False
+            analysis_marker_seen = False
             initial_search_exhausted = False
             if (generic and not screening and history_state == 'BOUND'
                     and capture['status'] == 'CONNECTED' and not restore_needed
@@ -774,11 +794,25 @@ def observe(actor, delegated, value):
                 from .native_received_screening import claim_history_search
 
                 def analysis_target(candidate):
+                    nonlocal analysis_marker_seen
                     _gate(actor)
                     users = [row['text'] for row in candidate if row.get('role') == 'user']
+                    analysis_marker_seen = analysis_marker_seen or any(
+                        payload['marker'] in row.get('text', '') for row in candidate)
                     if (raw.page.url == record['url'] and users.count(cached['rendered_prompt']) == 1
                             and cached['rendered_prompt'].count(payload['marker']) == 1):
                         return True
+                    if (restore_state == 'SENT' and not analysis_marker_seen
+                            and cached['rendered_prompt'].count(payload['marker']) == 1
+                            and raw.page.url == record['url'] and record['anchors']
+                            and len(candidate) >= len(record['anchors'])
+                            and candidate[-1].get('role') == 'assistant'
+                            and candidate[-1].get('complete') is True
+                            and DailyRoom.matches(candidate, record['anchors'], binding,
+                                history_state, archive_root=room.store.root, prefix_identity=prefix_identity)):
+                        # Give restore() its full selected-room settling
+                        # window. This is only a bounded observation.
+                        return False
                     return None
 
                 def analysis_status():
@@ -787,6 +821,8 @@ def observe(actor, delegated, value):
 
                 if claim_history_search(room.store.root, payload, time.time()):
                     restore_needed = True
+                    analysis_search = True
+                    analysis_target(rows)
                     restore_options.update(target=analysis_target, check_status=analysis_status)
             if screening:
                 from .native_received_screening import (HISTORY_SEARCH_KIND, TERMINAL_ANCESTOR_ABSENT, claim_history_search,
@@ -964,6 +1000,27 @@ def observe(actor, delegated, value):
                         sampled.pop('terminal_ancestor', None)
                     search.update(sampled, outcome=outcome, finished_at=time.time())
                     capture['screening_history_search'] = search
+                if (analysis_search and capture['history_restore_attempted']
+                        and capture['history_restored'] and capture.get('room_initial_state') == 'SENT'
+                        and scope.get('reason') == 'INITIAL_PROMPT_NOT_UNIQUE'
+                        and capture['room_witness']['initial_analysis_user_rows'] == []
+                        and capture['room_witness']['native_room_matches'] is True
+                        and capture['room_witness']['journal_url_matches'] is True
+                        and not any(capture.get(key) for key in (
+                            'receipt_files', 'review_receipts', 'manual_context_receipts', 'file_tiles'))
+                        and len(capture['prepared_materials']) == 1):
+                    prepared = capture['prepared_materials'][0]['value']
+                    if (prepared.get('original_request_matches_material') is True
+                            and prepared.get('rendered_prompt_sha256') == cached['rendered_sha256']
+                            and not _has_analysis_continuation_admission(room.store.root, payload)):
+                        capture['status'] = raw.status(maintenance_allowed=lambda: False)
+                        capture['session_observation'] = copy.deepcopy(raw.session_observation())
+                        rows = stable_rows()
+                        if (capture['status'] == 'CONNECTED'
+                                and capture['session_observation'].get('reason') == 'CONNECTED'
+                                and analysis_target(rows) is False):
+                            capture['analysis_history_absence'] = dict(
+                                rows_count=len(rows), rows_sha256=digest(rows), marker_mentions=0)
                 if (snapshot['state']=='SENT' and capture['status']=='CONNECTED'
                         and scope.get('verified')is True and scope.get('reply_complete')is True):
                     _seal_sent_room(actor,room,raw,payload,capture,snapshot,screening=screening)
