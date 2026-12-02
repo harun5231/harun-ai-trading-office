@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 from agent.native_daily_room import DailyRoom, DailyRoomHistory, DailyRoomUnavailable, JOURNAL_NAME, identities, canonical, HISTORY_DIAGNOSTIC_JS, HISTORY_OLDER_UI_JS
 from agent.native_browser_hook import DelegatedDOMBridge
 from agent.native_file_upload import NativeFileTurnReader
+from agent.native_human_gate_status import HumanGateObservationUnavailable
 from tests.test_native_browser_hook import request as base_request, client, OutcomeUnknown, NotSubmitted
 
 
@@ -224,6 +225,20 @@ class DailyRoomFirstCandidateEvidenceTests(unittest.TestCase):
   self.assertEqual(room.full_turns.call_count,1)  # Original pre-selection snapshot only.
   receipt=self.evidence();self.assertFalse(receipt['rows_observed'])
   self.assertEqual(receipt['status'],'CHALLENGE_REQUIRED');self.assertEqual(receipt['disposition'],'EXCEPTION')
+  self.assertEqual((bridge.clicks,bridge.fresh_calls),(0,0))
+
+ def test_transient_gate_deadline_after_selection_keeps_waiting_for_a_verified_room(self):
+  bridge,room,binding,_=self.setup_room();owned=self.actual_rows();room.history.rooms=[('Owned',owned)]
+  original=room.history.select
+  deadline=HumanGateObservationUnavailable('HUMAN_GATE_UI_OBSERVATION_DEADLINE',{})
+  def select(*args,**kwargs):
+   original(*args,**kwargs);bridge.status=Mock(side_effect=[deadline,'CONNECTED'])
+  room.history.select=select
+  room.full_turns=Mock(wraps=room.full_turns)
+  self.assertEqual(room.restore(identities(owned),binding,'BOUND'),owned)
+  self.assertEqual(bridge.status.call_count,2)
+  self.assertEqual(room.full_turns.call_count,2)
+  self.assertEqual(room.history.selected,['Owned'])
   self.assertEqual((bridge.clicks,bridge.fresh_calls),(0,0))
 
  def test_timeout_uses_only_cached_rows_or_marks_observation_not_reached(self):
