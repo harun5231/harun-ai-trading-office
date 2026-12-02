@@ -174,6 +174,10 @@ class Error(Exception):
     __module__='playwright._impl._errors'
 
 
+class TimeoutError(Error):
+    __module__='playwright._impl._errors'
+
+
 class ObservationPage:
     def __init__(self, outcomes, clock):
         self.url='https://app.neurobro.ai/'
@@ -216,6 +220,27 @@ class PureObservationRetryTests(unittest.TestCase):
         page=self.observe([True,Error('Must not be observed')])
         self.assertIs(self.call(page),True)
         self.assertEqual(len(page.calls),1)
+
+    def test_locator_timeout_reserves_read_time_and_observes_a_fresh_gate(self):
+        def timeout(page):
+            self.current += page.calls[-1]['timeout'] / 1000
+            return TimeoutError('Locator.evaluate: Timeout exceeded waiting for locator("html")')
+        for observed in (True, False):
+            with self.subTest(observed=observed):
+                page=self.observe([timeout,observed])
+                self.assertIs(self.call(page),observed)
+                self.assertEqual(len(page.calls),2)
+                self.assertLess(page.calls[0]['timeout'],UI_OBSERVATION_TIMEOUT_MS)
+                self.assertLess(self.current,UI_OBSERVATION_TIMEOUT_MS/1000)
+
+    def test_repeated_locator_timeouts_do_not_invent_connected_or_authentication(self):
+        page=self.observe([TimeoutError('Locator.evaluate: Timeout exceeded')]*UI_OBSERVATION_ATTEMPTS)
+        with self.assertRaisesRegex(HumanGateObservationUnavailable,'HUMAN_GATE_UI_READ_TIMEOUT')as caught:
+            self.call(page)
+        self.assertEqual(len(page.calls),UI_OBSERVATION_ATTEMPTS)
+        self.assertEqual(caught.exception.observation['attempts'],UI_OBSERVATION_ATTEMPTS)
+        self.assertTrue(all(error['reason']=='HUMAN_GATE_UI_READ_TIMEOUT'
+            for error in caught.exception.observation['errors']))
 
     def test_all_transient_errors_remain_unavailable_with_safe_reason_hashes(self):
         message='Locator.evaluate: Error: HUMAN_GATE_UI_OBSERVATION_UNVERIFIED token=private-secret'

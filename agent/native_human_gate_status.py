@@ -28,7 +28,9 @@ def _read_error(error):
     """Classify only known transient read failures, never security outcomes."""
     text = str(error)
     browser_error = type(error).__module__.startswith('playwright.')
-    if browser_error and 'HUMAN_GATE_UI_OBSERVATION_UNVERIFIED' in text:
+    if browser_error and type(error).__name__ == 'TimeoutError':
+        code, retry = 'HUMAN_GATE_UI_READ_TIMEOUT', True
+    elif browser_error and 'HUMAN_GATE_UI_OBSERVATION_UNVERIFIED' in text:
         code, retry = 'HUMAN_GATE_UI_OBSERVATION_UNVERIFIED', True
     elif browser_error and any(marker in text for marker in ('Execution context was destroyed',
             'Cannot find context with specified id', 'Element is not attached to the DOM',
@@ -137,7 +139,7 @@ def visible_human_gate(page, *, message_selector):
     """Return only a boolean from the current UI on the native page thread.
 
     ``message_selector`` is supplied by the source-bound native patch, from its
-    actual message contract, never from a request or Office setting. Observation
+    actual message contract, never from a request or Office setting.
     Known transient read errors may resample the same approved open page within
     one 1500ms total budget. Only a fresh successful boolean is returned. Failed
     observations still reach native UNAVAILABLE, never a guessed login or
@@ -170,8 +172,11 @@ def visible_human_gate(page, *, message_selector):
             unavailable(str(error), error)
         attempts += 1
         try:
+            # Reserve time to resample after a transient locator timeout.
+            timeout = (max(1, remaining // UI_OBSERVATION_ATTEMPTS)
+                if attempts < UI_OBSERVATION_ATTEMPTS else remaining)
             value = page.locator('html').evaluate(HUMAN_GATE_UI_JS,
-                {'message_selector': message_selector}, timeout=remaining)
+                {'message_selector': message_selector}, timeout=timeout)
         except Exception as error:
             detail = _read_error(error)
             errors.append(detail)
