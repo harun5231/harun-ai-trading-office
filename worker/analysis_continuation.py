@@ -511,6 +511,35 @@ def retry_not_sent(provider,envelope,*,now=None,permitted=lambda:True):
     return grant
 
 
+def _returned_stale_hold(provider,row,grant,envelope,payload,api,current):
+    """Prove an expired grant's actual HOLD against its returned receipt and room."""
+    if row['state']!='RETURNED' or not finite(grant.get('expires_at')) or current<=grant['expires_at']:
+        return False
+    try:
+        returned=json.loads(row['result'])
+        audit=provider.db.execute('''SELECT state,response,recorded_at FROM analysis_continuation_returns
+            WHERE grant_id=? ORDER BY sequence DESC LIMIT 1''',(row['grant_id'],)).fetchone()
+        received=returned['received_at']
+        if (audit is None or audit['state']!='RETURNED' or audit['response']!=row['result']
+                or audit['recorded_at']!=row['updated']
+                or grant_identity(grant)!=row['grant_id'] or grant['grant_id']!=row['grant_id']
+                or row['operation']!=payload['operation'] or row['request_sha256']!=payload['request_sha256']
+                or returned.get('kind')!='NATIVE_ANALYSIS_CONTINUATION_RESULT_V1'
+                or any(returned.get(key)!=row[key] for key in ('operation','request_sha256','grant_id'))
+                or not finite(received) or not row['created']<=grant['started_at']<=received<=row['updated']<=current
+                or received>envelope['observation']['observed_at']):
+            return False
+        native=returned['result']
+        if native['output']['side']!='HOLD':
+            return False
+        result,_,stale=validate_observation(provider,envelope,payload,api['created'],now=current)
+        return (stale and result['output']['side']=='HOLD'
+            and all(native.get(key)==result[key] for key in ('operation','marker','request_sha256',
+                'output','assistant_text','response_id','chart_evidence')))
+    except (KeyError,TypeError,ValueError,Review):
+        return False
+
+
 def restore_received_checkpoint(provider,envelope,*,now=None,permitted=lambda:True):
     """After a proven new reply, restore only the blocked scheduling preimage.
 
@@ -521,33 +550,36 @@ def restore_received_checkpoint(provider,envelope,*,now=None,permitted=lambda:Tr
     row=active_grant(db,operation)
     if row is None:return False
     payload,api=_body(provider,operation);before=json.loads(row['preimage']);grant=json.loads(row['grant'])
+    returned_hold=_returned_stale_hold(provider,row,grant,envelope,payload,api,current)
     # Same strict native UI/material proof, but no fabricated market decision.
     accepted_same_turn=False
-    try:basis=validate_observation(provider,envelope,payload,api['created'],now=current,repair=True)
-    except Review as error:
-        if str(error)!='ANALYSIS_CONTINUATION_NOT_REQUIRED':raise
-        result,received,stale=validate_observation(provider,envelope,payload,api['created'],now=current)
-        proof=envelope['observation'];basis=dict(reply_sha256=sha(proof['rows'][-1]['text']),
-            latest_user_prompt_sha256=sha(proof['rows'][-2]['text']),next_followup_sequence=len(proof['rows'])//2)
-        # The native hook may finish only its missing Mini review of this
-        # already received turn. Accept that without requiring another WEB
-        # message, provided actual retained approval and materials are fresh.
-        from .owner_source_protocol import chart_windows_current,WEBSITE_SOURCE
-        charts=result['chart_evidence']
-        latest_material=(chart_windows_current(charts,int(current*1000))
-            if all(chart.get('source')==WEBSITE_SOURCE for chart in charts)else
-            all(0<=current-datetime.fromisoformat(chart['captured_at'].replace('Z','+00:00')).timestamp()
-                <=min(180,provider.chart_max_age)for chart in charts))
-        accepted_same_turn=(not stale and all(basis[key]==grant[key] for key in
-            ('reply_sha256','latest_user_prompt_sha256','next_followup_sequence'))
-            and datetime.fromtimestamp(current,ZoneInfo('Asia/Jakarta')).date().isoformat()==operation[:10]
-            and latest_material)
-    if row['state']=='NOT_SENT' and not accepted_same_turn and basis['latest_user_prompt_sha256']==grant['latest_user_prompt_sha256']:
-        return False
-    need(accepted_same_turn or basis['latest_user_prompt_sha256']!=grant['latest_user_prompt_sha256']
-        and basis['next_followup_sequence']>grant['next_followup_sequence'],
-        'ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN')
-    need(api['state']=='PENDING' and api['output'] is None and permitted() is True)
+    if not returned_hold:
+        try:basis=validate_observation(provider,envelope,payload,api['created'],now=current,repair=True)
+        except Review as error:
+            if str(error)!='ANALYSIS_CONTINUATION_NOT_REQUIRED':raise
+            result,received,stale=validate_observation(provider,envelope,payload,api['created'],now=current)
+            proof=envelope['observation'];basis=dict(reply_sha256=sha(proof['rows'][-1]['text']),
+                latest_user_prompt_sha256=sha(proof['rows'][-2]['text']),next_followup_sequence=len(proof['rows'])//2)
+            # The native hook may finish only its missing Mini review of this
+            # already received turn. Accept that without requiring another WEB
+            # message, provided actual retained approval and materials are fresh.
+            from .owner_source_protocol import chart_windows_current,WEBSITE_SOURCE
+            charts=result['chart_evidence']
+            latest_material=(chart_windows_current(charts,int(current*1000))
+                if all(chart.get('source')==WEBSITE_SOURCE for chart in charts)else
+                all(0<=current-datetime.fromisoformat(chart['captured_at'].replace('Z','+00:00')).timestamp()
+                    <=min(180,provider.chart_max_age)for chart in charts))
+            accepted_same_turn=(not stale and all(basis[key]==grant[key] for key in
+                ('reply_sha256','latest_user_prompt_sha256','next_followup_sequence'))
+                and datetime.fromtimestamp(current,ZoneInfo('Asia/Jakarta')).date().isoformat()==operation[:10]
+                and latest_material)
+        if row['state']=='NOT_SENT' and not accepted_same_turn and basis['latest_user_prompt_sha256']==grant['latest_user_prompt_sha256']:
+            return False
+        need(accepted_same_turn or basis['latest_user_prompt_sha256']!=grant['latest_user_prompt_sha256']
+            and basis['next_followup_sequence']>grant['next_followup_sequence'],
+            'ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN')
+    need(api['state']=='PENDING' and api['output'] is None)
+    need(permitted() is True,'RESEARCH_PAUSED')
     original_cycle=before['robot_cycles'];original_job=before['robot_jobs'];original_api=before['api_requests']
     db.execute('BEGIN IMMEDIATE')
     try:
@@ -564,8 +596,9 @@ def restore_received_checkpoint(provider,envelope,*,now=None,permitted=lambda:Tr
         db.execute('UPDATE robot_jobs SET state=? WHERE operation=?',(original_job['state'],operation))
         db.execute('UPDATE robot_cycles SET state=?,data=? WHERE id=?',
             (original_cycle['state'],original_cycle['data'],original_cycle['id']))
-        need(db.execute("UPDATE analysis_continuation_grants SET state='OBSERVED_NEW_REPLY',updated=? WHERE grant_id=? AND state=?",
-            (current,row['grant_id'],row['state'])).rowcount==1)
+        state='OBSERVED_RETURNED_HOLD' if returned_hold else 'OBSERVED_NEW_REPLY'
+        need(db.execute("UPDATE analysis_continuation_grants SET state=?,updated=? WHERE grant_id=? AND state=?",
+            (state,current,row['grant_id'],row['state'])).rowcount==1)
         db.execute('COMMIT')
     except BaseException:db.execute('ROLLBACK');raise
     return True
