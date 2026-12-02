@@ -259,6 +259,16 @@ def retain_return_failure(root, payload, state, clock, deadline, error):
             separators=(',', ':'), ensure_ascii=True, allow_nan=False).encode('ascii')).hexdigest()
             for item in state.get('followup_intents', [])],
         'clock': clock, 'deadline': deadline, 'at': time.time(), 'chain': chain}
+    capture = state.get('followup_capture_failure')
+    if (type(capture) is dict and set(capture) == {
+            'assistant_sha256', 'transcript_sha256', 'turn_count'}
+            and all(type(capture[key]) is str and re.fullmatch('[a-f0-9]{64}', capture[key])
+                    for key in ('assistant_sha256', 'transcript_sha256'))
+            and type(capture['turn_count']) is int and capture['turn_count'] > 0):
+        value['followup_capture_failure'] = {
+            **capture, 'stage': 'CHART_CAPTURE_BEFORE_FOLLOWUP_INTENT',
+            'authorizes_replay': False,
+        }
     gate = state.get('gate_failure')
     if (type(gate) is dict and set(gate) == {'reason', 'clock', 'deadline', 'phase',
             'check_material', 'site_status', 'dispatch', 'initial_url_sha256', 'current_url_sha256'}
