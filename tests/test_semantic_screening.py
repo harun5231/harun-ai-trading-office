@@ -124,6 +124,36 @@ class SemanticScreeningTests(unittest.TestCase):
     if row['before_parse']['capacity']['error']:
      with self.assertRaisesRegex(ReplyIncomplete,row['before_parse']['capacity']['error']):parse_screening_reply(row['reply'])
 
+ def test_screening_alternative_adjective_stays_with_the_agreed_coin_description(self):
+  symbols=['SOLUSDT','AVAXUSDT']
+  final='\n{"SYMBOLS":["SOLUSDT","AVAXUSDT"]}'
+  for detail in ('AVAXUSDT - narasi alternatif, cukup likuid, momentum membaik',
+   '$AVAX — momentum alternatif, volume tinggi, spread tipis.'):
+   reply='SOLUSDT dan AVAXUSDT adalah pilihan saya.\n'+detail+final
+   with self.subTest(detail=detail):
+    self.assertEqual(screening_interpretation(reply,*bound(reply,symbols)),{'symbols':symbols})
+    with self.assertRaisesRegex(ReplyIncomplete,'NEUROBRO_SCREENING_AMBIGUOUS'):
+     parse_screening_reply(reply)
+  for detail in ('Pilihan alternatif: SOLUSDT dan AVAXUSDT',
+   'AVAXUSDT - pilihan alternatif, cukup likuid, momentum membaik',
+   'AVAXUSDT - momentum alternatif, volume tinggi, jika breakout',
+   'AVAXUSDT - momentum alternatif, volume tinggi, kalau setup gagal',
+   'AVAXUSDT - momentum alternatif, BTC atau ETH, spread tipis',
+   'AVAXUSDT - momentum alternatif, BTC dan ETH, spread tipis',
+   'AVAXUSDT - momentum alternatif, volume tinggi, atau ganti ETHUSDT',
+   'DOTUSDT - momentum alternatif, volume tinggi, spread tipis',
+   'AVAXUSDT - momentum alternatif, volume tinggi. Pilih BTCUSDT, spread tipis',
+   'AVAXUSDT - momentum alternatif, volume tinggi, spread tipis. Pilihan alternatif: SOLUSDT'):
+   reply='SOLUSDT dan AVAXUSDT adalah pilihan saya.\n'+detail+final
+   with self.subTest(detail=detail),self.assertRaises(ReplyIncomplete):
+    screening_interpretation(reply,*bound(reply,symbols))
+  detail='AVAXUSDT - momentum alternatif, volume tinggi, spread tipis'
+  for prior in ('LONG jika reclaim berhasil.', 'Pilihan alternatif: SOLUSDT atau ETHUSDT.',
+   'Alternatif: SOLUSDT, BTCUSDT.'):
+   reply=prior+'\nSOLUSDT dan AVAXUSDT.\n'+detail+final
+   with self.subTest(prior=prior),self.assertRaisesRegex(ReplyIncomplete,'NEUROBRO_SCREENING_AMBIGUOUS'):
+    screening_interpretation(reply,*bound(reply,symbols))
+
  def test_original_fil_ltc_choice_and_rotation_exclusion_are_different_questions_not_format_errors(self):
   rows=json.loads((Path(__file__).parent/'fixtures/neurobro_screening_semantic_20261110.json').read_text())['replies']
   first=next(r['reply']for r in rows if r['characters']==1413)
