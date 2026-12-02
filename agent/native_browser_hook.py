@@ -986,12 +986,9 @@ class DelegatedDOMBridge:
                 evaluation.close()
                 raise
         elif file_mode:
-            initial_upload_payload = (payload if _received is None and self.daily_room is not None
-                and _phase(payload, payload['output_schema']['required']) == 'ANALYSIS' else None)
             delivery = NativeDataFileDelivery(self.bridge, self.native, gate,
                 wall_clock=self.wall_clock,
-                archive_root=self.daily_room.store.root if self.daily_room is not None else None,
-                initial_upload_payload=initial_upload_payload).install()
+                archive_root=self.daily_room.store.root if self.daily_room is not None else None).install()
             if _received is not None:
                 # install() clears this operation's registry. Re-register the
                 # already observed turns so the native reader checks their two
@@ -1005,11 +1002,6 @@ class DelegatedDOMBridge:
         self.bridge._answer = delegated_answer
         self.native.exact_json = operation_exact_json
         try:
-            if delivery is not None and isinstance(delivery, NativeDataFileDelivery):
-                try:
-                    delivery.recover_interrupted_png_upload(deadline=until)
-                except Exception:
-                    raise self.native.NotSubmitted('UNAVAILABLE') from None
             if _received is None and self.prompt_cache is not None and self.prompt_cache.read(payload) is None:
                 # Draft once before the native Send. The durable render receipt
                 # makes DailyRoom and native receipt checks see identical bytes.
@@ -1031,21 +1023,7 @@ class DelegatedDOMBridge:
                     facts = _source_facts(payload)
                     if facts: compose['source_facts'] = facts
                     from .dialogue_service import validate_request
-                    now = self.wall_clock()
-                    validate_request(compose, now=now)
-                    if phase == 'ANALYSIS':
-                        from .dialogue_client import DIALOGUE_TRANSPORT_TIMEOUT_SECONDS
-                        from .native_market_context import INTERVALS
-                        # Compose is paid and its response is checked against the
-                        # same candle window. Let the existing confirmed pre-Send
-                        # retry collect new material if that window is too short.
-                        complete_by = min(compose['deadline_epoch'],
-                            now + DIALOGUE_TRANSPORT_TIMEOUT_SECONDS)
-                        server_ms = market['server_time_ms']
-                        at_completion = int(server_ms + (complete_by - market['observed_at']) * 1000)
-                        if any(at_completion // interval != server_ms // interval
-                               for interval in INTERVALS.values()):
-                            raise ValueError('NATIVE_COMPOSE_CANDLE_ROLLOVER_IMMINENT')
+                    validate_request(compose, now=self.wall_clock())
                     question, refusal = _compose_question(self.client, compose)
                     gate(check_material=True)
                     _store_new_composed_prompt(self.prompt_cache, payload, question, identity)

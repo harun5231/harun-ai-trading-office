@@ -856,6 +856,12 @@ class DailyRoom:
             if not self.matches(rows, anchors, self._binding, state, archive_root=self.store.root,
                     prefix_identity=(self.day,self.room_id)):
                 rows = self.restore(anchors, self._binding, state)
+            elif state == 'BOUND' and self.bridge.page.url == url:
+                from .native_file_upload import recover_interrupted_png_upload
+                if recover_interrupted_png_upload(self.bridge, self.native, self._payload):
+                    rows = self.full_turns()
+                    need(self.matches(rows, anchors, self._binding, state, archive_root=self.store.root,
+                        prefix_identity=(self.day,self.room_id)))
             self.mode = 'REUSED'
             composer = self.composer()
         complete_tail=not rows or rows[-1].get('role') == 'assistant'and rows[-1].get('complete') is True
@@ -879,6 +885,9 @@ class DailyRoom:
             ('BOUND' if rows else 'PREPARED', self.bridge.page.url, canonical(self.prefix),
                 canonical(self._binding), self.wall_clock(), self.day))
         self.bridge.uploaded_names = []  # Native fresh-chat upload admission, per request.
+        from .native_analysis_material import is_analysis
+        if is_analysis(self._payload):
+            self.bridge._harun_initial_upload_payload = self._payload
         self._prepared = True
         return composer
 
@@ -930,4 +939,5 @@ class DailyRoom:
             else:
                 checkpoint()
             finally:
+                self.bridge._harun_initial_upload_payload = None
                 self._connection = None

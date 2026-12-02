@@ -235,33 +235,6 @@ class ComposedMaterialGateTests(unittest.TestCase):
   self.assertEqual(cached['model_request_id'],self.reasoner.compose.call_args.args[0]['request_id'])
   self.assertEqual(value,before)
 
- def test_analysis_leaves_expiring_material_to_the_existing_presend_retry(self):
-  from agent.binance_website_chart import SOURCE
-  from agent.native_market_context import convert_native_market_context
-  from tests.test_agent_closed_candles_200 import native_context_200
-  from worker.neuroapi import SETUP_SCHEMA_V4
-  from worker.prompts import ANALYSIS
-
-  hour = 1793864323 // 3600 * 3600
-  for now in (hour + 880.0, hour + 3580.0):
-   with self.subTest(now=now):
-    value=request();value.update(prompt=ANALYSIS,context=native_context_200(now),
-        output_schema=SETUP_SCHEMA_V4)
-    charts=[{'source':SOURCE,'symbol':'BTCUSDT','timeframe':tf,
-        'captured_at':datetime.fromtimestamp(now,timezone.utc).isoformat(),'sha256':digest*64}
-        for tf,digest in (('1h','1'),('15m','2'))]
-    self.harness(value)
-    self.hook.wall_clock=lambda:now
-    self.converter.side_effect=convert_native_market_context
-    self.bridge.ask=Mock()
-    with self.assertRaisesRegex(NotSubmitted,'UNAVAILABLE') as error:
-     self.hook.ask(value,lambda:True,deadline=80,chart_images=('1h.png','15m.png'),chart_evidence=charts)
-    self.assertEqual(str(error.exception.__context__),'NATIVE_COMPOSE_CANDLE_ROLLOVER_IMMINENT')
-    self.reasoner.compose.assert_not_called()
-    self.reasoner.request.assert_not_called()
-    self.bridge.ask.assert_not_called()
-    self.assertIsNone(self.hook.prompt_cache.read(value))
-
 
 class TerminalScreeningHookTests(unittest.TestCase):
  harness=ComposedMaterialGateTests.harness

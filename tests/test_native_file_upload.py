@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from agent.native_file_upload import NativeDataFileDelivery, enabled
+from agent.native_file_upload import NativeDataFileDelivery, enabled, recover_interrupted_png_upload
 from agent.native_data_files import deliver_market_data_files
 from agent.native_human_gate_status import HumanGateObservationUnavailable
 from tests.test_agent_closed_candles_200 import NOW, native_context_200
@@ -23,12 +23,12 @@ class InterruptedInitialUploadTests(unittest.TestCase):
                 bridge = Mock()
                 bridge._harun_file_turn_reader = None
                 bridge.page.url = 'https://app.neurobro.ai/chat/verified'
-                bridge.clock.return_value = 0.0
+                bridge._timeout.return_value = 5000
+                bridge.status.return_value = 'CONNECTED'
+                bridge._harun_initial_upload_payload = payload
                 rail = bridge._dom_contract
                 native = SimpleNamespace(NotSubmitted=NotSubmitted, RAIL_INPUT_GROUP=rail)
-                gate = Mock()
-                delivery = NativeDataFileDelivery(bridge, native, gate, archive_root=object(),
-                    initial_upload_payload=payload)
+                delivery = NativeDataFileDelivery(bridge, native, Mock(), archive_root=object())
                 composer = Mock()
                 composer.input_value.return_value = ''
                 bridge._visible.return_value = [composer]
@@ -62,18 +62,15 @@ class InterruptedInitialUploadTests(unittest.TestCase):
                 if variant == 'other room':
                     bridge.page.url = 'https://app.neurobro.ai/chat/different'
                 if variant == 'other operation':
-                    delivery.initial_upload_payload = {**payload, 'operation': 'analysis:other'}
+                    payload = {**payload, 'operation': 'analysis:other'}
                 if variant == 'challenge':
-                    gate.side_effect = RuntimeError('CHALLENGE_REQUIRED')
+                    bridge.status.return_value = 'CHALLENGE_REQUIRED'
 
-                if variant in ('owner draft', 'foreign bytes'):
+                if variant in ('owner draft', 'foreign bytes', 'challenge'):
                     with self.assertRaises(NotSubmitted):
-                        delivery.recover_interrupted_png_upload(deadline=30)
-                elif variant == 'challenge':
-                    with self.assertRaisesRegex(RuntimeError, 'CHALLENGE_REQUIRED'):
-                        delivery.recover_interrupted_png_upload(deadline=30)
+                        recover_interrupted_png_upload(bridge, native, payload)
                 else:
-                    delivery.recover_interrupted_png_upload(deadline=30)
+                    recover_interrupted_png_upload(bridge, native, payload)
                 if variant == 'owned':
                     bridge.page.reload.assert_called_once()
                     self.assertIsNone(bridge._harun_interrupted_png_upload)

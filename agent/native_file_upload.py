@@ -155,13 +155,70 @@ class NativeFileTurnReader:
         return rows
 
 
+def recover_interrupted_png_upload(bridge, native, payload):
+    """Discard only the previous attempt's unsent PNG previews on its page."""
+    interrupted = getattr(bridge, '_harun_interrupted_png_upload', None)
+    if interrupted is None:
+        return False
+
+    def need(condition):
+        if not condition:
+            raise native.NotSubmitted('UNAVAILABLE')
+
+    operation, room_url, expected = interrupted
+    if operation != payload['operation']:
+        return False
+    page = bridge.page
+    if page.url != room_url:
+        return False
+    url = urlsplit(room_url)
+    need((url.scheme, url.netloc) == ('https', 'app.neurobro.ai')
+        and bridge._dom_contract == native.RAIL_INPUT_GROUP)
+    need(bridge.status() == 'CONNECTED')
+    composers = bridge._visible(bridge._dom_contract.composer)
+    need(len(composers) == 1 and not composers[0].input_value())
+    composer = composers[0]
+    previews = bridge._preview_scope(composer)
+    groups = previews.locator(":scope > [data-slot='attachment-group']")
+    image_count = previews.locator('img').count()
+    need(not previews.locator(':scope > div.mb-2.ml-4').count())
+    if not image_count and not previews.locator("[data-slot='attachment-group'], [data-slot='attachment']").count():
+        bridge._harun_interrupted_png_upload = None
+        return False
+    need(groups.count() == 1 and previews.locator("[data-slot='attachment-group']").count() == 1)
+    cards = groups.locator(':scope > *')
+    pngs = groups.locator(":scope > div[data-slot][data-state='done'][data-orientation='vertical']:visible")
+    count = cards.count()
+    need(0 < count <= len(expected) and pngs.count() == image_count == count
+        and previews.locator("[data-slot='attachment']").count() == groups.locator("[data-slot='attachment']").count())
+    expected = dict(expected)
+    for index in range(count):
+        image = pngs.nth(index).locator('img')
+        need(image.count() == 1)
+        identity = expected.pop(image.get_attribute('alt'), None)
+        src = image.get_attribute('src')
+        prefix = 'data:image/png;base64,'
+        need(identity is not None and type(src) is str and src.startswith(prefix))
+        expected_sha, size = identity
+        need(len(src) == len(prefix) + 4 * ((size + 2) // 3))
+        raw = base64.b64decode(src[len(prefix):], validate=True)
+        need(len(raw) == size and hashlib.sha256(raw).hexdigest() == expected_sha)
+    need(page.url == room_url and not composer.input_value())
+    page.reload(wait_until='domcontentloaded', timeout=bridge._timeout(5000))
+    need(page.url == room_url)
+    need(bridge.status() == 'CONNECTED')
+    need(not composer.input_value() and not previews.locator('img, :scope > div.mb-2.ml-4, '
+        "[data-slot='attachment-group'], [data-slot='attachment']").count())
+    bridge._harun_interrupted_png_upload = None
+    logger.info('NATIVE_UNSENT_PNG_PREVIEWS_RELOADED')
+    return True
+
+
 class NativeDataFileDelivery:
-    def __init__(self, bridge, native, gate, *, wall_clock=time.time, archive_root=None,
-                 initial_upload_payload=None):
+    def __init__(self, bridge, native, gate, *, wall_clock=time.time, archive_root=None):
         self.bridge, self.native, self.gate = bridge, native, gate
         self.wall_clock = wall_clock
         self.archive_root = archive_root
-        self.initial_upload_payload = initial_upload_payload
         self.original_upload = bridge._upload
         self.original_answer = bridge._answer
         reader = getattr(bridge, '_harun_file_turn_reader', None)
@@ -246,64 +303,12 @@ class NativeDataFileDelivery:
     def data_files(self, payload):
         return deliver_market_data_files(payload['context'], now=self.wall_clock())
 
-    def recover_interrupted_png_upload(self, *, deadline):
-        """Discard only the previous attempt's unsent PNG previews on its page."""
-        interrupted = getattr(self.bridge, '_harun_interrupted_png_upload', None)
-        if self.initial_upload_payload is None or interrupted is None:
-            return
-        operation, room_url, expected = interrupted
-        if operation != self.initial_upload_payload['operation']:
-            return
-        page = self.bridge.page
-        if page.url != room_url:
-            return
-        url = urlsplit(room_url)
-        self._need((url.scheme, url.netloc) == ('https', 'app.neurobro.ai')
-            and self.bridge._dom_contract == self.native.RAIL_INPUT_GROUP)
-        self.gate()
-        composers = self.bridge._visible(self.bridge._dom_contract.composer)
-        self._need(len(composers) == 1 and not composers[0].input_value())
-        composer = composers[0]
-        previews = self.bridge._preview_scope(composer)
-        groups = previews.locator(":scope > [data-slot='attachment-group']")
-        image_count = previews.locator('img').count()
-        self._need(not previews.locator(':scope > div.mb-2.ml-4').count())
-        if not image_count and not previews.locator("[data-slot='attachment-group'], [data-slot='attachment']").count():
-            self.bridge._harun_interrupted_png_upload = None
-            return
-        self._need(groups.count() == 1 and previews.locator("[data-slot='attachment-group']").count() == 1)
-        cards = groups.locator(':scope > *')
-        pngs = groups.locator(":scope > div[data-slot][data-state='done'][data-orientation='vertical']:visible")
-        count = cards.count()
-        self._need(0 < count <= len(expected) and pngs.count() == image_count == count
-            and previews.locator("[data-slot='attachment']").count() == groups.locator("[data-slot='attachment']").count())
-        expected = dict(expected)
-        for index in range(count):
-            image = pngs.nth(index).locator('img')
-            self._need(image.count() == 1)
-            identity = expected.pop(image.get_attribute('alt'), None)
-            src = image.get_attribute('src')
-            prefix = 'data:image/png;base64,'
-            self._need(identity is not None and type(src) is str and src.startswith(prefix))
-            expected_sha, size = identity
-            self._need(len(src) == len(prefix) + 4 * ((size + 2) // 3))
-            raw = base64.b64decode(src[len(prefix):], validate=True)
-            self._need(len(raw) == size and hashlib.sha256(raw).hexdigest() == expected_sha)
-        timeout_ms = min(5000, int((deadline - self.bridge.clock()) * 1000))
-        self._need(timeout_ms > 0 and page.url == room_url and not composer.input_value())
-        page.reload(wait_until='domcontentloaded', timeout=timeout_ms)
-        self._need(page.url == room_url)
-        self.gate()
-        self._need(not composer.input_value() and not previews.locator('img, :scope > div.mb-2.ml-4, '
-            "[data-slot='attachment-group'], [data-slot='attachment']").count())
-        self.bridge._harun_interrupted_png_upload = None
-        logger.info('NATIVE_UNSENT_PNG_PREVIEWS_RELOADED')
-
     def _upload(self, composer, payload, artifacts):
         files = self.data_files(payload)
         self._need(len(files) == 2)
         self.gate()
-        room_url = self.bridge.page.url if payload is self.initial_upload_payload else None
+        room_url = (self.bridge.page.url if self.archive_root is not None
+            and payload is getattr(self.bridge, '_harun_initial_upload_payload', None) else None)
         try:
             bound = self.original_upload(composer, payload, artifacts)
         except HumanGateObservationUnavailable:

@@ -76,6 +76,21 @@ class DialogueClientTests(unittest.TestCase):
         self.assertFalse(first['trading_authority'])
         self.assertEqual(stat.S_IMODE(self.socket.lstat().st_mode),0o660)
 
+    def test_analysis_compose_avoids_paid_work_across_15m_and_hourly_cutoffs(self):
+        from agent.native_market_context import convert_native_market_context
+        from tests.test_agent_closed_candles_200 import native_context_200
+
+        hour = 1793864323 // 3600 * 3600
+        for now in (hour + 880.0, hour + 3580.0):
+            with self.subTest(now=now), patch.object(c.time, 'time', return_value=now):
+                value = dict(request(), phase='COMPOSE_ANALYSIS',
+                    market_context=convert_native_market_context(native_context_200(now), now=now))
+                with patch.object(c.socket,'socket') as connection:
+                    with self.assertRaisesRegex(d.DialogueError,'CANDLE_ROLLOVER_IMMINENT'):
+                        self.client.compose(value)
+                    connection.assert_not_called()
+                self.assertEqual(self.calls, [])
+
     def test_readonly_lookup_missing_then_normal_model_request_and_done_lookup_over_same_uds(self):
         value = request()
         before = list(self.memory.db.iterdump())
