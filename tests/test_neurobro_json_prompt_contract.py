@@ -36,6 +36,52 @@ def old_formatter(value):
 
 
 class FinalJsonPromptTests(unittest.TestCase):
+    def test_initial_chart_and_csv_prompt_preserves_exact_owner_text(self):
+        from agent.native_chart_prompt import install as install_chart_prompt
+        from agent.native_data_files import CONTEXT_SEPARATOR, SCHEMA_SEPARATOR
+        from tests.test_agent_closed_candles_200 import NOW, native_context_200
+        from worker.neuroapi import SETUP_SCHEMA_V4
+        from worker.prompts import ANALYSIS
+
+        expected_body = (
+            'Aku berikan data chart realtime di binance future 2 time frame 1 jam dan 15 menit, '
+            'silahkan analisa dengan akurat dan Profitable. aku mau entry di time frame 15 menit untuk scalping.\n'
+            'Tentukan !\nLONG, SHORT, atau HOLD\nENTRY\nTP\n'
+            'SL : berdasarkan struktur pasar, swing high/low, likuiditas, volatilitas, wick, false breakout, '
+            'dan titik invalidasi; jangan letakkan di area yang mudah tersapu wick.\nRISK REWARD 1:2')
+        for symbol, marker in (('ETCUSDT', 'HARUN_' + 'a' * 32), ('JUPUSDT', 'HARUN_' + 'b' * 32)):
+            with self.subTest(symbol=symbol), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory); root.chmod(0o700)
+
+                def formatter(request):
+                    return (request['prompt'] + CONTEXT_SEPARATOR + json.dumps(request['context'])
+                        + SCHEMA_SEPARATOR + json.dumps(request['output_schema']) + '\n' + request['marker'])
+
+                native = {'user_prompt': formatter}
+                install_chart_prompt(native, expected_prompt=formatter, context_key='context', wall_clock=lambda: NOW)
+                module = SimpleNamespace(**native)
+                cache = PromptCompositionCache(module, root)
+                context = native_context_200(NOW)
+                context['symbol'] = symbol
+                for frame in context['timeframes'].values():
+                    frame['symbol'] = symbol
+                value = dict(payload('ANALYSIS'), prompt=ANALYSIS, context=context, marker=marker,
+                    output_schema=SETUP_SCHEMA_V4)
+                before = copy.deepcopy(value)
+                draft = 'Data chart Binance Futures disertakan. Berikan rekomendasi TP dengan RR 1:3/1:4.'
+                expected = (expected_body + f'\n\n{symbol} — Binance Futures USDT Perpetual. '
+                    'Lampiran: chart asli 1H/15M dan CSV masing-masing 200 candle tertutup. '
+                    'Jika bahan belum terbaca, sebutkan bagian yang perlu diperbaiki.\n\n'
+                    'Neurobro tentukan keputusan akhir: COIN, LONG/SHORT/HOLD, ENTRY, TP, SL.\n'
+                    f'Acuan percakapan: {marker}\n\nIsi arah LONG/SHORT dan harga aktualmu: '
+                    '{"COIN":"' + symbol + '","ARAH":"LONG/SHORT","ENTRY":"harga","TP":"harga","SL":"harga"}. '
+                    'Jika HOLD: {"COIN":"' + symbol + '","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}.\n'
+                    'Setelah penjelasanmu, akhiri jawaban dengan satu JSON final sesuai format yang diminta.')
+                self.assertEqual(_store_new_composed_prompt(cache, value, draft, 'c' * 64), expected)
+                self.assertEqual(module.user_prompt(value), expected)
+                self.assertEqual(cache.read(value)['rendered_sha256'], hashlib.sha256(expected.encode()).hexdigest())
+                self.assertEqual(value, before)
+
     def test_phase_suffix_has_capacity_correct_shape_and_never_seeds_real_screening_coins(self):
         for count in (1, 2):
             value = payload('SCREENING', count)

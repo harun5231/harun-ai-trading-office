@@ -175,10 +175,18 @@ class PromptCompositionCache:
 
     def store(self, payload, question, model_request_id):
         from .native_chart_followup import _directory
+        from .native_analysis_material import is_analysis
         before = self.read(payload)
         if before is not None:
             return before['rendered_prompt']
-        question = outbound_question(question)
+        if (is_analysis(payload) and payload.get('context') is not None
+                and getattr(self.native.user_prompt, '__harun_data_files_v1__', False) is True):
+            # Initial chart and CSV analysis uses the owner's request verbatim.
+            question = payload['prompt']
+            if not web_prompt_allowed(question):
+                raise ValueError('NATIVE_COMPOSE_RENDER_UNVERIFIED')
+        else:
+            question = outbound_question(question)
         projected = dict(payload, prompt=question)
         rendered = compact_protocol(self.original(projected), payload)
         if (type(rendered) is not str or not rendered
