@@ -325,6 +325,29 @@ def _conditional_json_intro(scope, allowed):
         + r'\b[^.!?;|\n]*\b(?:jika|apabila|asalkan|bersyarat)\b', scope, re.I) is not None
 
 
+def _screening_description_scope(scope, selected):
+    """Keep a selected coin's descriptive adjective out of the condition check."""
+    prefix, separator, line = scope.rpartition('\n')
+    # Only a named, already agreed coin with a comma-separated description
+    # qualifies. A choice heading or any additional clause stays conditional.
+    labels = {symbol for pair in selected for symbol in (pair, pair[:-4])}
+    parts = re.split(r'[ \t]+[-–—][ \t]+', line.strip(), maxsplit=1)
+    if len(parts) != 2 or parts[0].removeprefix('$').upper() not in labels:
+        return scope
+    fields = [part.strip() for part in parts[1].removesuffix('.').split(',')]
+    if (not 3 <= len(fields) <= 4 or not fields[0].lower().endswith(' alternatif')
+            or re.search(r'\b(?:pilihan|opsi|daftar|kandidat|skenario|koin|coin)\s+alternatif\b'
+                r'|\balternatif\s*[:=]', prefix, re.I)
+            or any(re.fullmatch(r'[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,6}', field) is None
+                for field in fields)
+            or re.search(r'\b(?:alternatif|jika|apabila|asalkan|kalau|bila|bersyarat|skenario|'
+                r'atau|or|vs|versus|pilih\w*|ganti\w*|pengganti|cadangan|opsi|lain|'
+                r'long|short|hold)\b', ' '.join([fields[0][:-len(' alternatif')], *fields[1:]]), re.I)
+            or any(re.search(r'\b[A-Z]{2,}\b', field) or attributed_symbols(field) for field in fields)):
+        return scope
+    return prefix + separator + re.sub(r'\balternatif\b', '', line, flags=re.I)
+
+
 def _final_json_analysis(reply):
     """Project an authored final public summary into the established ABI."""
     tail = _public_json_tail(reply, 'ANALYSIS')
@@ -638,7 +661,9 @@ def _screening_public_summary(value, prefix, *, semantic_symbols=None):
                     raise ReplyIncomplete('NEUROBRO_SCREENING_DECISION_CONFLICT')
         if semantic_symbols is not None:
             _screening_explicit_alias_conflict(comparison_scope, selected)
-        if _conditional_json_intro(comparison_scope, ('LONG', 'SHORT', 'HOLD')):
+        conditional_scope = (_screening_description_scope(comparison_scope, selected)
+            if semantic_symbols == selected else comparison_scope)
+        if _conditional_json_intro(conditional_scope, ('LONG', 'SHORT', 'HOLD')):
             raise ReplyIncomplete('NEUROBRO_SCREENING_AMBIGUOUS')
     return {'symbols': selected}
 
