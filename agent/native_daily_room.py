@@ -22,6 +22,8 @@ import time
 import uuid
 from zoneinfo import ZoneInfo
 
+from .native_human_gate_status import HumanGateObservationUnavailable
+
 
 JOURNAL_NAME = 'neurobro-daily-rooms.sqlite3'
 
@@ -519,7 +521,12 @@ class DailyRoom:
                 older_attempted = False
                 target_state = None
                 while self.bridge.clock() < until:
-                    status = status_read()
+                    try:
+                        status = status_read()
+                    except HumanGateObservationUnavailable as error:
+                        if str(error) != 'HUMAN_GATE_UI_OBSERVATION_DEADLINE':
+                            raise
+                        status = 'UNAVAILABLE'
                     if status == 'UNAVAILABLE':
                         # Native detection can be unavailable while this selected
                         # history room renders. Wait within its existing budget;
