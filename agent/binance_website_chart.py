@@ -122,16 +122,17 @@ VOLUME_CONTROL = r"""roots => {""" + PUBLIC_VOLUME_ROWS + r"""
  const row=rows[0].element,scopes=[row,row.closest('.chart-title-indicator-container--sub'),...row.querySelectorAll('.chart-title-indicator-container--sub')].filter(Boolean);
  const settings=Array.from(new Set(scopes.flatMap(e=>Array.from(e.querySelectorAll('.indicator-title-toolbox [tooltip="Settings"]'))))).filter(show);
  const box=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};};
- return {row:box(row),settings:settings.map(box)};
+ const actionable=e=>{const r=e.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return !!hit&&e.contains(hit);};
+ return {row:box(row),settings:settings.map(box),settings_actionable:settings.length===1&&actionable(settings[0])};
 }"""
 VOLUME_SETTINGS = r"""roots => {
  const show=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return e.isConnected&&s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0;};
  const dialogs=Array.from(document.querySelectorAll('[role="dialog"][aria-label="modal"]')).filter(show);
  if(dialogs.length!==1)return null;
- const d=dialogs[0],headers=Array.from(d.querySelectorAll('*')).filter(e=>!e.children.length&&e.textContent.trim()==='Vol - Volume');
+ const d=dialogs[0],headers=Array.from(d.querySelectorAll('*')).filter(e=>show(e)&&!e.children.length&&e.textContent.trim()==='Vol - Volume');
  if(headers.length!==1)return null;
  return ['MAVOL1','MAVOL2'].map(label=>{
-  const boxes=Array.from(d.querySelectorAll('[role="checkbox"]')).filter(e=>e.textContent.trim()===label);
+  const boxes=Array.from(d.querySelectorAll('[role="checkbox"]')).filter(e=>show(e)&&e.textContent.trim()===label);
   return {label,count:boxes.length,checked:boxes.length===1?boxes[0].getAttribute('aria-checked'):null};
  });
 }"""

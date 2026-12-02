@@ -219,30 +219,37 @@ def make_website_rpc(*, expected_playwright_version, monotonic=time.monotonic):
                 observed=await impl.eval_on_selector_all('html',OBSERVE)
                 if observed.get('volume_average_series'):
                     dialog='[role="dialog"][aria-label="modal"]'
-                    settings=await impl.eval_on_selector_all('html',VOLUME_SETTINGS)
-                    if settings is None:
-                        # Locate the actual visible public volume header. New
-                        # Binance markup may omit the legacy VOL[0] DOM key.
-                        def center(box):
-                            _need(type(box) is dict and set(box)=={'x','y','width','height'}
-                                  and all(type(box[k]) in (int,float) and math.isfinite(box[k]) for k in box)
-                                  and box['width']>0 and box['height']>0)
-                            x,y=box['x']+box['width']/2,box['y']+box['height']/2
-                            _need(0<=x<website_viewport['width'] and 0<=y<website_viewport['height'])
-                            return x,y
-                        controls=await impl.eval_on_selector_all('html',VOLUME_CONTROL)
-                        _need(type(controls) is dict)
-                        await impl.mouse.move(*center(controls['row']))
-                        controls=await impl.eval_on_selector_all('html',VOLUME_CONTROL)
-                        _need(type(controls) is dict and type(controls.get('settings')) is list
-                              and len(controls['settings'])==1)
-                        await impl.mouse.click(*center(controls['settings'][0]))
-                        await impl.wait_for_selector(dialog+' [role="checkbox"]:text-is("MAVOL1")',
-                                                     strict=True,state='visible',timeout=timeout)
+                    def center(box):
+                        _need(type(box) is dict and set(box)=={'x','y','width','height'}
+                              and all(type(box[k]) in (int,float) and math.isfinite(box[k]) for k in box)
+                              and box['width']>0 and box['height']>0)
+                        x,y=box['x']+box['width']/2,box['y']+box['height']/2
+                        _need(0<=x<website_viewport['width'] and 0<=y<website_viewport['height'])
+                        return x,y
+
+                    attempts=0
+                    next_click=0.0
+                    while monotonic()<deadline:
                         settings=await impl.eval_on_selector_all('html',VOLUME_SETTINGS)
-                    _need(type(settings) is list and len(settings)==2
-                          and [row.get('label')for row in settings]==['MAVOL1','MAVOL2']
-                          and all(row.get('count')==1 and row.get('checked')in('true','false')for row in settings))
+                        if (type(settings) is list and len(settings)==2
+                                and [row.get('label')for row in settings]==['MAVOL1','MAVOL2']
+                                and all(row.get('count')==1 and row.get('checked')in('true','false')for row in settings)):
+                            break
+                        if settings is None and attempts<2 and monotonic()>=next_click:
+                            # Reacquire the owned Volume control after a missed
+                            # click. A covered coordinate cannot receive it.
+                            controls=await impl.eval_on_selector_all('html',VOLUME_CONTROL)
+                            if type(controls) is dict and not controls['settings_actionable']:
+                                await impl.mouse.move(*center(controls['row']))
+                                controls=await impl.eval_on_selector_all('html',VOLUME_CONTROL)
+                            if type(controls) is dict and controls['settings_actionable'] is True:
+                                await impl.mouse.click(*center(controls['settings'][0]))
+                                attempts+=1
+                                next_click=monotonic()+1.5
+                        await asyncio.sleep(0.05)
+                    else:
+                        _need(False)
+                    timeout=max(1,int((deadline-monotonic())*1000))
                     for row in settings:
                         if row['checked']=='true':
                             await impl.click(dialog+' [role="checkbox"]:text-is("'+row['label']+'")',

@@ -119,6 +119,18 @@ class PublicVolumeDOMTests(unittest.TestCase):
         self.assertEqual(self.page.locator('#ma-row').count(),0)
         self.assertEqual(self.requests,['https://www.binance.com/en/futures/WIFUSDT'])
 
+    def test_volume_settings_reacquires_one_missed_gear_click(self):
+        self.page.evaluate("""() => {
+            const open = window.openVolumeSettings;
+            window.volumeGearClicks = 0;
+            window.openVolumeSettings = () => {
+                if (++window.volumeGearClicks === 2) open();
+            };
+        }""")
+        self.assertTrue(self.rpc(self.page,'configure_volume_only',time.monotonic()+5))
+        self.assertEqual(self.page.evaluate('volumeGearClicks'),2)
+        self.assertEqual(volume_only(self.observed())['policy'],'CANDLES_AND_VOLUME_ONLY')
+
     def test_public_volume_identity_does_not_depend_on_an_internal_indicator_key(self):
         for key in ('@VOL','fixture-unrecognized-key'):
             with self.subTest(key=key):
