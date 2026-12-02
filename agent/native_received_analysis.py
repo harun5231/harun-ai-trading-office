@@ -763,7 +763,7 @@ def observe(actor, delegated, value):
             restore_options = {'prefix_identity': prefix_identity}
             search = None
             initial_search_exhausted = False
-            if (generic and not screening and restore_state == 'BOUND'
+            if (generic and not screening and history_state == 'BOUND'
                     and capture['status'] == 'CONNECTED' and not restore_needed
                     and raw.page.url == record['url']
                     and not any(row.get('role') == 'user' and row.get('text') == cached['rendered_prompt']
