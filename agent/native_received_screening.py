@@ -1,11 +1,13 @@
 """Observe/review a posted screening in its existing BOUND room, without Send."""
 from __future__ import annotations
 import copy
+from datetime import datetime
 import hashlib
 import json
 import math
 import re
 import time
+from zoneinfo import ZoneInfo
 
 OBSERVE='SCREENING_RECEIVED_OBSERVE'
 REVIEW='SCREENING_RECEIVED_REVIEW'
@@ -163,6 +165,66 @@ def _technical_initial_return(entry):
         and chain[1].get('class') == 'ReplyIncomplete' and chain[1].get('reason') == 'NEUROBRO_INPUT_UNREADABLE')
 
 
+def _price_refused_initial_return(entry):
+    if type(entry) is not dict or type(entry.get('value')) is not dict:
+        return False
+    value = entry['value']
+    chain = value.get('chain')
+    if not (entry.get('producer_source_sha256') == RETURN_FAILURE_PRODUCER
+            and entry.get('hook_source_sha256') == ANALYSIS_COMPOSE_RETURN_FAILURE_HOOK
+            and value.get('phase') == 'INITIAL' and value.get('accepted_reply_sha256') is None
+            and value.get('followup_intent_sha256') == [] and 'gate_failure' not in value
+            and type(value.get('at')) in (int, float) and math.isfinite(value['at'])
+            and type(chain) is list and len(chain) == 2 and all(type(error) is dict for error in chain)):
+        return False
+
+    def frames(error):
+        points = error.get('frames')
+        if type(points) is list and all(type(point) is dict for point in points):
+            return [(point.get('file'), point.get('function')) for point in points]
+        return []
+
+    outer, inner = chain
+    dom = '/app/browser_runtime/dom.py'
+    hook = '/app/agent/native_browser_hook.py'
+    client = '/app/agent/dialogue_client.py'
+    reason = 'DIALOGUE_PRICE_PROPOSAL_REFUSED'
+    return (outer.get('class') == 'OutcomeUnknown' and outer.get('reason') is None
+        and frames(outer) == [(hook, '_ask'), (dom, 'ask')]
+        and inner.get('class') == 'DialogueError' and inner.get('reason') == reason
+        and inner.get('message_sha256') == hashlib.sha256(reason.encode()).hexdigest()
+        and inner.get('message_characters') == len(reason)
+        and frames(inner) == [(dom, 'ask'), (hook, 'delegated_answer'), (hook, 'review'),
+            (client, 'request'), (client, '_request')])
+
+
+def _refused_capture(root, payload, capture):
+    """A complete author reply before any accepted interpretation or follow-up."""
+    rows = capture['rows']
+    room = capture['room']
+    scope = capture['operation_scope']
+    witness = capture['room_witness']
+    user = len(rows) - 2
+    if not (user >= 0 and capture.get('room_initial_state') == 'BOUND'
+            and capture.get('operation_completed') is False and capture.get('review_receipts') == []
+            and capture.get('receipt_files') == {} and capture.get('file_tiles') == []
+            and all(type(capture.get(name)) is int and capture[name] == 0
+                for name in ('model_calls', 'provider_messages', 'uploads', 'orders_sent'))
+            and all(witness.get(name) is True for name in (
+                'journal_url_matches', 'same_loaded_room_verified', 'native_room_matches'))
+            and witness.get('initial_screening_user_rows') == scope.get('user_rows') == [user]
+            and witness.get('followup_user_rows') == [] and scope.get('unmatched_intents') == []
+            and scope.get('initial_user') == scope.get('latest_user') == user
+            and scope.get('reply_row') == user + 1 and rows[-2].get('role') == 'user'
+            and rows[-1].get('role') == 'assistant' and rows[-1].get('complete') is True
+            and type(rows[-1].get('text')) is str and rows[-1]['text'].strip()
+            and all(row.get('attachments', []) == [] for row in rows[-2:])):
+        return False
+    target = history_target(rows, room, capture['rendered_prompt_receipt'], payload,
+        root, capture['page_url'], 'BOUND')
+    return target['strict_prefix_verified'] and target['target_matches'] == target['marker_mentions'] == 1
+
+
 def _ended_capture_index(payload):
     from .native_received_analysis import native_digest
     key = native_digest({name: payload[name] for name in ('operation', 'request_sha256')})
@@ -175,26 +237,35 @@ def retain_ended_capture(root, payload, capture, saved):
     from .native_turn_batch import _write
 
     scope = capture.get('operation_scope', {})
-    if (not _technical_initial_return(capture.get('screening_ended_return'))
-            or capture.get('status') != 'CONNECTED' or capture.get('errors') != []
+    if (capture.get('status') != 'CONNECTED' or capture.get('errors') != []
             or capture.get('stage') != 'OBSERVED_WITHOUT_COMPLETION'
             or capture.get('stable_snapshot_reads') != 4 or scope.get('verified') is not True
             or scope.get('reply_complete') is not True or scope.get('unmatched_intents') != []):
         return
+    ended = capture.get('screening_ended_return')
+    if _price_refused_initial_return(ended) and _refused_capture(root, payload, capture):
+        _write(root, _ended_capture_index(payload), saved)
+        return
     reviews = capture.get('review_receipts', [])
-    if (len(reviews) == 1 and len(scope['user_rows']) == 1
+    if (_technical_initial_return(ended) and len(reviews) == 1 and len(scope['user_rows']) == 1
             and reviews[0]['value'].get('transcript_sha256') == native_digest(
                 capture['rows'][scope['initial_user']:scope['reply_row'] + 1])
             and reviews[0]['value'].get('model_operation', {}).get('state') == 'DONE'):
         _write(root, _ended_capture_index(payload), saved)
 
 
-def retained_reviewed_observation(root, payload, record, cached, reviews, now, monotonic):
+def retained_reviewed_observation(root, payload, record, cached, reviews, now, monotonic, *,
+        live_rows, live_url, marker_seen, receipt_files):
     """Reuse an immutable current review or original proof of a refused turn."""
     import os
     from . import native_received_analysis as observer
     from .native_chart_followup import _directory, _private_file, pairs
     from .native_screening_recovery import NATIVE_DOM_SHA256
+
+    unreviewed_archive = (not reviews and not receipt_files
+        and datetime.fromtimestamp(now, ZoneInfo('Asia/Jakarta')).date().isoformat() > record['day'])
+    if not unreviewed_archive and (not reviews or marker_seen):
+        return None
 
     # The same operation-bound namespace and private reader used by
     # review_identity_rows. Failed current observations cannot widen the scan.
@@ -208,6 +279,9 @@ def retained_reviewed_observation(root, payload, record, cached, reviews, now, m
         except (OSError, ValueError, TypeError, KeyError):
             ended = None  # Invalid return custody grants no archived recovery.
         technical = _technical_initial_return(ended)
+        price_refused = unreviewed_archive and _price_refused_initial_return(ended)
+        if not price_refused and (not reviews or marker_seen):
+            return None
 
         def read_capture(name):
             raw = _private_file(directory, name, observer.MAX_CAPTURE)
@@ -227,21 +301,46 @@ def retained_reviewed_observation(root, payload, record, cached, reviews, now, m
                     and prior.get('stage') == 'OBSERVED_WITHOUT_COMPLETION' and prior.get('errors') == []
                     and prior.get('status') == 'CONNECTED' and prior.get('stable_snapshot_reads') == 4
                     and type(finished) in (int, float) and 0 <= now-finished
-                    and (now-finished <= 120 or archived)
+                    and (now-finished <= 120 or archived or price_refused)
                     and scope.get('verified') is True and scope.get('reply_complete') is True
                     and prior.get('room') == record and prior.get('page_url') == record['url']
                     and prior.get('rendered_prompt_receipt') == cached and prior.get('review_receipts') == reviews):
                 return None
+            saved = dict(capture_name=name, capture_sha256=digest, capture_bytes=len(raw))
+            if price_refused:
+                if not (now-finished > 120 and prior.get('screening_ended_return') == ended
+                        and ended['value']['at'] <= prior['observed_at'] <= finished
+                        and _refused_capture(root, payload, prior)):
+                    return None
+                user = scope['initial_user']
+                if marker_seen or (live_url == record['url'] and len(live_rows) > user):
+                    # A partial reload may lag the original. A changed user,
+                    # author text, or extra turn cannot corroborate the archive.
+                    old = prior['rows']
+                    if not (live_url == record['url'] and len(live_rows) in (user + 1, user + 2)
+                            and same_historical_prefix(old[:user + 1], live_rows[:user + 1], user)):
+                        return None
+                    if len(live_rows) == user + 2:
+                        latest = live_rows[-1]
+                        if latest.get('complete') is True:
+                            consistent = same_historical_prefix(old[-1:], live_rows[-1:], 1)
+                        else:
+                            consistent = (latest.get('role') in ('assistant', 'unknown')
+                                and not latest.get('attachments') and type(latest.get('text')) is str
+                                and old[-1]['text'].startswith(latest['text']))
+                        if not consistent:
+                            return None
+                return prior, saved
             projected = observer._project_operation(prior)['rows']
             if any(item['value'].get('transcript_sha256') == observer.native_digest(projected)
                     and item['value'].get('model_operation', {}).get('state') == 'DONE'
                     and item['value'].get('response', {}).get('decision', {}).get('action') == 'SCREENING'
                     and item['value']['response'].get('needs_followup') is False
                     for item in reviews):
-                return prior, dict(capture_name=name, capture_sha256=digest, capture_bytes=len(raw))
+                return prior, saved
             return None
 
-        if technical:
+        if technical or price_refused:
             try:
                 entry = json.loads(_private_file(directory, _ended_capture_index(payload), 4096),
                     object_pairs_hook=pairs)
@@ -259,7 +358,7 @@ def retained_reviewed_observation(root, payload, record, cached, reviews, now, m
                 if pattern.fullmatch(entry.name):
                     recent.append((entry.stat(follow_symlinks=False).st_mtime_ns, entry.name))
         names = [name for _, name in sorted(recent, reverse=True)[:8]]
-        if technical:
+        if technical or price_refused:
             # Older deployments did not index the first readable capture.
             floor = ended['value']['at'] * 1_000_000_000
             names.extend([name for timestamp, name in sorted(recent) if timestamp >= floor][:8])
@@ -699,6 +798,7 @@ def review_received(actor,delegated,value):
     source=json.loads(raw_source,object_pairs_hook=pairs)
     need(observer.digest(observer._project_operation(source))==value['source_observation_sha256'])
     current_result=observer.observe(actor,delegated,dict(action=OBSERVE,payload=payload))
+    need(current_result.get('retained_screening_end') is not True)
     directory=_directory(room.store.root)
     try:current=json.loads(_private_file(directory,current_result['capture_name'],observer.MAX_CAPTURE),object_pairs_hook=pairs)
     finally:os.close(directory)

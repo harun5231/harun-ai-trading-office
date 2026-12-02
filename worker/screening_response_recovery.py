@@ -1382,7 +1382,7 @@ def _retire_provider_error(provider, envelope, payload, before, *, index, count,
     return 'NOEXEC'
 
 
-def _ended_screening_return(proof, payload, created, *, max_age):
+def _ended_screening_return(proof, payload, created, *, max_age, archived_price_refusal=False):
     """Prove an actual native interpretation ended before another WEB Send.
 
     This never resolves a model RPC. In particular its original UNKNOWN row is
@@ -1454,19 +1454,23 @@ def _ended_screening_return(proof, payload, created, *, max_age):
             and 'gate_failure' not in value
             and inner == prefix + [('dialogue_client.py', 'request'), ('dialogue_client.py', '_request')])
         if chain[1]['reason'] == SCREENING_DATA_REFUSAL:
-            from agent.neurobro_reply import ReplyIncomplete, _json_tail, _TECHNICAL
             _require(value['phase'] == 'INITIAL'
                 and proof.get('room_initial_state') == 'BOUND'
                 and proof['room_witness'].get('journal_url_matches') is True
                 and not proof['review_receipts']
                 and chain[1]['message_sha256'] == _sha(SCREENING_DATA_REFUSAL)
                 and chain[1]['message_characters'] == len(SCREENING_DATA_REFUSAL))
-            try:
-                summary = _json_tail(rows[-1]['text'], preserve_keys=True)
-            except ReplyIncomplete:
-                raise Review('SCREENING_RESPONSE_RECOVERY_UNVERIFIED') from None
-            _require(summary is not None and summary[0] == {'SYMBOLS': []}
-                and _TECHNICAL.search(summary[1]) is not None)
+            if archived_price_refusal:
+                _require(entry['hook_source_sha256'] == ANALYSIS_COMPOSE_ENDED_RETURN_HOOK
+                    and len(rows) == 2)
+            else:
+                from agent.neurobro_reply import ReplyIncomplete, _json_tail, _TECHNICAL
+                try:
+                    summary = _json_tail(rows[-1]['text'], preserve_keys=True)
+                except ReplyIncomplete:
+                    raise Review('SCREENING_RESPONSE_RECOVERY_UNVERIFIED') from None
+                _require(summary is not None and summary[0] == {'SYMBOLS': []}
+                    and _TECHNICAL.search(summary[1]) is not None)
     else:
         gate = value.get('gate_failure')
         _require(chain[1]['class'] == 'OutcomeUnknown' and chain[1]['reason'] is None
@@ -1569,16 +1573,48 @@ def _ended_screening_review_identity(proof, payload, created, *, max_age):
     return old
 
 
+def _archived_screening_price_refusal(envelope, proof, payload, created, *, max_age, now):
+    """Bind the archived, authenticated room tail of an expired prior-day attempt."""
+    ended = proof.get('screening_ended_return', {})
+    value = ended.get('value', {}) if type(ended) is dict else {}
+    chain = value.get('chain') if type(value) is dict else None
+    if (envelope.get('retained_screening_end') is not True or type(chain) is not list
+            or len(chain) != 2 or type(chain[1]) is not dict
+            or chain[1].get('reason') != SCREENING_DATA_REFUSAL):
+        return False
+    wib = ZoneInfo('Asia/Jakarta')
+    room = proof['room']; anchors = room.get('anchors'); rows = proof['rows']
+    session = proof.get('session_observation')
+    key = _digest({name: payload[name] for name in ('operation', 'request_sha256')})[:16]
+    room_tail = [_digest({key: value for key, value in row.items() if key != 'attachments'}) for row in rows]
+    _require(datetime.fromtimestamp(created, wib).date().isoformat() == room['day']
+        and datetime.fromtimestamp(now, wib).date().isoformat() > room['day']
+        and now - created > max_age and now - proof['finished_at'] > 120
+        and type(session) is dict and session.get('reason') == 'CONNECTED'
+        and proof.get('screening_review_identity') is None
+        and len(rows) == 2 and type(anchors) is list and len(anchors) == proof['row_offset'] + 2
+        and all(type(anchor) is str and re.fullmatch('[a-f0-9]{64}', anchor) for anchor in anchors)
+        and anchors[-2:] == room_tail
+        and envelope['capture_name'] == 'received-analysis-observation-' + key + '-'
+            + envelope['capture_sha256'] + '.json')
+    return True
+
+
 def _validate_ended_screening(envelope, payload, created, *, max_age, now, retained=False):
     proof = _received_screening_shape(envelope, payload, created,
         max_age=max_age, now=now, retained=retained)
-    ended = _ended_screening_return(proof, payload, created, max_age=max_age)
+    archived_price_refusal = retained and _archived_screening_price_refusal(
+        envelope, proof, payload, created, max_age=max_age, now=now)
+    ended = _ended_screening_return(proof, payload, created, max_age=max_age,
+        archived_price_refusal=archived_price_refusal)
     stale = (now - created > max_age or datetime.fromtimestamp(now, ZoneInfo('Asia/Jakarta')).date().isoformat()
         != proof['room']['day'])
-    return proof, ended, stale
+    return proof, ended, stale, archived_price_refusal
 
 
-def _ended_screening_disposition(proof, ended):
+def _ended_screening_disposition(proof, ended, *, archived_price_refusal):
+    if archived_price_refusal:
+        return 'REPLY_RECEIVED'
     from agent.neurobro_reply import _TECHNICAL
 
     site_unavailable = ended.get('gate_failure', {}).get('reason') == 'SITE_STATUS'
@@ -1586,14 +1622,26 @@ def _ended_screening_disposition(proof, ended):
         else 'REPLY_RECEIVED')
 
 
+def _ended_screening_cycle_data(cycle, index, count, *, archived_price_refusal):
+    data = json.loads(cycle['data'])
+    data['screen'] = index
+    if index:
+        data['replacements'] += 1
+    if archived_price_refusal:
+        data.pop('replacement_due', None)
+    else:
+        data['replacement_due'] = count
+    return data
+
+
 def _retire_ended_screening(provider, envelope, payload, before, *, index, count, current,
         max_age, permitted, retained=False):
     """Atomically retain the received text without fabricating typed output."""
     db = provider.db; operation = payload['operation']; cycle = before['robot_cycles']
     api, job = before['api_requests'], before['robot_jobs']
-    proof, ended, stale = _validate_ended_screening(envelope, payload, api['created'],
+    proof, ended, stale, archived_price_refusal = _validate_ended_screening(envelope, payload, api['created'],
         max_age=max_age, now=current, retained=retained)
-    if retained:
+    if retained and not archived_price_refusal:
         _require(current - proof['finished_at'] > 120 and ended['phase'] == 'INITIAL'
             and ended['chain'][1]['class'] == 'ReplyIncomplete'
             and ended['chain'][1]['reason'] == 'NEUROBRO_INPUT_UNREADABLE')
@@ -1603,19 +1651,19 @@ def _retire_ended_screening(provider, envelope, payload, before, *, index, count
         and not db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?', (operation,)).fetchone())
     sealed = copy.deepcopy(envelope)
     sealed['retirement'] = dict(kind=ENDED_NOEXEC, canonical_result=False,
-        disposition=_ended_screening_disposition(proof, ended),
+        disposition=_ended_screening_disposition(proof, ended, archived_price_refusal=archived_price_refusal),
         failure_sha256=proof['screening_ended_return']['sha256'], max_age=max_age,
         preimage_sha256=_sha(_wire(before)))
-    data_refusal = ended['chain'][1]['reason'] == SCREENING_DATA_REFUSAL
+    data_refusal = ended['chain'][1]['reason'] == SCREENING_DATA_REFUSAL and not archived_price_refusal
     site_unavailable = ended.get('gate_failure', {}).get('reason') == 'SITE_STATUS'
-    data = json.loads(cycle['data'])
-    data.update(screen=index, replacement_due=count)
-    if index: data['replacements'] += 1
+    data = _ended_screening_cycle_data(cycle, index, count, archived_price_refusal=archived_price_refusal)
+    cycle_state = 'COMPLETE' if archived_price_refusal else 'ACTIVE'
     db.execute('BEGIN IMMEDIATE')
     try:
         _require(permitted() is True and _snapshot(db, operation, cycle['id']) == before, 'RESEARCH_PAUSED')
         _require(not db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?', (operation,)).fetchone())
-        if ended['chain'][1]['class'] == 'ReplyIncomplete' or data_refusal or site_unavailable:
+        if (ended['chain'][1]['class'] == 'ReplyIncomplete' or data_refusal
+                or site_unavailable or archived_price_refusal):
             _screening_no_descendants(db, operation, cycle['id'], data['seen'],
                 earlier_accepted_before=api['created'] if site_unavailable else None)
         if data_refusal:
@@ -1629,8 +1677,8 @@ def _retire_ended_screening(provider, envelope, payload, before, *, index, count
             (RECEIVED_TERMINAL, RECEIVED_REASON, operation, api['state'], payload['request_sha256'])).rowcount == 1)
         _require(db.execute("UPDATE robot_jobs SET state='COMPLETE' WHERE operation=? AND state=?",
             (operation, job['state'])).rowcount == 1)
-        _require(db.execute("UPDATE robot_cycles SET state='ACTIVE',data=? WHERE id=? AND state=? AND data=?",
-            (json.dumps(data), cycle['id'], cycle['state'], cycle['data'])).rowcount == 1)
+        _require(db.execute('UPDATE robot_cycles SET state=?,data=? WHERE id=? AND state=? AND data=?',
+            (cycle_state, json.dumps(data), cycle['id'], cycle['state'], cycle['data'])).rowcount == 1)
         db.execute('COMMIT')
     except BaseException:
         if db.in_transaction: db.execute('ROLLBACK')
@@ -1658,15 +1706,23 @@ def _sealed_ended_screening(db, journal, body, request_hash):
         and job['state'] in ('PENDING', 'NEEDS_REVIEW') and job['cycle'] == cycle['id']
         and cycle['state'] in ('ACTIVE', 'NEEDS_REVIEW') and before['robot_settings']['enabled'] == 1
         and before['research_browser_responses'] is None)
-    proof, ended, stale = _validate_ended_screening(envelope, {**body, 'request_sha256': request_hash},
+    proof, ended, stale, archived_price_refusal = _validate_ended_screening(envelope,
+        {**body, 'request_sha256': request_hash},
         api['created'], max_age=retirement['max_age'], now=journal['created'], retained=True)
-    if ended['chain'][1]['reason'] == SCREENING_DATA_REFUSAL:
+    if archived_price_refusal:
+        index, count = map(int, operation.rsplit(':', 2)[1:])
+        data = _ended_screening_cycle_data(cycle, index, count, archived_price_refusal=True)
+        _require(_row(db, 'robot_cycles', 'id', cycle['id']) == {**cycle,
+            'state': 'COMPLETE', 'data': json.dumps(data)})
+        _screening_no_descendants(db, operation, cycle['id'], data['seen'])
+    if ended['chain'][1]['reason'] == SCREENING_DATA_REFUSAL and not archived_price_refusal:
         _require(retirement.get('retry_not_before') == _screening_data_retry_not_before(
             db, operation, journal['created']))
     else:
         _require('retry_not_before' not in retirement)
     _require(stale and retirement['failure_sha256'] == proof['screening_ended_return']['sha256']
-        and retirement['disposition'] == _ended_screening_disposition(proof, ended)
+        and retirement['disposition'] == _ended_screening_disposition(
+            proof, ended, archived_price_refusal=archived_price_refusal)
         and _row(db, 'api_requests', 'operation', operation) == {**api,
             'state': RECEIVED_TERMINAL, 'output': None, 'failure_code': RECEIVED_REASON}
         and _row(db, 'robot_jobs', 'operation', operation) == {**job, 'state': 'COMPLETE'}
@@ -2157,8 +2213,8 @@ def recover_received_screening(provider, envelope, *, catalog, max_age, now=None
         _require(set(data['seen']) <= set(body['context']['excluded_symbols']))
     _require(not classified_error or 'screening_terminal_error' in envelope.get('observation', {}))
     if journal is None and envelope.get('retained_screening_end') is True:
-        # A reloaded room can lose the visible turn. Archived proof has only
-        # the expired technical-response retirement route, never resume/output.
+        # A reloaded room can lose the visible turn. Retained proof only grants
+        # an expired research retirement, never resume or canonical output.
         return _retire_ended_screening(provider, envelope, payload, before, index=index,
             count=count, current=current, max_age=max_age, permitted=permitted, retained=True)
     history = envelope.get('observation', {}).get('screening_history_search')

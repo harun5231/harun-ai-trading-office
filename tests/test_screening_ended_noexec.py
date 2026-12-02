@@ -385,6 +385,82 @@ class EndedScreeningTests(unittest.TestCase):
         ended.update(sha256=recovery._sha(raw), bytes=len(raw.encode()))
         self.seal()
 
+    def archived_price_refusal(self):
+        from agent.native_daily_room import identities
+
+        self.unavailable_screening_data()
+        proof = self.envelope['observation']
+        proof['rows'][-1]['text'] = 'Harga kandidat dijelaskan.\n{"SYMBOLS":["ATOMUSDT","ONDOUSDT"]}'
+        proof['room']['anchors'] = ['a' * 64] * proof['row_offset'] + identities(proof['rows'])
+        proof['session_observation'] = {'reason': 'CONNECTED'}
+        key = recovery._digest({name: self.case.payload[name]
+            for name in ('operation', 'request_sha256')})[:16]
+        digest = self.envelope['capture_sha256']
+        self.envelope.update(retained_screening_end=True,
+            capture_name=f'received-analysis-observation-{key}-{digest}.json')
+        self.seal()
+
+    def test_archived_price_refusal_retires_old_cycle_without_interpreting(self):
+        self.archived_price_refusal()
+        finances = self.finances()
+        request = self.row('research_browser_requests')
+        failed = self.row('api_requests')
+        proof = self.envelope['observation']
+        next_wib_day = fixture.NOW + 4 * 3600
+        with patch('agent.neurobro_reply._json_tail', side_effect=AssertionError), \
+             patch.object(recovery, 'validate_received_screening', side_effect=AssertionError):
+            self.assertEqual(self.case.recover(self.envelope, now=next_wib_day), 'NOEXEC')
+            snapshot = tuple(self.db.iterdump())
+            restarted = sqlite3.connect(':memory:', isolation_level=None)
+            self.addCleanup(restarted.close)
+            restarted.row_factory = sqlite3.Row
+            self.db.backup(restarted)
+            self.case.provider.db = restarted
+            self.assertEqual(self.case.recover(self.envelope, now=next_wib_day + 86_400), 'NOEXEC')
+        self.assertEqual(tuple(self.db.iterdump()), snapshot)
+        journal = self.row('screening_response_recoveries')
+        sealed = json.loads(journal['proof'])
+        self.assertEqual(json.loads(journal['preimage'])['api_requests'], failed)
+        self.assertEqual(sealed['observation'], proof)
+        self.assertEqual(sealed['retirement']['disposition'], 'REPLY_RECEIVED')
+        self.assertFalse(sealed['retirement']['canonical_result'])
+        self.assertNotIn('retry_not_before', sealed['retirement'])
+        self.assertEqual(self.row('api_requests'), {**failed,
+            'state': recovery.RECEIVED_TERMINAL, 'failure_code': recovery.RECEIVED_REASON})
+        self.assertEqual(self.row('research_browser_requests'), request)
+        self.assertIsNone(self.row('research_browser_responses'))
+        self.assertEqual(self.row('robot_jobs')['state'], 'COMPLETE')
+        cycle = self.row('robot_cycles')
+        self.assertEqual(cycle['state'], 'COMPLETE')
+        self.assertEqual(json.loads(cycle['data']), {**self.case.data, 'screen': 2, 'replacements': 2})
+        self.assertEqual(self.finances(), finances)
+
+    def test_archived_price_refusal_requires_prior_wib_day_and_exact_archive(self):
+        for change in ('same_day', 'changed_reply', 'wrong_source', 'wrong_capture', 'wrong_room', 'followup'):
+            with self.subTest(change=change):
+                self.archived_price_refusal()
+                proof = self.envelope['observation']
+                ended = proof['screening_ended_return']
+                now = fixture.NOW + 4 * 3600
+                if change == 'same_day':
+                    now = fixture.NOW + 600
+                elif change == 'changed_reply':
+                    proof['rows'][-1]['text'] += ' Tambahan.'
+                elif change == 'wrong_source':
+                    ended['hook_source_sha256'] = recovery.SCREENING_ATTEMPT_HOOK
+                elif change == 'wrong_capture':
+                    self.envelope['capture_name'] = 'received-analysis-observation-' + '0' * 16 + '-' \
+                        + self.envelope['capture_sha256'] + '.json'
+                elif change == 'wrong_room':
+                    proof['room_witness']['journal_url_matches'] = False
+                else:
+                    ended['value']['followup_intent_sha256'] = ['a' * 64]
+                self.seal_unavailable_screening_data()
+                before = tuple(self.db.iterdump())
+                with self.assertRaises(Review):
+                    self.case.recover(self.envelope, now=now)
+                self.assertEqual(tuple(self.db.iterdump()), before)
+
     def test_unavailable_screening_data_is_sealed_without_output_and_uses_persisted_cooldown(self):
         self.unavailable_screening_data()
         finances = self.finances()
