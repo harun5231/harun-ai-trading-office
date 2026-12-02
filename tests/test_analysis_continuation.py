@@ -176,6 +176,38 @@ class AnalysisContinuationTests(unittest.TestCase):
         self.assertEqual(recover_received_analysis(self.provider,reviewed,now=NOW+186),'RESUME_CACHED')
         self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
 
+    def test_expired_returned_hold_reconciles_same_owned_reply_without_repeating_it(self):
+        reply='COIN: BTCUSDT\nARAH: HOLD'
+        original=self.f.fixture(reply=reply,approval=False)
+        grant=admit(self.provider,original,now=NOW)
+        observed=self.f.fixture(reply=reply,approval=True,reviewed_at=NOW+1)
+        proof=observed['observation']
+        proof.update(observed_at=NOW+999,finished_at=NOW+1000)
+        self.f.seal(observed)
+        result,_,stale=validate_observation(self.provider,observed,self.f.payload,self.f.created,now=NOW+1001)
+        self.assertTrue(stale)
+        returned=dict(kind='NATIVE_ANALYSIS_CONTINUATION_RESULT_V1',operation=OP,
+            request_sha256=self.f.request_hash,grant_id=grant['grant_id'],received_at=NOW+2,result=result)
+        record_return(self.provider,grant,returned,now=NOW+3)
+        with self.assertRaisesRegex(Review,'RESEARCH_PAUSED'):
+            restore_received_checkpoint(self.provider,observed,now=NOW+1001,permitted=lambda:False)
+        self.assertEqual(active_grant(self.db,OP)['state'],'RETURNED')
+        saved=self.db.execute('SELECT response FROM analysis_continuation_returns').fetchone()[0]
+        invalid=copy.deepcopy(returned)
+        invalid['result']['response_id']='dom-foreign'
+        self.db.execute('UPDATE analysis_continuation_grants SET result=?',(wire(invalid),))
+        self.db.execute('UPDATE analysis_continuation_returns SET response=?',(wire(invalid),))
+        with self.assertRaisesRegex(Review,'ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN'):
+            restore_received_checkpoint(self.provider,observed,now=NOW+1001)
+        self.db.execute('UPDATE analysis_continuation_grants SET result=?',(saved,))
+        self.db.execute('UPDATE analysis_continuation_returns SET response=?',(saved,))
+        self.assertTrue(restore_received_checkpoint(self.provider,observed,now=NOW+1001))
+        self.assertIsNone(active_grant(self.db,OP))
+        self.assertEqual(recover_received_analysis(self.provider,observed,now=NOW+1001),'NOEXEC')
+        self.assertEqual(self.f.row('api_requests')['state'],'RECEIVED_STALE_NOT_EXECUTED')
+        self.assertEqual(self.db.execute('SELECT response FROM analysis_continuation_returns').fetchone()[0],saved)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
+
     def test_sixteen_row_stale_market_hold_ignores_unbound_complete_review_and_replaces(self):
         envelope=copy.deepcopy(self.envelope)
         self.f.data['queue']=[]
