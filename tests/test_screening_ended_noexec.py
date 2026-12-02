@@ -310,6 +310,55 @@ class EndedScreeningTests(unittest.TestCase):
         self.assertEqual(self.recover(), 'NOEXEC'); self.assert_sealed()
         self.assertEqual(json.loads(self.row('screening_response_recoveries')['proof'])['retirement']['disposition'], 'REPLY_RECEIVED')
 
+    def site_unavailable_before_review(self):
+        self.technical_initial()
+        proof = self.envelope['observation']
+        proof['rows'][-1]['text'] = (
+            'ANTUSDT paling layak dipantau untuk pengganti. Untuk day trade, tunggu sinyal dan level 15M '
+            'sebelum entry - data yang ada belum cukup untuk menetapkan arah LONG atau SHORT.\n\n'
+            '{"SYMBOLS":["ANTUSDT"]}')
+        proof['review_receipts'] = []
+        ended = proof['screening_ended_return'] = failure(self.case.payload, proof['page_url'],
+            phase='INITIAL', hook=native.ANALYSIS_COMPOSE_RETURN_FAILURE_HOOK)
+        ended['value']['chain'][1]['frames'].pop(2)
+        ended['value']['gate_failure'].update(reason='SITE_STATUS', site_status='UNAVAILABLE', dispatch=None,
+            initial_url_sha256=None)
+        self.seal_unavailable_screening_data()
+
+    def test_original_reply_after_site_gate_outage_is_archived_without_selection(self):
+        self.site_unavailable_before_review()
+        self.pre_api = self.row('api_requests')
+        finances = self.finances()
+        self.assertEqual(self.recover(), 'NOEXEC')
+        self.assert_sealed()
+        self.assertEqual(self.finances(), finances)
+        audit = json.loads(self.row('screening_response_recoveries')['proof'])
+        self.assertEqual(audit['retirement']['disposition'], 'REPLY_RECEIVED')
+        self.assertEqual(self.recover(), 'NOEXEC')
+
+    def test_site_outage_requires_the_original_bound_pre_review_gate(self):
+        for change in ('phase', 'dispatch', 'review_frame', 'challenge', 'url'):
+            with self.subTest(change=change):
+                self.site_unavailable_before_review()
+                proof = self.envelope['observation']
+                value = proof['screening_ended_return']['value']
+                if change == 'phase':
+                    value['phase'] = value['gate_failure']['phase'] = 'FOLLOWUP_SENT'
+                elif change == 'dispatch':
+                    value['gate_failure']['dispatch'] = True
+                elif change == 'review_frame':
+                    value['chain'][1]['frames'].insert(2,
+                        dict(file='/app/agent/native_browser_hook.py', function='review', line=12))
+                elif change == 'challenge':
+                    value['gate_failure']['site_status'] = 'CHALLENGE_REQUIRED'
+                else:
+                    proof['room_witness']['journal_url_matches'] = False
+                self.seal_unavailable_screening_data()
+                before = tuple(self.db.iterdump())
+                with self.assertRaises(Review):
+                    self.recover()
+                self.assertEqual(tuple(self.db.iterdump()), before)
+
     def unavailable_screening_data(self):
         self.technical_initial()
         proof = self.envelope['observation']
