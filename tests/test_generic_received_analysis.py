@@ -335,7 +335,8 @@ class SentRoomCompletionObservationTests(unittest.TestCase):
                 self.assertEqual(self.row(),self.before)
                 self.assertFalse(result['operation_completed'])
                 self.assertEqual(result['status'],self.c.status)
-                self.assertFalse(result['history_restore_attempted'])
+                self.assertEqual(result['history_restore_attempted'],mode=='no-user')
+                self.assertEqual((self.c.raw.fresh_calls,self.c.raw.clicks),(0,0))
 
     def test_empty_connected_sent_page_reopens_only_existing_matching_history_and_seals(self):
         saved=copy.deepcopy(self.c.raw.messages)
@@ -356,6 +357,20 @@ class SentRoomCompletionObservationTests(unittest.TestCase):
         self.assertEqual(result['observation']['room_recovery']['preserved_prefix_count'],7)
         self.assertEqual(result['observation']['stable_snapshot_reads'],4)
         self.assertEqual(result['error_count'],0)
+        self.assertFalse(result['operation_completed'])
+
+    def test_sent_room_with_matching_prefix_and_missing_prompt_reopens_history(self):
+        full=copy.deepcopy(self.c.raw.messages)
+        self.c.raw.messages=full[:6]
+        self.c.room.history.rooms=[('Analisis RUNE',full)]
+        result=self.invoke()
+        self.assertEqual(result['observation']['room_initial_state'],'SENT')
+        self.assertTrue(result['history_restore_attempted'])
+        self.assertTrue(result['history_restored'])
+        self.assertTrue(result['observation']['operation_scope']['reply_complete'])
+        self.assertEqual(result['error_count'],0)
+        self.assertEqual(self.row()['state'],'BOUND')
+        self.assertEqual((self.c.raw.fresh_calls,self.c.raw.clicks),(0,0))
         self.assertFalse(result['operation_completed'])
 
     def test_empty_sent_history_cannot_be_bound_from_title_foreign_rows_or_a_challenge(self):
