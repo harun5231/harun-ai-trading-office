@@ -14,10 +14,12 @@ import time
 from zoneinfo import ZoneInfo
 from .core import Review,D
 from .neuroapi import SETUP_SCHEMA_V4, setup, canonical_output
-from .owner_source_protocol import chart_windows_current
+from .owner_source_protocol import NEW_OPERATION_SECONDS, chart_windows_current
 
 TERMINAL = 'RECEIVED_STALE_NOT_EXECUTED'
 REASON = 'ANALYSIS_RECEIVED_MATERIAL_STALE'
+UNKNOWN_TERMINAL = 'ANALYSIS_OUTCOME_UNKNOWN_NOEXEC'
+UNKNOWN_REASON = 'NEUROBRO_BROWSER_OUTCOME_UNKNOWN'
 KIND = 'NATIVE_RECEIVED_ANALYSIS_OBSERVATION_V2'
 NATIVE_SOURCE = '30ea13cd51706b1db65620cdfb5f8db6dec1c9b3b8a20c9b7ca1d6c9db07f72e'
 SCHEMA = '''CREATE TABLE IF NOT EXISTS analysis_response_recoveries(
@@ -449,6 +451,141 @@ def recover_received_analysis(provider,envelope,*,now=None,permitted=lambda:True
     return phase
 
 
+def _analysis_absence(envelope,payload,created,now):
+    """Validate an owned history observation without claiming non-delivery."""
+    from agent.native_analysis_material import validate_prepared
+    proof=envelope['observation'];raw=wire(proof);operation=payload['operation']
+    request_hash=payload['request_sha256'];key=digest(dict(operation=operation,request_sha256=request_hash))[:16]
+    capture_hash=envelope['capture_sha256']
+    need(type(capture_hash) is str and re.fullmatch('[a-f0-9]{64}',capture_hash)
+        and envelope['capture_name']==f'received-analysis-observation-{key}-{capture_hash}.json'
+        and type(envelope['capture_bytes']) is int and 0<envelope['capture_bytes']<=8*1024*1024
+        and envelope['observation_sha256']==sha(raw) and envelope['observation_bytes']==len(raw.encode()))
+    for item in (envelope,proof):
+        need(item['kind']==KIND and item['operation']==operation and item['request_sha256']==request_hash
+            and item['operation_completed'] is False)
+    observed=proof['observed_at'];finished=proof['finished_at']
+    need(all(finite(value) for value in (created,observed,finished,now))
+        and 0<created<=observed-NEW_OPERATION_SECONDS-45
+        and observed<=finished<=now<=finished+120 and finished-observed<=45)
+    need(proof['schema_version']==2 and proof['native_source_sha256']==NATIVE_SOURCE
+        and proof['payload_sha256']==digest(payload)
+        and proof['stage']=='OBSERVED_WITHOUT_COMPLETION' and proof['errors']==[]
+        and proof['status']=='CONNECTED' and proof['session_observation']['reason']=='CONNECTED'
+        and proof['history_restore_attempted'] is True and proof['history_restored'] is True
+        and proof['room_initial_state']=='SENT' and proof['stable_snapshot_reads']==4
+        and all(type(proof[key]) is int and proof[key]==0
+            for key in ('orders_sent','model_calls','provider_messages','uploads')))
+    absence=proof['analysis_history_absence'];room=proof['room'];cache=proof['rendered_prompt_receipt']
+    witness=proof['room_witness'];scope=proof['operation_scope']
+    need(type(absence) is dict and set(absence)=={'rows_count','rows_sha256','marker_mentions'}
+        and type(absence['rows_count']) is int and absence['rows_count']>=2
+        and absence['rows_count']==envelope['row_count']
+        and type(absence['rows_sha256']) is str and re.fullmatch('[a-f0-9]{64}',absence['rows_sha256'])
+        and type(absence['marker_mentions']) is int and absence['marker_mentions']==0
+        and envelope['last_loaded_row_role']=='assistant' and envelope['last_loaded_reply_complete'] is True
+        and witness['native_room_matches'] is True and witness['journal_url_matches'] is True
+        and witness['same_loaded_room_verified'] is False and witness['initial_analysis_user_rows']==[]
+        and scope['reason']=='INITIAL_PROMPT_NOT_UNIQUE' and scope['verified'] is False
+        and scope['unmatched_intents']==[]
+        and all(scope[field] is None for field in ('initial_user','latest_user','reply_row')))
+    need(room['day']==operation[:10] and re.fullmatch('[a-f0-9]{32}',room['room_id'])
+        and room['url']==proof['page_url'] and room['url'].startswith('https://app.neurobro.ai/')
+        and type(room['anchors']) is list and room['anchors']
+        and cache['operation']==operation and cache['payload_sha256']==digest(payload)
+        and cache['rendered_sha256']==sha(cache['rendered_prompt'])
+        and cache['rendered_prompt'].count(payload['marker'])==1
+        and proof['rows']==[] and proof['file_tiles']==[] and proof['receipt_files']=={}
+        and proof['review_receipts']==[] and not proof.get('manual_context_receipts')
+        and not proof.get('continuation_not_sent') and not proof.get('continuation_not_sent_error')
+        and len(proof['prepared_materials'])==1)
+    material=_entry(proof['prepared_materials'][0])
+    validate_prepared(material,payload)
+    need(material['original_request_matches_material'] is True
+        and created<=material['observed_at']<=observed
+        and material['rendered_prompt_sha256']==cache['rendered_sha256'])
+
+
+def _unknown_analysis_request(before,operation):
+    from .research_provider import request_body,BROWSER_PROVIDER,BROWSER_CONTRACT
+    api,job,request,candidate,cycle=(before[key] for key in
+        ('api_requests','robot_jobs','research_browser_requests','robot_candidates','robot_cycles'))
+    need(all(item is not None for item in (api,job,request,candidate,cycle))
+        and api['state']==job['state']==cycle['state']=='NEEDS_REVIEW'
+        and api['attempts']==1 and api['output'] is None and api['idempotency'] is None
+        and api['failure_code']==candidate['failure_code']==UNKNOWN_REASON
+        and before['research_browser_responses'] is None and before['robot_settings']['enabled']==1
+        and job['kind']=='ANALYSIS' and job['cycle']==candidate['cycle']==cycle['id']
+        and operation==cycle['id']+':analysis-v9:'+job['symbol']
+        and cycle['id']==cycle['day']+':robot-v9:'+str(cycle['entry_epoch'])
+        and candidate['id']==operation and candidate['symbol']==job['symbol']
+        and candidate['status']=='REJECTED' and candidate['plan'] is None)
+    body=json.loads(request['request_body'])
+    rebuilt,serialized,request_hash=request_body(operation,body['prompt'],body['output_schema'],body['context'])
+    need(body==rebuilt and serialized==request['request_body'] and body['output_schema']==SETUP_SCHEMA_V4
+        and body['context']['symbol']==job['symbol'] and request['marker']==body['marker']
+        and request['request_sha256']==api['body_hash']==request_hash
+        and request['provider']==BROWSER_PROVIDER and request['contract_version']==BROWSER_CONTRACT)
+    data=json.loads(cycle['data']);symbol=job['symbol']
+    need(type(data['queue']) is list and symbol not in data['queue']
+        and type(data['seen']) is list and data['seen'].count(symbol)==1
+        and type(data['round_symbols']) is list and symbol in data['round_symbols'])
+    return {**body,'request_sha256':request_hash}
+
+
+def _retire_unknown_analysis(provider,envelope,*,now=None,permitted=lambda:True):
+    """Fence expired research atomically. The authored decision stays unknown."""
+    from .analysis_continuation import active_grant
+    db=provider.db;current=time.time() if now is None else now
+    operation=envelope['operation'];cycle_id=operation.rsplit(':analysis-v9:',1)[0]
+    need(not db.in_transaction and permitted() is True,'RESEARCH_PAUSED')
+    before=_snapshot(db,operation,cycle_id);payload=_unknown_analysis_request(before,operation)
+    api=before['api_requests'];cycle=before['robot_cycles']
+    _analysis_absence(envelope,payload,api['created'],current)
+    today=datetime.fromtimestamp(current,ZoneInfo('Asia/Jakarta')).date().isoformat()
+    need(cycle['day']<=today)
+    db.execute(SCHEMA)
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        need(permitted() is True and _snapshot(db,operation,cycle_id)==before,'RESEARCH_PAUSED')
+        need(_row(db,'analysis_response_recoveries','operation',operation) is None
+            and active_grant(db,operation) is None
+            and not db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?',(operation,)).fetchone()
+            and not db.execute('''SELECT 1 FROM robot_jobs WHERE cycle=? AND rowid>
+                (SELECT rowid FROM robot_jobs WHERE operation=?)''',(cycle_id,operation)).fetchone())
+        preimage=wire(before)
+        raw=wire({**envelope,'retirement':dict(delivery_outcome='UNKNOWN',canonical_result=False,
+            preimage_sha256=sha(preimage))})
+        db.execute('INSERT INTO analysis_response_recoveries VALUES(?,?,?,?,?,?,?,?)',
+            (operation,payload['request_sha256'],sha(raw),raw,preimage,'UNKNOWN_NOEXEC',current,current))
+        db.execute('UPDATE api_requests SET state=? WHERE operation=?',(UNKNOWN_TERMINAL,operation))
+        db.execute("UPDATE robot_jobs SET state='REQUEST_REJECTED' WHERE operation=?",(operation,))
+        db.execute('UPDATE robot_candidates SET failure_code=? WHERE id=?',(UNKNOWN_TERMINAL,operation))
+        db.execute('UPDATE robot_cycles SET state=? WHERE id=?',
+            ('ACTIVE' if cycle['day']==today else 'COMPLETE',cycle_id))
+        db.execute('COMMIT')
+    except BaseException:
+        db.execute('ROLLBACK');raise
+
+
+def _unknown_analysis_replaced(db,row):
+    operation=row['id'];before=_snapshot(db,operation,row['cycle'])
+    journal=_row(db,'analysis_response_recoveries','operation',operation)
+    need(journal is not None and journal['phase']=='UNKNOWN_NOEXEC'
+        and journal['proof_sha256']==sha(journal['proof']) and journal['created']==journal['updated'])
+    old=json.loads(journal['preimage']);payload=_unknown_analysis_request(old,operation)
+    proof=json.loads(journal['proof'])
+    need(proof['retirement']==dict(delivery_outcome='UNKNOWN',canonical_result=False,
+        preimage_sha256=sha(journal['preimage']))
+        and journal['request_sha256']==payload['request_sha256'])
+    _analysis_absence(proof,payload,old['api_requests']['created'],journal['created'])
+    return (before['api_requests']==dict(old['api_requests'],state=UNKNOWN_TERMINAL)
+        and before['robot_jobs']==dict(old['robot_jobs'],state='REQUEST_REJECTED')
+        and before['robot_candidates']==row==dict(old['robot_candidates'],failure_code=UNKNOWN_TERMINAL)
+        and before['research_browser_requests']==old['research_browser_requests']
+        and before['research_browser_responses'] is None)
+
+
 def record_analysis_candidate(db,values):
     """Normal insert, or one receipt-bound replacement of its failed skeleton."""
     operation=values[0];old=_row(db,'robot_candidates','id',operation)
@@ -552,6 +689,9 @@ def received_nonexecuted(db,row):
     """Proof-backed nonexecution may seek a replacement; a label alone cannot."""
     if row['status']!='REJECTED' or row['plan'] is not None:return False
     if db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?',(row['id'],)).fetchone():return False
+    if row['failure_code']==UNKNOWN_TERMINAL:
+        try:return _unknown_analysis_replaced(db,dict(row))
+        except Exception:return False
     try:
         api=_row(db,'api_requests','operation',row['id']);job=_row(db,'robot_jobs','operation',row['id'])
         receipt=_row(db,'research_browser_responses','operation',row['id']);request=_row(db,'research_browser_requests','operation',row['id'])
@@ -747,6 +887,9 @@ def resume_uncertain_analysis(coordinator,today,account):
             need(journal is not None and journal['phase']=='PREPARED' and journal['proof_sha256']==sha(journal['proof']))
             envelope=json.loads(journal['proof'])
         else:envelope=observe(operation)
+        if envelope.get('observation',{}).get('analysis_history_absence') is not None:
+            _retire_unknown_analysis(coordinator.neuro,envelope,permitted=lambda:coordinator.allowed(today))
+            return coordinator.store.report('WAITING',account,wait_reason='ANALYSIS_UNKNOWN_REPLACEMENT_PENDING')
         from .analysis_continuation import restore_received_checkpoint,admit,record_return,active_grant,retry_not_sent,recover_lost_not_sent
         recover_lost_not_sent(coordinator.neuro,envelope,
             permitted=lambda:coordinator.allowed(today))

@@ -18,7 +18,7 @@ from worker.core import Review,D,DYNAMIC_RISK_MODEL
 from worker.neuroapi import SETUP_SCHEMA_V4
 from worker.analysis_response_recovery import (KIND,NATIVE_SOURCE,TERMINAL,REASON,
     wire,sha,digest,validate_observation,recover_received_analysis,record_analysis_candidate,
-    received_nonexecuted,resume_uncertain_analysis)
+    received_nonexecuted,resume_uncertain_analysis,UNKNOWN_TERMINAL)
 from agent.native_analysis_receipt import persist_review,read_reviews
 from tests.test_agent_closed_candles_200 import native_context_200
 from tests.test_screening_response_recovery import native_module
@@ -79,6 +79,87 @@ class AnalysisResponseRecoveryTests(unittest.TestCase):
         proof=envelope['observation'];raw=wire(proof)
         envelope.update(observation_sha256=sha(raw),observation_bytes=len(raw.encode()))
         return envelope
+    def missing_prompt(self):
+        from agent.native_analysis_material import KIND as MATERIAL_KIND
+        envelope=copy.deepcopy(self.envelope);proof=envelope['observation']
+        charts=proof['receipt_files']['native.intent.json']['value']['followup_chart_evidence']
+        symbol=self.payload['context']['symbol']
+        names=[self.payload['marker']+'-'+item['timeframe']+'-'+item['sha256'][:12]+'.png' for item in charts]
+        csv=[dict(symbol=symbol,timeframe=tf,name=symbol+'_'+tf+'_200_closed_'+letter*8+'.csv',
+            mimeType='text/csv',closed_count=200,timestamp_unit='UNIX_MILLISECONDS_UTC',
+            sha256=letter*64,series_sha256='a'*64,source_candles_sha256='b'*64,bytes=2000)
+            for tf,letter in (('15m','c'),('1h','d'))]
+        cache=proof['rendered_prompt_receipt']
+        material=dict(schema_version=1,kind=MATERIAL_KIND,state='PREPARED_NOT_SUBMITTED',
+            send_attempted=False,operation=OP,request_sha256=self.request_hash,marker=self.payload['marker'],
+            symbol=symbol,observed_at=NOW-50,context_sha256=digest(self.context),
+            material_payload_sha256=digest(self.payload),original_request_matches_material=True,
+            rendered_prompt_sha256=cache['rendered_sha256'],chart_evidence=charts,csv_receipts=csv,
+            attachment_names=names+[item['name'] for item in csv],closed_candles_per_timeframe=200,
+            closed_candles_total=400,running_candles_separate=True,preview_verified=True)
+        proof.update(observed_at=NOW+1000,finished_at=NOW+1010,rows=[],row_offset=None,file_tiles=[],
+            room_initial_state='SENT',session_observation={'reason':'CONNECTED'},
+            history_restore_attempted=True,history_restored=True,receipt_files={},review_receipts=[],
+            analysis_history_absence=dict(rows_count=140,rows_sha256='f'*64,marker_mentions=0),
+            operation_scope=dict(reason='INITIAL_PROMPT_NOT_UNIQUE',verified=False,
+                initial_user=None,latest_user=None,reply_row=None,unmatched_intents=[]),
+            prepared_materials=[dict(value=material,sha256=digest(material),bytes=len(wire(material,ascii=True).encode()))])
+        proof['room']['anchors']=['1'*64,'2'*64]
+        proof['room_witness'].update(journal_url_matches=True,same_loaded_room_verified=False,
+            initial_analysis_user_rows=[],followup_user_rows=[])
+        key=digest(dict(operation=OP,request_sha256=self.request_hash))[:16]
+        envelope.update(capture_name=f'received-analysis-observation-{key}-'+envelope['capture_sha256']+'.json',
+            row_count=140,last_loaded_row_role='assistant',last_loaded_reply_complete=True)
+        return self.seal(envelope)
+
+    def test_expired_unknown_analysis_can_release_cycle_and_late_reply_cannot_write(self):
+        envelope=self.missing_prompt()
+        old=self.row('api_requests');job=self.row('robot_jobs');request=self.row('research_browser_requests')
+        self.data.update(queue=[],target=1,round_symbols=['BTCUSDT'])
+        self.db.execute('UPDATE robot_cycles SET data=?',(json.dumps(self.data),))
+        module,coordinator=self.coordinator()
+        self.provider.observe_received_analysis=lambda operation:envelope
+        coordinator.neuro.require_key=lambda:None
+        coordinator.screen=lambda cycle,data,count,account,today,initial:dict(count=count,seen=data['seen'])
+        with patch.object(module,'day',return_value=DAY),patch.object(module.time,'time',return_value=NOW+1011), \
+                patch.object(module,'account_state',return_value={}),patch('agent.native_pending_review.review_then_advance',return_value=None):
+            self.assertEqual(coordinator._tick()['wait_reason'],'ANALYSIS_UNKNOWN_REPLACEMENT_PENDING')
+            self.assertEqual(coordinator._tick(),{'count':1,'seen':['BTCUSDT']})
+        self.assertEqual(self.row('api_requests'),dict(old,state=UNKNOWN_TERMINAL))
+        self.assertEqual(self.row('robot_jobs'),dict(job,state='REQUEST_REJECTED'))
+        self.assertEqual(self.row('research_browser_requests'),request)
+        audit=self.db.execute('SELECT * FROM analysis_response_recoveries').fetchone()
+        self.assertEqual(audit['phase'],'UNKNOWN_NOEXEC')
+        self.assertEqual(json.loads(audit['proof'])['retirement']['delivery_outcome'],'UNKNOWN')
+        actual,received,_=validate_observation(self.provider,self.envelope,self.payload,self.created,now=NOW)
+        with self.assertRaises(Review):
+            self.provider._record_browser_response(OP,self.body,self.request_hash,actual,SETUP_SCHEMA_V4,
+                self.forbid,self.context,received_at=received,recovery=True)
+        self.assertIsNone(self.db.execute('SELECT * FROM research_browser_responses').fetchone())
+        self.assertEqual(self.db.execute('SELECT payload FROM order_intents').fetchall()[0][0],
+            'accepted immutable payload')
+
+    def test_unknown_analysis_remains_blocked_if_source_or_execution_guard_fails(self):
+        from worker.analysis_response_recovery import _retire_unknown_analysis
+        from worker.analysis_continuation import SCHEMA as GRANT_SCHEMA
+        envelope=self.missing_prompt()
+        for field,value in (('history_restored',False),('status','CHALLENGE_REQUIRED'),('stable_snapshot_reads',3)):
+            bad=copy.deepcopy(envelope);bad['observation'][field]=value
+            with self.subTest(field=field),self.assertRaises(Review):
+                _retire_unknown_analysis(self.provider,self.seal(bad),now=NOW+1011)
+        with self.assertRaises(Review):
+            _retire_unknown_analysis(self.provider,envelope,now=NOW+1011,permitted=lambda:False)
+        self.db.execute(GRANT_SCHEMA)
+        self.db.execute('INSERT INTO analysis_continuation_grants VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+            ('grant',OP,self.request_hash,'{}','{}','{}','{}','UNKNOWN',None,NOW,NOW))
+        with self.assertRaises(Review):
+            _retire_unknown_analysis(self.provider,envelope,now=NOW+1011)
+        self.db.execute('DELETE FROM analysis_continuation_grants')
+        self.db.execute('INSERT INTO order_intents VALUES(?,?,?,?,?)',(OP,OP,'BTCUSDT','SUBMITTED','accepted'))
+        with self.assertRaises(Review):
+            _retire_unknown_analysis(self.provider,envelope,now=NOW+1011)
+        self.assertEqual(self.row('api_requests')['state'],'NEEDS_REVIEW')
+        self.assertIsNone(self.row('api_requests')['output'])
     def fixture(self,reply='COIN: BTCUSDT\nARAH: HOLD',*,stale=False,approval=True,reviewed_at=None,mini_decision=None,symbol='BTCUSDT',finished=None):
         check=NOW-60;observed=(NOW+300 if stale else NOW-10) if finished is None else finished
         url='https://app.neurobro.ai/chat/'+'a'*32
