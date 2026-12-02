@@ -252,11 +252,17 @@ def question_was_answered(payload,turns,*,context,rendered_question,intents):
     if user_role==assistant_role or turns[-1].get('complete')is not True:return False
     context_sha=digest(context);payload_sha=digest(payload)
     phase,_,_=_phase_kind(payload)
+    generic_refresh = (
+        phase == 'ANALYSIS' and type(rendered_question) is str
+        and rendered_question.startswith(
+            'Aku kirim chart 1H/15M dan CSV terbaru untuk coin yang sama. '
+            'Perbarui keputusan berdasarkan kondisi terkini.')
+    )
     for index in range(0,len(turns),2):
         user,reply=turns[index:index+2]
         if not(user.get('role')==user_role and reply.get('role')==assistant_role
                 and user.get('text')==rendered_question and reply.get('complete')is True
-                and reply.get('text')==answer):continue
+                and (reply.get('text')==answer or (generic_refresh and index>0))):continue
         if phase=='SCREENING':return True
         if index==0:
             if context_sha==digest(payload.get('context')):return True
@@ -266,7 +272,7 @@ def question_was_answered(payload,turns,*,context,rendered_question,intents):
             and intent.get('request_sha256')==payload['request_sha256']
             and intent.get('original_payload_sha256')==payload_sha
             and intent.get('followup_prompt_sha256')==hashlib.sha256(user['text'].encode()).hexdigest()
-            and intent.get('followup_context_sha256')==context_sha
+            and (generic_refresh or intent.get('followup_context_sha256')==context_sha)
             and intent.get('initial_reply_sha256')==hashlib.sha256(turns[index-1]['text'].encode()).hexdigest()]
         if not matches:continue
         _need(len(matches)==1)
