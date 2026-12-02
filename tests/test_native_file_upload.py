@@ -1,15 +1,84 @@
 """Existing native image receipts plus real menu/file protocol admission."""
+import base64
 import copy
+import hashlib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
 from agent.native_file_upload import NativeDataFileDelivery, enabled
 from agent.native_data_files import deliver_market_data_files
+from agent.native_human_gate_status import HumanGateObservationUnavailable
 from tests.test_agent_closed_candles_200 import NOW, native_context_200
 
 
 class NotSubmitted(Exception): pass
+
+
+class InterruptedInitialUploadTests(unittest.TestCase):
+    def test_retry_reloads_only_its_own_unsent_png_in_the_same_room(self):
+        for variant in ('owned', 'owner draft', 'foreign bytes', 'other room', 'other operation', 'challenge'):
+            with self.subTest(variant=variant):
+                payload = {'operation': 'analysis:VANAUSDT', 'marker': 'request-marker'}
+                bridge = Mock()
+                bridge._harun_file_turn_reader = None
+                bridge.page.url = 'https://app.neurobro.ai/chat/verified'
+                bridge.clock.return_value = 0.0
+                rail = bridge._dom_contract
+                native = SimpleNamespace(NotSubmitted=NotSubmitted, RAIL_INPUT_GROUP=rail)
+                gate = Mock()
+                delivery = NativeDataFileDelivery(bridge, native, gate, archive_root=object(),
+                    initial_upload_payload=payload)
+                composer = Mock()
+                composer.input_value.return_value = ''
+                bridge._visible.return_value = [composer]
+                raw = b'original chart bytes'
+                chart_sha = hashlib.sha256(raw).hexdigest()
+                name = f'request-marker-15m-{chart_sha[:12]}.png'
+                failure = HumanGateObservationUnavailable('HUMAN_GATE_UI_OBSERVATION_DEADLINE', {})
+                delivery.data_files = Mock(return_value=[{}, {}])
+                delivery.original_upload.side_effect = failure
+                with self.assertRaises(HumanGateObservationUnavailable) as error:
+                    delivery._upload(composer, payload, [(None, raw, {'timeframe':'15m','sha256':chart_sha})])
+                self.assertIs(error.exception, failure)
+                bridge.page.reload.assert_not_called()
+
+                image, group, previews = Mock(), Mock(), Mock()
+                bridge._preview_scope.return_value = previews
+                image.count.return_value = group.count.return_value = 1
+                image.get_attribute.side_effect = {'alt': name, 'src': 'data:image/png;base64,'
+                    + base64.b64encode(b'foreign chart bytes!' if variant == 'foreign bytes' else raw).decode()}.get
+                count = Mock()
+                count.count.return_value = 1
+                count.nth.return_value.locator.return_value = image
+                group.locator.return_value = count
+                empty = Mock()
+                empty.count.return_value = 0
+                previews.locator.side_effect = lambda selector: (
+                    group if "attachment-group']" in selector and ',' not in selector
+                    else empty if 'mb-2' in selector else count)
+                if variant == 'owner draft':
+                    composer.input_value.return_value = 'an owner draft'
+                if variant == 'other room':
+                    bridge.page.url = 'https://app.neurobro.ai/chat/different'
+                if variant == 'other operation':
+                    delivery.initial_upload_payload = {**payload, 'operation': 'analysis:other'}
+                if variant == 'challenge':
+                    gate.side_effect = RuntimeError('CHALLENGE_REQUIRED')
+
+                if variant in ('owner draft', 'foreign bytes'):
+                    with self.assertRaises(NotSubmitted):
+                        delivery.recover_interrupted_png_upload(deadline=30)
+                elif variant == 'challenge':
+                    with self.assertRaisesRegex(RuntimeError, 'CHALLENGE_REQUIRED'):
+                        delivery.recover_interrupted_png_upload(deadline=30)
+                else:
+                    delivery.recover_interrupted_png_upload(deadline=30)
+                if variant == 'owned':
+                    bridge.page.reload.assert_called_once()
+                    self.assertIsNone(bridge._harun_interrupted_png_upload)
+                else:
+                    bridge.page.reload.assert_not_called()
 
 
 class Items:

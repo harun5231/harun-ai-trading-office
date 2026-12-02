@@ -13,6 +13,9 @@ from .dialogue_service import (DialogueError, MAX_BODY, MAX_RESPONSE, PUBLIC_ERR
     validate_screening_lookup_result, SCREENING_RECEIPT_LOOKUP)
 
 
+DIALOGUE_TRANSPORT_TIMEOUT_SECONDS = 50.0
+
+
 class DialogueClient:
     supports_screening_receipt_lookup = True
 
@@ -62,7 +65,7 @@ class DialogueClient:
         body = {'kind': SCREENING_RECEIPT_LOOKUP, 'request': value} if screening_lookup else value
         raw = canonical(body).encode()
         need(len(raw) <= MAX_BODY, 'DIALOGUE_BODY_LIMIT')
-        deadline = time.monotonic()+min(50.0,value['deadline_epoch']-time.time())
+        deadline = time.monotonic()+min(DIALOGUE_TRANSPORT_TIMEOUT_SECONDS,value['deadline_epoch']-time.time())
         wire = ('POST /v1/dialogue HTTP/1.1\r\nHost: localhost\r\n'
             'Content-Type: application/json\r\nAuthorization: Bearer '+token+
             '\r\nContent-Length: '+str(len(raw))+'\r\nConnection: close\r\n\r\n').encode()+raw
