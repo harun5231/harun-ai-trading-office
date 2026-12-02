@@ -763,6 +763,31 @@ def observe(actor, delegated, value):
             restore_options = {'prefix_identity': prefix_identity}
             search = None
             initial_search_exhausted = False
+            if (generic and not screening and restore_state == 'BOUND'
+                    and capture['status'] == 'CONNECTED' and not restore_needed
+                    and raw.page.url == record['url']
+                    and not any(row.get('role') == 'user' and row.get('text') == cached['rendered_prompt']
+                        for row in rows)):
+                # A retained room prefix can load without the newer owned
+                # analysis turn. Reopen history only for the exact saved
+                # prompt, and leave the send outcome unchanged if absent.
+                from .native_received_screening import claim_history_search
+
+                def analysis_target(candidate):
+                    _gate(actor)
+                    users = [row['text'] for row in candidate if row.get('role') == 'user']
+                    if (raw.page.url == record['url'] and users.count(cached['rendered_prompt']) == 1
+                            and cached['rendered_prompt'].count(payload['marker']) == 1):
+                        return True
+                    return None
+
+                def analysis_status():
+                    _gate(actor)
+                    return raw.status(maintenance_allowed=lambda: False)
+
+                if claim_history_search(room.store.root, payload, time.time()):
+                    restore_needed = True
+                    restore_options.update(target=analysis_target, check_status=analysis_status)
             if screening:
                 from .native_received_screening import (HISTORY_SEARCH_KIND, TERMINAL_ANCESTOR_ABSENT, claim_history_search,
                     history_target, retained_reviewed_observation)

@@ -85,6 +85,25 @@ class GenericReceivedAnalysisTests(unittest.TestCase):
         self.assertFalse(result['operation_completed']);self.assertNotIn('output',result)
         self.assertEqual((self.case.root/JOURNAL_NAME).read_bytes(),self.before)
 
+    def test_matching_room_without_analysis_prompt_reopens_history_for_saved_turn(self):
+        c=self.case
+        full=copy.deepcopy(c.raw.messages)
+        c.raw.messages=full[:6]
+        with c.room.store.open()as db:
+            db.execute('UPDATE daily_rooms SET anchors=?',(json.dumps(identities(c.raw._turns())),))
+        before=(c.root/JOURNAL_NAME).read_bytes()
+        c.room.history.rooms=[('Analisis RUNE',full)]
+        result=self.invoke()
+        self.assertEqual(result['error_count'],0)
+        self.assertEqual(c.room.history.selected,['Analisis RUNE'])
+        self.assertTrue(result['history_restored'])
+        self.assertTrue(result['observation']['operation_scope']['reply_complete'])
+        self.assertEqual(result['observation']['rows'][0]['text'],self.rendered)
+        self.assertEqual(result['observation']['rows'][-1]['id'],'final-DOGEUSDT')
+        self.assertFalse(result['operation_completed'])
+        self.assertEqual((c.raw.fresh_calls,c.raw.clicks),(0,0))
+        self.assertEqual((c.root/JOURNAL_NAME).read_bytes(),before)
+
     def test_initial_only_another_coin_and_incomplete_reply_remain_observation(self):
         self.configure('TIAUSDT',followup=False)
         self.bind_first_prompt_identity()
