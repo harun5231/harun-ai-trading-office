@@ -156,6 +156,42 @@ class GenericReceivedAnalysisTests(unittest.TestCase):
                 observer._project_operation(dict(kind=observer.GENERIC_KIND,
                     review_receipts=[dict(value=dict(observed_at=timestamp))]))
 
+    def test_identical_refreshes_bind_to_their_own_preceding_replies(self):
+        rows = [
+            dict(role='user', text=self.rendered),
+            dict(role='assistant', text='Chart tidak terbaca.', complete=True),
+            dict(role='user', text=self.followup),
+            dict(role='assistant', text='Coin conflict.', complete=True),
+            dict(role='user', text=self.followup),
+            dict(role='assistant', text='Keputusan final: HOLD.', complete=True),
+        ]
+        receipts = {str(n)+'.intent.json': dict(value=dict(
+            followup_sequence=n, followup_prompt_sha256=observer.text_sha(self.followup),
+            initial_reply_sha256=observer.text_sha(rows[2*n-1]['text']))) for n in (1, 2)}
+        witness = dict(initial_analysis_user_rows=[0], followup_user_rows=[2, 4],
+                       same_loaded_room_verified=True)
+        scope = observer._operation_scope(rows, witness, receipts)
+        self.assertTrue(scope['verified'])
+        self.assertEqual(scope['user_rows'], [0, 2, 4])
+        self.assertEqual(scope['reply_row'], 5)
+        self.assertTrue(scope['reply_complete'])
+        for kind in ('changed', 'missing', 'reused', 'incomplete', 'unowned'):
+            with self.subTest(kind=kind):
+                turns, actual, observed = copy.deepcopy((rows, receipts, witness))
+                if kind == 'changed':
+                    turns[3]['text'] = 'Unbound reply'
+                elif kind == 'missing':
+                    del actual['2.intent.json']['value']['initial_reply_sha256']
+                elif kind == 'reused':
+                    turns[3]['text'] = turns[1]['text']
+                    actual['2.intent.json']['value']['initial_reply_sha256'] = observer.text_sha(turns[1]['text'])
+                elif kind == 'incomplete':
+                    turns[3]['complete'] = False
+                else:
+                    turns += copy.deepcopy(turns[-2:])
+                    observed['followup_user_rows'].append(6)
+                self.assertFalse(observer._operation_scope(turns, observed, actual)['verified'])
+
     def test_more_followups_preserve_context_without_fixed_discussion_count(self):
         c=self.case;directory=c.root/'dialogue-200-followup'
         key=observer.text_sha(json.dumps(dict(operation=self.payload['operation'],request_sha256=self.payload['request_sha256']),sort_keys=True,separators=(',',':')))

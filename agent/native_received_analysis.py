@@ -313,23 +313,38 @@ def _operation_scope(rows, witness, receipts, *, manual_contexts=(), payload=Non
     start=initial[0]; users=[start]; unmatched=[]; sequences=[]
     intents=sorted(((entry['value'].get('followup_sequence',1),name,entry['value'])
         for name,entry in receipts.items() if name.endswith('.intent.json')), key=lambda item:item[0])
-    for sequence,name,intent in intents:
-        sequences.append(sequence)
-        matches=[i for i,row in enumerate(rows) if i>start and row.get('role')=='user'
-                 and text_sha(row.get('text',''))==intent.get('followup_prompt_sha256')]
-        if len(matches)!=1: unmatched.append(name)
-        else: users.append(matches[0])
-    users=sorted(set(users));latest=users[-1]
+    excluded=set()
     if manual_contexts:
         from .native_received_continuation import locate_manual_contexts
         contexts=locate_manual_contexts(rows,manual_contexts,payload)
         excluded={i for item in contexts for i in(item['global_row'],item['global_row']+1)}
-        consecutive=users==[i for i in range(start,latest+1,2)if i not in excluded]
-    else:consecutive=users==list(range(start,latest+1,2))
+    def previous_owned_reply(index, prior_sha):
+        index-=1
+        while index in excluded:index-=1
+        return (index>start and type(prior_sha) is str and rows[index].get('role')=='assistant'
+                and rows[index].get('complete') is True and type(rows[index].get('text')) is str
+                and text_sha(rows[index]['text'])==prior_sha)
+    repeated=set()
+    for sequence,name,intent in intents:
+        sequences.append(sequence)
+        matches=[i for i,row in enumerate(rows) if i>start and row.get('role')=='user'
+                 and text_sha(row.get('text',''))==intent.get('followup_prompt_sha256')]
+        # An automatic refresh may post the exact same question twice.
+        # Its immutable intent also binds the preceding complete answer.
+        # Never choose by occurrence number or assign a turn twice.
+        prior_sha = intent.get('initial_reply_sha256')
+        if len(matches)>1:
+            repeated.update(matches)
+            matches=[i for i in matches if previous_owned_reply(i,prior_sha)]
+        if len(matches)!=1 or matches[0]<=users[-1]: unmatched.append(name)
+        else: users.append(matches[0])
+    latest=users[-1]
+    consecutive=users==[i for i in range(start,latest+1,2)if i not in excluded]
     reply=latest+1 if latest+1<len(rows) else None
     complete=reply is not None and rows[reply].get('role')=='assistant' and rows[reply].get('complete')is True
     chain_complete=sequences==list(range(1,len(sequences)+1))
-    verified=bool(witness['same_loaded_room_verified'] and not unmatched and consecutive and chain_complete)
+    verified=bool(witness['same_loaded_room_verified'] and not unmatched and consecutive and chain_complete
+                  and repeated.issubset(users))
     return dict(verified=verified,initial_user=start,latest_user=latest,user_rows=users,
         reply_row=reply,reply_complete=complete,unmatched_intents=unmatched,
         reason=None if verified else 'OPERATION_TRANSCRIPT_UNVERIFIED')
@@ -380,7 +395,8 @@ def _project_operation(capture):
         for item in capture.get('file_tiles',[]) if item['row']in remap]
     initial_key=('initial_screening_user_rows'if 'initial_screening_user_rows'in result['room_witness']else'initial_analysis_user_rows')
     result['room_witness'][initial_key]=[remap[i]for i in result['room_witness'][initial_key]]
-    result['room_witness']['followup_user_rows']=[remap[i]for i in result['room_witness']['followup_user_rows']]
+    result['room_witness']['followup_user_rows']=[remap[i]for i in result['room_witness']['followup_user_rows']
+        if i in remap or scope.get('verified') is True]
     result['operation_scope']={**copy.deepcopy(scope),'initial_user':0,
         'latest_user':remap[scope['latest_user']],'user_rows':[remap[i]for i in scope['user_rows']],
         'reply_row':None if end is None else remap[end]}
