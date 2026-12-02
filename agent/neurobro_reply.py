@@ -419,6 +419,16 @@ def parse_analysis_reply(reply, requested):
     return fields
 
 
+def _explicit_no_active_direction(clause):
+    """Recognize an explicit refusal to take either side, not a scenario."""
+    return re.fullmatch(
+        r'\s*(?:untuk\s+saat\s+ini[,:\s]+)?'
+        r'(?:tidak\s+(?:ada\s+entry|ambil|buka(?:\s+posisi)?)|'
+        r'tanpa\s+(?:entry|posisi))\s+'
+        r'(?:LONG|SHORT)(?:\s+(?:atau|maupun|dan)\s+(?:LONG|SHORT))?\s*',
+        clause, re.I) is not None
+
+
 def author_market_hold(reply, requested):
     """Prove a present authored HOLD without vetoing future market scenarios.
 
@@ -441,7 +451,8 @@ def author_market_hold(reply, requested):
             scope = _explanation_scope(tail[1])
             for clause in re.split(r'[;|\n]|[.!?](?=\s|$)', scope):
                 if (re.search(r'\b(?:LONG|SHORT)\b', clause, re.I)
-                        and not _future_reassessment_clause(clause)):
+                        and not _future_reassessment_clause(clause)
+                        and not _explicit_no_active_direction(clause)):
                     return False
         block = _inline_summary_fields(analysis_coin_block(reply, requested))
     except ReplyIncomplete:
