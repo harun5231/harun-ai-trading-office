@@ -844,18 +844,19 @@ def observe(actor, delegated, value):
 
                 initial_target = screening_target(rows)['target']
                 restore_needed = restore_needed or initial_target is not True
+                started = time.time()
+                reviews = capture.get('review_receipts', [])
+                if capture['status'] == 'CONNECTED' and (restore_needed or not reviews):
+                    retained = retained_reviewed_observation(room.store.root, payload, record,
+                        cached, reviews, started, raw.clock, live_rows=rows,
+                        live_url=raw.page.url, marker_seen=marker_seen, receipt_files=capture['receipt_files'])
+                    if retained is not None:
+                        _gate(actor)
+                        result = _observation_result(*retained, generic=True)
+                        if started - retained[0]['finished_at'] > 120:
+                            result['retained_screening_end'] = True
+                        return result
                 if restore_needed and capture['status'] == 'CONNECTED':
-                    started = time.time()
-                    reviews = capture.get('review_receipts', [])
-                    if reviews and not marker_seen:
-                        retained = retained_reviewed_observation(room.store.root, payload, record,
-                            cached, reviews, started, raw.clock)
-                        if retained is not None:
-                            _gate(actor)
-                            result = _observation_result(*retained, generic=True)
-                            if started - retained[0]['finished_at'] > 120:
-                                result['retained_screening_end'] = True
-                            return result
                     if claim_history_search(room.store.root, payload, started):
                         search = dict(kind=HISTORY_SEARCH_KIND, operation=operation, request_sha256=request,
                             day=record['day'], room_id=record['room_id'],
