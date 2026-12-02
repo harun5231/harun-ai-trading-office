@@ -1472,12 +1472,25 @@ def _ended_screening_return(proof, payload, created, *, max_age):
         _require(chain[1]['class'] == 'OutcomeUnknown' and chain[1]['reason'] is None
             and type(gate) is dict and set(gate) == {'reason', 'clock', 'deadline', 'phase',
                 'check_material', 'site_status', 'dispatch', 'initial_url_sha256', 'current_url_sha256'}
-            and gate['reason'] == 'DISPATCH_NOT_PERMITTED' and gate['phase'] == value['phase']
-            and gate['site_status'] == 'CONNECTED' and gate['dispatch'] is False
+            and gate['phase'] == value['phase']
             and gate['check_material'] is False and gate['deadline'] == value['deadline']
             and _finite(gate['clock']) and 0 < gate['clock'] <= value['clock']
-            and gate['initial_url_sha256'] == _sha(proof['page_url']) and gate['current_url_sha256'] is None
-            and inner == prefix + [('native_browser_hook.py', name) for name in ('gate', 'failed', 'unknown')])
+            and gate['current_url_sha256'] is None)
+        gate_frames = [('native_browser_hook.py', name) for name in ('gate', 'failed', 'unknown')]
+        if gate['reason'] == 'SITE_STATUS':
+            # This native gate precedes review. The later passive capture proves
+            # receipt of the original reply, but it grants no selection authority.
+            _require(entry['hook_source_sha256'] == ANALYSIS_COMPOSE_ENDED_RETURN_HOOK
+                and value['phase'] == 'INITIAL' and gate['site_status'] == 'UNAVAILABLE'
+                and gate['dispatch'] is None and gate['initial_url_sha256'] is None
+                and inner == prefix[:2] + gate_frames
+                and proof.get('room_initial_state') == 'BOUND'
+                and proof['room_witness'].get('journal_url_matches') is True)
+        else:
+            _require(gate['reason'] == 'DISPATCH_NOT_PERMITTED'
+                and gate['site_status'] == 'CONNECTED' and gate['dispatch'] is False
+                and gate['initial_url_sha256'] == _sha(proof['page_url'])
+                and inner == prefix + gate_frames)
     # Every native clarification is durably recorded before its Send. The
     # passive producer reads the complete matching review inventory (or fails),
     # so an additional authorizing review would make another Send uncertain.
@@ -1565,10 +1578,17 @@ def _validate_ended_screening(envelope, payload, created, *, max_age, now, retai
     return proof, ended, stale
 
 
+def _ended_screening_disposition(proof, ended):
+    from agent.neurobro_reply import _TECHNICAL
+
+    site_unavailable = ended.get('gate_failure', {}).get('reason') == 'SITE_STATUS'
+    return ('TECHNICAL_REPLY_RECEIVED' if not site_unavailable and _TECHNICAL.search(proof['rows'][-1]['text'])
+        else 'REPLY_RECEIVED')
+
+
 def _retire_ended_screening(provider, envelope, payload, before, *, index, count, current,
         max_age, permitted, retained=False):
     """Atomically retain the received text without fabricating typed output."""
-    from agent.neurobro_reply import _TECHNICAL
     db = provider.db; operation = payload['operation']; cycle = before['robot_cycles']
     api, job = before['api_requests'], before['robot_jobs']
     proof, ended, stale = _validate_ended_screening(envelope, payload, api['created'],
@@ -1583,10 +1603,11 @@ def _retire_ended_screening(provider, envelope, payload, before, *, index, count
         and not db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?', (operation,)).fetchone())
     sealed = copy.deepcopy(envelope)
     sealed['retirement'] = dict(kind=ENDED_NOEXEC, canonical_result=False,
-        disposition='TECHNICAL_REPLY_RECEIVED' if _TECHNICAL.search(proof['rows'][-1]['text']) else 'REPLY_RECEIVED',
+        disposition=_ended_screening_disposition(proof, ended),
         failure_sha256=proof['screening_ended_return']['sha256'], max_age=max_age,
         preimage_sha256=_sha(_wire(before)))
     data_refusal = ended['chain'][1]['reason'] == SCREENING_DATA_REFUSAL
+    site_unavailable = ended.get('gate_failure', {}).get('reason') == 'SITE_STATUS'
     data = json.loads(cycle['data'])
     data.update(screen=index, replacement_due=count)
     if index: data['replacements'] += 1
@@ -1594,8 +1615,9 @@ def _retire_ended_screening(provider, envelope, payload, before, *, index, count
     try:
         _require(permitted() is True and _snapshot(db, operation, cycle['id']) == before, 'RESEARCH_PAUSED')
         _require(not db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?', (operation,)).fetchone())
-        if ended['chain'][1]['class'] == 'ReplyIncomplete' or data_refusal:
-            _screening_no_descendants(db, operation, cycle['id'], data['seen'])
+        if ended['chain'][1]['class'] == 'ReplyIncomplete' or data_refusal or site_unavailable:
+            _screening_no_descendants(db, operation, cycle['id'], data['seen'],
+                earlier_accepted_before=api['created'] if site_unavailable else None)
         if data_refusal:
             sealed['retirement']['retry_not_before'] = _screening_data_retry_not_before(db, operation, current)
         raw = _wire(sealed)
@@ -1618,7 +1640,6 @@ def _retire_ended_screening(provider, envelope, payload, before, *, index, count
 
 def _sealed_ended_screening(db, journal, body, request_hash):
     """Validate the non-canonical seal without pretending a response exists."""
-    from agent.neurobro_reply import _TECHNICAL
     envelope = json.loads(journal['proof']); before = json.loads(journal['preimage'])
     retirement = envelope.get('retirement'); operation = body['operation']
     fields = {'kind', 'canonical_result', 'disposition', 'failure_sha256', 'max_age', 'preimage_sha256'}
@@ -1645,8 +1666,7 @@ def _sealed_ended_screening(db, journal, body, request_hash):
     else:
         _require('retry_not_before' not in retirement)
     _require(stale and retirement['failure_sha256'] == proof['screening_ended_return']['sha256']
-        and retirement['disposition'] == ('TECHNICAL_REPLY_RECEIVED'
-            if _TECHNICAL.search(proof['rows'][-1]['text']) else 'REPLY_RECEIVED')
+        and retirement['disposition'] == _ended_screening_disposition(proof, ended)
         and _row(db, 'api_requests', 'operation', operation) == {**api,
             'state': RECEIVED_TERMINAL, 'output': None, 'failure_code': RECEIVED_REASON}
         and _row(db, 'robot_jobs', 'operation', operation) == {**job, 'state': 'COMPLETE'}
