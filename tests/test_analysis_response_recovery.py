@@ -415,6 +415,16 @@ class AnalysisResponseRecoveryTests(unittest.TestCase):
             recover_received_analysis(self.provider,self.envelope,now=NOW)
         self.assertIsNone(self.db.execute('SELECT * FROM research_browser_responses').fetchone())
 
+    def test_bound_final_json_hold_needs_no_additional_dialogue(self):
+        reply='{"COIN":"BTCUSDT","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}'
+        observation=self.fixture(reply=reply,approval=False)
+        with self.assertRaisesRegex(Review,'ANALYSIS_CONTINUATION_NOT_REQUIRED'):
+            validate_observation(self.provider,observation,self.payload,self.created,now=NOW,repair=True)
+        self.assertEqual(recover_received_analysis(self.provider,observation,now=NOW),'RESUME_CACHED')
+        response=self.db.execute('SELECT assistant_sha256 FROM research_browser_responses WHERE operation=?',(OP,)).fetchone()
+        self.assertEqual(response[0],sha(reply))
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM order_intents WHERE candidate_id=?',(OP,)).fetchone()[0],0)
+
     def test_slow_reply_same_latest_closed_bar_has_no_seconds_expiry(self):
         envelope=self.fixture(finished=NOW+230,reviewed_at=NOW+220)
         result,_,stale=validate_observation(self.provider,envelope,self.payload,self.created,now=NOW+231)

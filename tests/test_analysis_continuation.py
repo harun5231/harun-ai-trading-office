@@ -40,7 +40,7 @@ class AnalysisContinuationTests(unittest.TestCase):
         self.db.execute('UPDATE robot_cycles SET data=?',(json.dumps(self.f.data),))
         self.envelope=self.f.fixture(reply='Screenshot belum terbaca.\nCOIN: BTCUSDT\nARAH: HOLD',approval=False)
 
-    def new_reply(self,*,repeat_prompt=False,prior_id=None,side='HOLD'):
+    def new_reply(self,*,repeat_prompt=False,prior_id=None,side='HOLD',approval=True,reply=None):
         envelope=copy.deepcopy(self.envelope);proof=envelope['observation'];rows=proof['rows']
         if prior_id is not None:rows[1]['id']=prior_id
         previous=proof['receipt_files']['native.intent.json']['value']
@@ -51,8 +51,9 @@ class AnalysisContinuationTests(unittest.TestCase):
         names+=['BTCUSDT_'+tf+'_200_closed_'+char*8+'.csv'for tf,char in (('15m','e'),('1h','f'))]
         prompt=(rows[-2]['text'] if repeat_prompt else
             'Berikut chart terbaru sesuai timeframe dan CSV tertutup.\n'+self.f.payload['marker'])
-        reply='COIN: BTCUSDT\nARAH: '+side
-        if side=='LONG':reply+='\nENTRY: 100\nTP: 105\nSL: 99'
+        if reply is None:
+            reply='COIN: BTCUSDT\nARAH: '+side
+            if side=='LONG':reply+='\nENTRY: 100\nTP: 105\nSL: 99'
         checked=NOW+0.5 if repeat_prompt else NOW-2
         intent=copy.deepcopy(previous)
         intent.update(followup_sequence=2,previous_followup_intent_sha256=digest(previous),
@@ -69,6 +70,8 @@ class AnalysisContinuationTests(unittest.TestCase):
             file_tile_witnesses=[dict(names=names,witness=[dict(name=name,ready=True,matches=1)for name in names])]))
         proof['room_witness']['followup_user_rows']=[2,4]
         proof.update(observed_at=NOW+1,finished_at=NOW+2)
+        if not approval:
+            return self.f.seal(envelope)
         request_id=digest(dict(operation=OP,request_sha256=self.f.request_hash,reply_sha256=sha(reply),phase='ANALYSIS',transcript_sha256=digest(rows)))
         request=dict(schema_version=1,request_id=request_id,conversation_id='neurobro:'+DAY+':'+'a'*32,phase='ANALYSIS',
             reply=reply,reply_sha256=sha(reply),market_context={'symbol':'BTCUSDT'},gate={'robot_on':True,'native_dispatch_verified':True},deadline_epoch=NOW+40)
@@ -133,6 +136,17 @@ class AnalysisContinuationTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM analysis_continuation_grants').fetchone()[0],1)
         self.assertIsNone(self.f.row('api_requests')['output'])
 
+    def test_author_hold_alone_does_not_reclassify_an_unknown_same_turn(self):
+        reply='{"COIN":"BTCUSDT","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}'
+        original=self.f.fixture(reply=reply,approval=False)
+        with patch('agent.neurobro_reply.author_market_hold',return_value=False):
+            grant=admit(self.provider,original,now=NOW)
+        record_return(self.provider,grant,now=NOW+1)
+        original['observation'].update(observed_at=NOW+2,finished_at=NOW+3)
+        with self.assertRaisesRegex(Review,'ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN'):
+            restore_received_checkpoint(self.provider,self.f.seal(original),now=NOW+4)
+        self.assertEqual(active_grant(self.db,OP)['state'],'UNKNOWN')
+
     def test_new_completed_reply_restores_checkpoint_then_uses_actual_native_recorder(self):
         original=self.f.row('api_requests');before_cycle=self.f.row('robot_cycles')
         grant=admit(self.provider,self.envelope,now=NOW);record_return(self.provider,grant,now=NOW+1)
@@ -173,12 +187,74 @@ class AnalysisContinuationTests(unittest.TestCase):
             'OBSERVED_RETURNED_HOLD')
         self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
 
-    def test_repeated_prompt_does_not_reconcile_an_unknown_return(self):
+    def test_unknown_return_accepts_only_the_bound_new_hold_without_replaying_the_prompt(self):
         grant=admit(self.provider,self.envelope,now=NOW)
         record_return(self.provider,grant,now=NOW+1)
+        reply='{"COIN":"BTCUSDT","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}'
+        observed=self.new_reply(repeat_prompt=True,approval=False,reply=reply)
+        proof=observed['observation']
+        proof.update(observed_at=NOW+300,finished_at=NOW+301)
+        self.f.seal(observed)
+        self.assertEqual(proof['rows'][-4]['text'],proof['rows'][-2]['text'])
+        self.assertTrue(restore_received_checkpoint(self.provider,observed,now=NOW+302))
+        self.assertIsNone(active_grant(self.db,OP))
+        self.assertEqual(self.db.execute('SELECT state FROM analysis_continuation_grants').fetchone()[0],
+            'OBSERVED_HOLD_AFTER_UNKNOWN')
+        self.assertEqual(tuple(self.db.execute('SELECT state,response FROM analysis_continuation_returns').fetchone()),
+            ('UNKNOWN',None))
+        self.assertEqual(recover_received_analysis(self.provider,observed,now=NOW+302),'NOEXEC')
+        self.assertEqual(self.f.row('api_requests')['attempts'],1)
+        self.assertEqual(json.loads(self.f.row('robot_cycles')['data'])['queue'],['ETHUSDT'])
+        self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents WHERE candidate_id=?',(OP,)).fetchone()[0],0)
+
+    def test_stale_repeated_hold_with_conflicting_prose_leaves_unknown_untouched(self):
+        grant=admit(self.provider,self.envelope,now=NOW)
+        record_return(self.provider,grant,now=NOW+1)
+        before=self.f.row('robot_cycles')
+        reply=('Saya memilih LONG sekarang.\n'
+            '{"COIN":"BTCUSDT","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}')
+        observed=self.new_reply(repeat_prompt=True,approval=False,reply=reply)
+        observed['observation'].update(observed_at=NOW+300,finished_at=NOW+301)
+        self.f.seal(observed)
+        with self.assertRaisesRegex(Review,'ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN'):
+            restore_received_checkpoint(self.provider,observed,now=NOW+302)
+        self.assertEqual(active_grant(self.db,OP)['state'],'UNKNOWN')
+        self.assertEqual(self.f.row('robot_cycles'),before)
+        self.assertIsNone(self.f.row('api_requests')['output'])
+
+    def test_repeated_prompt_does_not_reconcile_an_unknown_return_without_bound_hold(self):
+        grant=admit(self.provider,self.envelope,now=NOW)
+        record_return(self.provider,grant,now=NOW+1)
+        for args in (dict(side='LONG'),dict(prior_id='unbound-prior'),dict(approval=False)):
+            with self.subTest(args=args),self.assertRaisesRegex(Review,'ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN'):
+                restore_received_checkpoint(self.provider,self.new_reply(repeat_prompt=True,**args),now=NOW+5)
+        self.assertEqual(active_grant(self.db,OP)['state'],'UNKNOWN')
+
+    def test_unknown_grant_cannot_claim_send_after_its_return_was_recorded(self):
+        grant=admit(self.provider,self.envelope,now=NOW)
+        record_return(self.provider,grant,now=NOW+0.25)
         with self.assertRaisesRegex(Review,'ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN'):
             restore_received_checkpoint(self.provider,self.new_reply(repeat_prompt=True),now=NOW+5)
         self.assertEqual(active_grant(self.db,OP)['state'],'UNKNOWN')
+
+    def test_unknown_hold_accepts_only_completed_assistant_display_id_rotation(self):
+        self.envelope['observation']['rows'][1]['id']='11111111-1111-1111-1111-111111111111'
+        intent=self.envelope['observation']['receipt_files']['native.intent.json']
+        intent['value']['initial_turns_sha256']=digest(self.envelope['observation']['rows'][:2])
+        intent.update(sha256=digest(intent['value']),bytes=len(wire(intent['value'],ascii=True).encode()))
+        self.f.seal(self.envelope)
+        grant=admit(self.provider,self.envelope,now=NOW)
+        record_return(self.provider,grant,now=NOW+1)
+        reply='{"COIN":"BTCUSDT","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}'
+        observed=self.new_reply(repeat_prompt=True,approval=False,reply=reply)
+        observed['observation']['rows'][1]['id']='22222222-2222-2222-2222-222222222222'
+        bad=copy.deepcopy(observed)
+        bad['observation']['rows'][0]['id']='33333333-3333-3333-3333-333333333333'
+        with self.assertRaisesRegex(Review,'ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN'):
+            restore_received_checkpoint(self.provider,self.f.seal(bad),now=NOW+5)
+        self.assertTrue(restore_received_checkpoint(self.provider,self.f.seal(observed),now=NOW+5))
+        self.assertEqual(recover_received_analysis(self.provider,observed,now=NOW+5),'RESUME_CACHED')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents WHERE candidate_id=?',(OP,)).fetchone()[0],0)
 
     def test_repeated_prompt_return_cannot_replace_the_grants_owned_prefix(self):
         grant=admit(self.provider,self.envelope,now=NOW)
