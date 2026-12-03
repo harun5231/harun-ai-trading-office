@@ -11,7 +11,8 @@ from agent.native_browser_hook import DelegatedDOMBridge
 from agent.native_daily_room import identities
 from agent.native_screening_recovery import recover,clarification
 from agent.dialogue_service import DialogueError
-from agent.native_analysis_receipt import arm_screening_reviews,digest,read_reviews
+from agent.native_analysis_receipt import arm_screening_reviews,digest,persist_review,read_reviews
+from agent.native_data_files import final_json_prompt
 from tests import test_native_received_analysis as legacy
 from worker.account_state import screening_contract
 from worker.prompts import REPLACEMENT_SCREENING
@@ -21,11 +22,14 @@ class ReceivedScreeningRoundsTests(unittest.TestCase):
     def setUp(self):
         self.case=legacy.ReceivedAnalysisObservationTests('test_current_ten_rows_four_file_tiles_and_status_are_saved_without_completion')
         self.case.setUp();self.addCleanup(self.case.doCleanups)
-        c=self.case;_,schema=screening_contract(1)
-        operation='2026-11-05:robot-v9:0:screening:9:1'
+        self.configure_round(1)
+
+    def configure_round(self, count):
+        c=self.case;_,schema=screening_contract(count)
+        operation=f'2026-11-05:robot-v9:0:screening:9:{count}'
         body=dict(operation=operation,marker='HARUN_'+observer.text_sha(operation)[:32],provider='NEUROBRO_WEB',
-            contract_version='neurobro-browser-decision-v2',prompt=REPLACEMENT_SCREENING.format(count=1),output_schema=schema,
-            context=dict(requested_count=1,excluded_symbols=['AVAXUSDT','INJUSDT'],
+            contract_version='neurobro-browser-decision-v2',prompt=REPLACEMENT_SCREENING.format(count=count),output_schema=schema,
+            context=dict(requested_count=count,excluded_symbols=['AVAXUSDT','INJUSDT'],
                 replacement_instruction='Choose different Binance USD-M USDT perpetual coins that are not in excluded_symbols.'))
         self.payload={**body,'request_sha256':observer.digest(body)}
         rendered=c.cache.store(self.payload,body['prompt'],'a'*64)
@@ -65,6 +69,99 @@ class ReceivedScreeningRoundsTests(unittest.TestCase):
         result=self.invoke();proof=result['observation']
         self.assertEqual(len(proof['rows']),4);self.assertTrue(proof['operation_scope']['verified'])
         self.assertEqual(proof['room_witness']['followup_user_rows'],[2])
+
+    def retain_followup_review(self, action, *, symbols=(), question='', conversation=None):
+        turns = self.case.raw._turns()[6:]
+        with self.case.room.store.open() as db:
+            day, room_id = db.execute('SELECT day,room_id FROM daily_rooms').fetchone()
+        reply = turns[-1]['text']
+        identity = dict(operation=self.payload['operation'], request_sha256=self.payload['request_sha256'],
+            reply_sha256=observer.text_sha(reply), phase='SCREENING', transcript_sha256=digest(turns))
+        request = dict(schema_version=1, request_id=digest(identity),
+            conversation_id=conversation or f'neurobro:{day}:{room_id}',
+            phase='SCREENING', reply=reply, reply_sha256=identity['reply_sha256'], market_context=None,
+            gate=dict(robot_on=True, native_dispatch_verified=True), deadline_epoch=time.time()+60,
+            conversation_context=dict(native_operation=identity['operation'],
+                native_request_sha256=identity['request_sha256'], turns=copy.deepcopy(turns)))
+        response = dict(schema_version=1, ok=True, **{key:request[key] for key in
+            ('request_id', 'conversation_id', 'phase', 'reply_sha256')}, authority='DIALOGUE_CONTROL_ONLY',
+            trading_authority=False, decision=dict(action=action, symbols=list(symbols), question=question),
+            needs_followup=action=='CLARIFY', reason='DIALOGUE_DECISION')
+        model = dict(operation_id='delegated-model:'+request['request_id'], kind='DELEGATED_MODEL_DIALOGUE',
+            request_hash=digest(request), state='DONE', result=json.dumps(response), updated_at=time.time())
+        persist_review(self.case.root, self.payload, request, response, turns,
+            context=self.payload['context'], observed_at=time.time(), model_operation=model)
+
+    def append_public_followup(self, question, answer, reply_id):
+        self.case.raw.messages.extend([dict(role='user', text=final_json_prompt(self.payload, question), attachments=[]),
+            dict(role='assistant', text=answer, id=reply_id, complete=True)])
+
+    def test_exact_rendered_clarify_uses_sealed_prefix_after_completed_assistant_id_rotates(self):
+        question = 'Coin mana yang dipilih?'
+        self.retain_followup_review('CLARIFY', question=question)
+        self.append_public_followup(question, 'COIN: SOLUSDT', 'screen9-summary')
+        self.case.raw.messages[7]['id'] = 'screen9-reply-rotated'
+        self.anchor()
+        proof = self.invoke()['observation']
+        self.assertTrue(proof['operation_scope']['verified'])
+        self.assertEqual(proof['room_witness']['followup_user_rows'], [2])
+        self.assertEqual(proof['rows'][2]['text'], final_json_prompt(self.payload, question))
+
+    def test_count_then_excluded_symbol_restatements_are_scoped_to_two_actual_reviews(self):
+        self.configure_round(2)
+        self.retain_followup_review('SCREENING', symbols=('SOLUSDT',))
+        count_question = ('Kapasitas saat ini meminta dua coin. Pertahankan pilihan yang sudah jelas '
+            'dan lengkapi jumlah coin yang belum terpenuhi, lalu nyatakan pilihan final. '
+            'Belum perlu memberikan level setup sebelum chart coin tersebut dikirim.')
+        self.append_public_followup(count_question, 'Pilih SOLUSDT dan INJUSDT.', 'screen9-count')
+        self.retain_followup_review('SCREENING', symbols=('SOLUSDT', 'INJUSDT'))
+        excluded_question = ('Koin INJUSDT sudah dikecualikan dari siklus ini. '
+            'Pilih pengganti, pertahankan kandidat yang masih sah, lalu nyatakan pilihan final '
+            'untuk dua coin. Jangan berikan level setup sebelum chart coin tersebut dikirim.')
+        self.append_public_followup(excluded_question, 'Pilih SOLUSDT dan ETHUSDT.', 'screen9-final')
+        self.anchor()
+        proof = self.invoke()['observation']
+        self.assertEqual(len(proof['rows']), 6)
+        self.assertTrue(proof['operation_scope']['verified'])
+        self.assertEqual(proof['room_witness']['followup_user_rows'], [2, 4])
+        self.append_public_followup('Pertanyaan lain', 'COIN: OPUSDT', 'screen9-manual')
+        self.anchor()
+        self.assertFalse(self.invoke()['observation']['operation_scope']['verified'])
+
+    def test_public_footer_does_not_admit_a_changed_question_or_a_changed_review_prefix(self):
+        question = 'Coin mana yang dipilih?'
+        self.retain_followup_review('CLARIFY', question=question)
+        self.append_public_followup('Pilih coin yang belum dibahas.', 'COIN: SOLUSDT', 'screen9-manual')
+        self.anchor()
+        self.assertFalse(self.invoke()['observation']['operation_scope']['verified'])
+        self.case.raw.messages[8]['text'] = final_json_prompt(self.payload, question)
+        self.case.raw.messages[7]['text'] = 'COIN: XRPUSDT'
+        self.anchor()
+        self.assertFalse(self.invoke()['observation']['operation_scope']['verified'])
+
+    def test_public_footer_refuses_review_from_another_room_even_when_prefix_is_identical(self):
+        question = 'Coin mana yang dipilih?'
+        self.retain_followup_review('CLARIFY', question=question, conversation='neurobro:2026-11-05:'+'f'*32)
+        self.append_public_followup(question, 'COIN: SOLUSDT', 'screen9-foreign-room')
+        self.anchor()
+        self.assertFalse(self.invoke()['observation']['operation_scope']['verified'])
+
+    def test_self_consistent_rewritten_request_identity_cannot_bind_rendered_question(self):
+        question = 'Coin mana yang dipilih?'
+        self.retain_followup_review('CLARIFY', question=question)
+        self.append_public_followup(question, 'COIN: SOLUSDT', 'screen9-invalid-identity')
+        rows = self.case.raw._turns()[6:]
+        with self.case.room.store.open() as db:
+            day, room_id = db.execute('SELECT day,room_id FROM daily_rooms').fetchone()
+        room = dict(day=day, room_id=room_id)
+        witness = dict(initial_screening_user_rows=[0], same_loaded_room_verified=True)
+        reviews = read_reviews(self.case.root, self.payload)
+        self.assertTrue(screening.operation_scope(rows, witness, reviews, self.payload, room=room)['verified'])
+        value = reviews[0]['value']
+        value['request_id'] = value['request']['request_id'] = value['response']['request_id'] = 'f'*64
+        value['model_operation'].update(operation_id='delegated-model:'+'f'*64,
+            result=json.dumps(value['response']))
+        self.assertFalse(screening.operation_scope(rows, witness, reviews, self.payload, room=room)['verified'])
 
     def install_review(self,*,clarify=False):
         c=self.case

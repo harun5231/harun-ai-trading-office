@@ -746,7 +746,99 @@ def validate(value):
     return payload
 
 
-def operation_scope(rows,witness,reviews,payload,*,identity_rows=None):
+def _rendered_review_followup(value, rows, payload, room):
+    """Validate the public text already posted by a bound screening review."""
+    from .dialogue_service import (DialogueError, screening_model_operation,
+        validate_conversation_context, validate_result, validate_web_question)
+    from .native_data_files import final_json_prompt
+    from .native_received_analysis import native_digest, text_sha
+    from .native_screening_recovery import clarification
+    from .neurobro_reply import ReplyIncomplete, parse_reply_for_payload, screening_interpretation
+
+    request, response, model = (value.get(key) for key in ('request', 'response', 'model_operation'))
+    if not all(type(item) is dict for item in (request, response, model)):
+        return None
+    context = request.get('conversation_context')
+    if not (type(context) is dict and type(context.get('turns')) is list and len(context['turns']) == len(rows)):
+        return None
+    try:
+        sent_rows = validate_conversation_context(request)
+        reply = rows[-1]['text']
+        reply_sha = text_sha(reply)
+        transcript = native_digest(sent_rows)
+        identity = native_digest(dict(operation=payload['operation'],
+            request_sha256=payload['request_sha256'], reply_sha256=reply_sha,
+            phase='SCREENING', transcript_sha256=transcript))
+        conversation = 'neurobro:' + room['day'] + ':' + room['room_id']
+        if not (type(sent_rows) is list and same_historical_prefix(sent_rows, rows, len(rows))
+                and all(row.get('attachments', []) == [] for row in sent_rows)
+                and context['native_operation'] == payload['operation']
+                and context['native_request_sha256'] == payload['request_sha256']
+                and value['kind'] == 'NATIVE_SCREENING_MINI_REVIEW_V1'
+                and value['operation'] == payload['operation']
+                and value['request_sha256'] == payload['request_sha256']
+                and value['payload_sha256'] == native_digest(payload)
+                and value['context_sha256'] == native_digest(payload.get('context'))
+                and value['transcript_sha256'] == transcript
+                and request['request_id'] == value['request_id'] == identity
+                and request['phase'] == value['phase'] == 'SCREENING'
+                and request['reply'] == reply and request['reply_sha256'] == value['reply_sha256'] == reply_sha
+                and request['conversation_id'] == value['conversation_id'] == conversation
+                and request['gate'] == {'robot_on': True, 'native_dispatch_verified': True}
+                and set(model) == {'operation_id', 'kind', 'request_hash', 'state', 'result', 'updated_at'}
+                and model['kind'] == 'DELEGATED_MODEL_DIALOGUE' and model['state'] == 'DONE'
+                and type(model['request_hash']) is str and re.fullmatch('[a-f0-9]{64}', model['request_hash'])
+                and type(model['updated_at']) in (int, float) and math.isfinite(model['updated_at'])
+                and type(value['observed_at']) in (int, float) and math.isfinite(value['observed_at'])
+                and 0 < model['updated_at'] <= value['observed_at']
+                and screening_model_operation(model['operation_id'], request['request_id'])
+                and json.loads(model['result']) == response):
+            return None
+        validate_result(response, request)
+        decision = response['decision']
+        count = int(payload['operation'][-1])
+        capacity = 'satu coin' if count == 1 else 'dua coin'
+        if decision['action'] == 'SCREENING':
+            try:
+                screening_interpretation(reply, payload, request, response, sent_rows)
+            except ReplyIncomplete as error:
+                if str(error) == 'NEUROBRO_SCREENING_EXCLUDED_SYMBOL':
+                    excluded = (payload.get('context') or {}).get('excluded_symbols', [])
+                    invalid = [symbol for symbol in decision['symbols'] if symbol in excluded]
+                    question = ('Koin ' + ', '.join(invalid) + ' sudah dikecualikan dari siklus ini. '
+                        'Pilih pengganti, pertahankan kandidat yang masih sah, lalu nyatakan pilihan final '
+                        'untuk ' + capacity + '. Jangan berikan level setup sebelum chart coin tersebut dikirim.')
+                elif str(error) == 'NEUROBRO_SCREENING_COUNT_MISMATCH':
+                    question = ('Kapasitas saat ini meminta ' + capacity + '. Pertahankan pilihan yang sudah jelas '
+                        'dan lengkapi jumlah coin yang belum terpenuhi, lalu nyatakan pilihan final. '
+                        'Belum perlu memberikan level setup sebelum chart coin tersebut dikirim.')
+                else:
+                    return None
+            else:
+                return None
+        elif response['needs_followup'] is True and decision['action'] == 'CLARIFY':
+            try:
+                question = validate_web_question(decision['question'], request)
+            except DialogueError:
+                question = ('Mohon ringkas coin pilihanmu sesuai kapasitas yang diminta '
+                    'dalam bentuk COIN: simbol USDT Perpetual.')
+        elif response['needs_followup'] is False:
+            try:
+                parse_reply_for_payload(reply, payload)
+            except ReplyIncomplete:
+                question = clarification(count)
+            else:
+                return None
+        else:
+            return None
+        # Compare the expected public variant to the observed turn. Neither the
+        # retained Mini request nor the actual WEB text is rewritten or sent.
+        return final_json_prompt(payload, question)
+    except (DialogueError, KeyError, TypeError, ValueError):
+        return None
+
+
+def operation_scope(rows,witness,reviews,payload,*,identity_rows=None,room=None):
     from .native_received_analysis import native_digest,text_sha
     from .native_screening_recovery import clarification
     from .neurobro_reply import parse_reply_for_payload
@@ -760,6 +852,9 @@ def operation_scope(rows,witness,reviews,payload,*,identity_rows=None):
         questions=[]
         for entry in reviews:
             value=entry['value']
+            rendered = _rendered_review_followup(value, prefix, payload, room)
+            if rendered is not None:
+                questions.append(rendered)
             if value.get('transcript_sha256')!=native_digest(review_prefix):continue
             response=value.get('response',{})
             if response.get('needs_followup')is True and response.get('decision',{}).get('action')=='CLARIFY':
