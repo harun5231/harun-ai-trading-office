@@ -122,6 +122,45 @@ class TerminalScreeningErrorTests(unittest.TestCase):
         self.c.raw.messages[-1]['text']+=' changed authored text'
         self.assertFalse(screening.terminal_tail_for_successor(room,room.full_turns(),successor(self.payload)))
 
+    def test_dollar_display_can_change_without_rewriting_the_terminal_evidence(self):
+        footer = ('\nTampilkan lebih banyak\n13.39\nNeurobro tidak dapat menjawab pertanyaan ini\n'
+                  'Coba lagi\nRingan\nPrompt\nNeurobro bisa keliru. Bukan nasihat keuangan.')
+        rendered = 'Earlier bound discussion\n' + self.rendered + footer
+        bodies = [rendered + '\n' + amount for amount in ('$7.18', '$7.19', '$12.34', '$7.20')]
+        samples = iter(bodies)
+        self.c.raw.page.locator = lambda _: SimpleNamespace(inner_text=lambda **kwargs: next(samples))
+        proof = self.observe()['observation']
+        self.assertEqual(proof['errors'], [])
+        self.assertEqual(proof['stable_snapshot_reads'], 4)
+        error = proof['screening_terminal_error']
+        self.assertEqual(error['terminal_ui']['body_text'], bodies[0])
+        self.assertEqual(error['terminal_ui']['body_sha256'], observer.text_sha(bodies[0]))
+        path = self.c.root / screening._terminal_error_name(error['room']['day'], error['room']['room_id'],
+                                                            error['row_identities'])
+        original = path.read_bytes()
+
+        self.body = rendered + '\n$17.88'
+        ui = screening.terminal_body_ui(self.body, self.rendered, self.payload['marker'])
+        self.assertNotEqual(ui['body_sha256'], error['terminal_ui']['body_sha256'])
+        self.assertEqual(screening.terminal_ui_authority(ui), screening.terminal_ui_authority(error['terminal_ui']))
+        screening.retain_terminal_error(self.c.root, {**error, 'observed_at': error['observed_at'] + 1,
+                                                      'terminal_ui': ui}, self.rendered)
+        self.assertEqual(path.read_bytes(), original)
+        room = self.c.room
+        room.day = '2026-11-05'
+        room.room_id = 'a' * 32
+        self.c.raw.page.locator = lambda _: SimpleNamespace(inner_text=lambda **kwargs: self.body)
+        self.body = rendered + '\n$18.09'
+        following = successor(self.payload)
+        self.assertTrue(screening.terminal_tail_for_successor(room, room.full_turns(), following))
+        for changed in (self.body + '\n', self.body + '\n$0.19', self.body + '\nMore assistant text',
+                        self.body.replace('13.39', '13.40'), self.body.replace('Coba lagi\n', ''), rendered):
+            with self.subTest(changed=changed[-75:]):
+                self.body = changed
+                with self.assertRaises(ValueError):
+                    screening.terminal_tail_for_successor(room, room.full_turns(), following)
+        self.assertEqual(path.read_bytes(), original)
+
     def test_known_caption_with_unknown_suffix_is_diagnostic_only(self):
         self.body+='Unknown trailing UI control'
         result=self.observe();proof=result['observation']

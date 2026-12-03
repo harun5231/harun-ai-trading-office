@@ -419,7 +419,11 @@ def read_terminal_body(raw,rendered,marker,*,diagnostics=None):
 
 def terminal_ui_authority(ui):
     """A terminal error is not pricing authority for unrelated page widgets."""
-    return {key:ui[key]for key in('contract','suffix','rendered_prompt_occurrences','marker_occurrences')}
+    authority = {key:ui[key]for key in('contract','suffix','rendered_prompt_occurrences','marker_occurrences')}
+    # Full terminal parsing has already validated the layout. Compare only
+    # the presence of the dollar display, keeping its newline and raw evidence.
+    authority['suffix'] = re.sub(r'\n\$[0-9]+\.[0-9]{2}(?=\n?\Z)', '\n$<display>', authority['suffix'])
+    return authority
 
 
 def valid_terminal_ui(ui,rendered,marker):
