@@ -220,6 +220,7 @@ class PublicPhaseJsonTests(unittest.TestCase):
 
         for statement in (
             'SHORT sekarang berisiko mengejar penurunan, tapi tetap entry.',
+            'SHORT sekarang mengejar penurunan.',
             'Tunggu sinyal berikutnya, lalu ambil posisi sebelum mempertimbangkan SHORT.',
             'SHORT sekarang berisiko tapi layak.',
             'LONG belum terkonfirmasi, ambil posisi sekarang.',

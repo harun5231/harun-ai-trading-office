@@ -465,8 +465,8 @@ _TRADE_SIDE = re.compile(r'\b(?:LONG|SHORT)\b', re.I)
 _REJECTED_DIRECTION = re.compile(
     r'(?:LONG|SHORT)\s+(?:belum\s+terkonfirmasi|'
     r'(?:(?:sekarang|langsung|saat ini)\s+)?'
-    r'(?:di sekitar\s+\d+(?:[.,]\d+)*\s+)?(?:juga\s+)?(?:berisiko\s+)?'
-    r'mengejar\s+(?:penurunan|kenaikan|breakdown|breakout)'
+    r'(?:di sekitar\s+\d+(?:[.,]\d+)*\s+)?(?:juga\s+)?'
+    r'(?=[^,]*\bberisiko\b)(?:berisiko\s+)?mengejar\s+(?:penurunan|kenaikan|breakdown|breakout)'
     r'(?:\s+dan\s+(?:berisiko\s+)?(?:kena|tersapu)\s+(?:rebound\s+)?wick)?'
     r'(?:,\s*sementara\s+[^,]+\s+belum\s+mengonfirmasi\s+\w+)?)', re.I)
 _UNCONFIRMED_DIRECTION = re.compile(
