@@ -158,7 +158,10 @@ class SemanticScreeningTests(unittest.TestCase):
   symbols=['SOLUSDT','AVAXUSDT']
   final='\n{"SYMBOLS":["SOLUSDT","AVAXUSDT"]}'
   for detail in ('AVAXUSDT - narasi alternatif, kenaikan +12.4%, OI $23.8M',
-   'AVAXUSDT - momentum alternatif, likuiditas ~1.5x, RSI 61.7'):
+   'AVAXUSDT - momentum alternatif, likuiditas ~1.5x, RSI 61.7',
+   'AVAXUSDT - TA kontras di momentum alternatif, R:R masih ~2.1, acuan RR2 valid',
+   'AVAXUSDT - TA kontras di momentum alternatif, R/R masih ~2.1, acuan TP2 valid',
+   'AVAXUSDT - TA kontras di momentum alternatif, RR masih ~2.1, acuan TF4 valid'):
    reply='SOLUSDT dan AVAXUSDT adalah pilihan saya.\n'+detail+final
    with self.subTest(detail=detail):
     self.assertEqual(screening_interpretation(reply,*bound(reply,symbols)),{'symbols':symbols})
@@ -170,7 +173,14 @@ class SemanticScreeningTests(unittest.TestCase):
    'AVAXUSDT - narasi alternatif, naik 4%, bandingkan DOTUSDT 21M',
    'AVAXUSDT - narasi alternatif, naik 4%, BTC 21M',
    'AVAXUSDT - narasi alternatif, naik 4%, 1000PEPE',
-   'AVAXUSDT - narasi alternatif, naik 4%, OI tinggi'):
+   'AVAXUSDT - narasi alternatif, naik 4%, OI tinggi',
+   'AVAXUSDT - TA kontras di momentum alternatif, R:R masih tinggi, acuan RR2 valid',
+   'AVAXUSDT - TA kontras di momentum alternatif, X:X masih ~2.1, acuan RR2 valid',
+   'AVAXUSDT - TA kontras di momentum alternatif, R:R masih ~2.1, acuan ABC2 valid',
+   'AVAXUSDT - TA kontras di momentum alternatif, R:R masih ~2.1, acuan RR200 valid',
+   'AVAXUSDT - TA kontras di momentum alternatif, R:R masih ~2.1, acuan TAUSDT valid',
+   'AVAXUSDT - TA merupakan pilihan alternatif, R:R masih ~2.1, acuan RR2 valid',
+   'AVAXUSDT - TA kontras di momentum alternatif, R:R masih ~2.1, jika RR2 valid'):
    reply='SOLUSDT dan AVAXUSDT adalah pilihan saya.\n'+detail+final
    with self.subTest(detail=detail),self.assertRaises(ReplyIncomplete):
     screening_interpretation(reply,*bound(reply,symbols))
