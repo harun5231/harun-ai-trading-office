@@ -280,6 +280,8 @@ RECEIVED_HOLD_REASON = 'SCREENING_RESPONSE_RECEIVED_HOLD'
 ENDED_NOEXEC = 'SCREENING_ENDED_STALE_NOEXEC_V1'
 DUPLICATE_NOEXEC = 'SCREENING_REVIEWED_DUPLICATE_STALE_NOEXEC_V1'
 INELIGIBLE_NOEXEC = 'SCREENING_INELIGIBLE_SELECTION_NOEXEC_V1'
+EXCLUDED_NOEXEC = 'SCREENING_EXCLUDED_SELECTION_STALE_NOEXEC_V1'
+EXCLUDED_RETRY = 'SCREENING_EXCLUDED_REPLACEMENT_COOLDOWN'
 COMPLETED_STALE_NOEXEC = 'SCREENING_COMPLETED_STALE_NOEXEC_V1'
 PROVIDER_ERROR_NOEXEC = 'SCREENING_TERMINAL_PROVIDER_ERROR_NOEXEC_V1'
 PROVIDER_ERROR_KIND = 'NATIVE_SCREENING_TERMINAL_PROVIDER_ERROR_V1'
@@ -1165,7 +1167,7 @@ def _screening_no_descendants(db, operation, cycle_id, seen, *, earlier_accepted
             (operation,)).fetchone())
 
 
-def _unknown_screening_backoff(db, operation):
+def _no_progress_screening_backoff(db, operation, *, kind, terminal):
     """Consecutive no-progress screenings share a bounded cooldown across WIB days."""
     previous = db.execute('''SELECT r.* FROM robot_jobs j
         LEFT JOIN screening_response_recoveries r ON r.operation=j.operation
@@ -1174,16 +1176,16 @@ def _unknown_screening_backoff(db, operation):
     streak = 1
     for journal in previous:
         if (journal['phase'] != 'NOEXEC' or journal['proof_sha256'] != _sha(journal['proof'])
-                or json.loads(journal['proof']).get('retirement', {}).get('kind') != UNKNOWN_NOEXEC):
+                or json.loads(journal['proof']).get('retirement', {}).get('kind') != kind):
             break
         previous_api = _row(db, 'api_requests', 'operation', journal['operation'])
-        _require(previous_api is not None and previous_api['state'] == UNKNOWN_TERMINAL
+        _require(previous_api is not None and previous_api['state'] == terminal
             and previous_api['body_hash'] == journal['request_sha256'] and previous_api['output'] is None)
         streak += 1
     return PROVIDER_ERROR_BACKOFF[streak - 1]
 
 
-def _unknown_cycle_disposition(before, index, count, current_day, *, unbound=False):
+def _noexec_cycle_disposition(before, index, count, current_day, *, unbound=False):
     data = _provider_error_cycle_data(before, index=index, count=count)
     if before['robot_cycles']['day'] == current_day and not unbound:
         return 'ACTIVE', data
@@ -1192,7 +1194,7 @@ def _unknown_cycle_disposition(before, index, count, current_day, *, unbound=Fal
 
 
 def _unknown_retry_not_before(db, operation, current, created_day, *, unbound):
-    retry = current + _unknown_screening_backoff(db, operation)
+    retry = current + _no_progress_screening_backoff(db, operation, kind=UNKNOWN_NOEXEC, terminal=UNKNOWN_TERMINAL)
     wib = datetime.fromtimestamp(current, ZoneInfo('Asia/Jakarta'))
     if unbound and wib.date().isoformat() == created_day:
         rollover = wib.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
@@ -1232,7 +1234,7 @@ def _retire_unknown_screening(provider, envelope, payload, before, match, *, cur
     unbound = outcome == 'UNBOUND_INITIAL_EXHAUSTED'
     current_day = datetime.fromtimestamp(current, ZoneInfo('Asia/Jakarta')).date().isoformat()
     _require(cycle['day'] <= current_day)
-    cycle_state, replacement = _unknown_cycle_disposition(before, int(match[3]), int(match[4]), current_day, unbound=unbound)
+    cycle_state, replacement = _noexec_cycle_disposition(before, int(match[3]), int(match[4]), current_day, unbound=unbound)
     db.execute('BEGIN IMMEDIATE')
     try:
         _require(permitted() is True and _snapshot(db, operation, cycle['id']) == before, 'RESEARCH_PAUSED')
@@ -2189,6 +2191,120 @@ def _sealed_ineligible_screening(db, journal, body, request_hash):
     return before, envelope
 
 
+def _excluded_screening_source(envelope, payload, created, *, max_age, now, retained=False):
+    """Identify obsolete, fully excluded authored selections without Mini."""
+    from agent.neurobro_reply import (ReplyIncomplete, _public_json_tail, _screening_explicit_alias_conflict,
+        _screening_public_summary, _TECHNICAL, screening_market_hold)
+
+    context = payload['context']
+    proof = envelope.get('observation')
+    if context is None or type(proof) is not dict:
+        return None
+    rows = proof.get('rows')
+    if type(rows) is not list or len(rows) != 2 or proof.get('review_receipts') != []:
+        return None
+    _require(type(max_age) is int and 30 <= max_age <= 300 and _finite(created) and _finite(now))
+    day = datetime.fromtimestamp(now, ZoneInfo('Asia/Jakarta')).date().isoformat()
+    origin = payload['operation'][:10]
+    if day < origin or (day == origin and now - created <= max_age):
+        return None
+    reply = rows[1].get('text') if type(rows[1]) is dict else None
+    if type(reply) is not str or _TECHNICAL.search(reply):
+        return None
+    try:
+        summary = _public_json_tail(reply, 'SCREENING')
+        if summary is None:
+            return None
+        selected = _screening_public_summary(*summary)['symbols']
+        _screening_explicit_alias_conflict(summary[1], selected)
+    except ReplyIncomplete:
+        return None
+    if (len(selected) != context['requested_count'] or not set(selected) <= set(context['excluded_symbols'])
+            or screening_market_hold(reply, selected)):
+        return None
+    _received_screening_shape(envelope, payload, created, max_age=max_age, now=now, retained=retained)
+    key = _digest({name: payload[name] for name in ('operation', 'request_sha256')})[:16]
+    _require(envelope['capture_name'] == 'received-analysis-observation-' + key + '-'
+            + envelope['capture_sha256'] + '.json'
+        and proof.get('room_initial_state') == 'BOUND'
+        and proof['room_witness'].get('journal_url_matches') is True
+        and proof.get('screening_ended_return_error') is None)
+    ended = proof.get('screening_ended_return')
+    if ended is not None:
+        _require(type(ended) is dict and type(ended.get('value')) is dict)
+        failure = ended['value']
+        _require(failure.get('operation') == payload['operation']
+            and failure.get('request_sha256') == payload['request_sha256']
+            and failure.get('phase') == 'INITIAL' and failure.get('accepted_reply_sha256') is None
+            and failure.get('followup_intent_sha256') == [])
+    return selected
+
+
+def _excluded_retry_at(db, operation, current):
+    return current + _no_progress_screening_backoff(db, operation, kind=EXCLUDED_NOEXEC,
+        terminal=RECEIVED_INELIGIBLE_TERMINAL)
+
+
+def _retire_excluded_screening(db, envelope, payload, before, selected, *, index, count, current,
+        max_age, permitted):
+    operation = payload['operation']; request_hash = payload['request_sha256']
+    api, job, cycle = _ineligible_preimage(before, operation, request_hash)
+    day = datetime.fromtimestamp(current, ZoneInfo('Asia/Jakarta')).date().isoformat()
+    cycle_state, data = _noexec_cycle_disposition(before, index, count, day)
+    preimage = _wire(before)
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        _require(permitted() is True and _snapshot(db, operation, cycle['id']) == before, 'RESEARCH_PAUSED')
+        _screening_no_descendants(db, operation, cycle['id'], data['seen'])
+        _require(_row(db, 'screening_response_recoveries', 'operation', operation) is None)
+        retirement = dict(kind=EXCLUDED_NOEXEC, canonical_result=False, selected_symbols=selected,
+            max_age=max_age, preimage_sha256=_sha(preimage), retry_not_before=_excluded_retry_at(db, operation, current))
+        raw = _wire({**envelope, 'retirement': retirement})
+        db.execute('INSERT INTO screening_response_recoveries VALUES(?,?,?,?,?,?,?,?)',
+            (operation, request_hash, _sha(raw), raw, preimage, 'NOEXEC', current, current))
+        _require(db.execute('UPDATE api_requests SET state=?,failure_code=? '
+            'WHERE operation=? AND state=? AND body_hash=? AND attempts=1 AND output IS NULL',
+            (RECEIVED_INELIGIBLE_TERMINAL, RECEIVED_INELIGIBLE_REASON, operation,
+                api['state'], request_hash)).rowcount == 1)
+        _require(db.execute("UPDATE robot_jobs SET state='REQUEST_REJECTED' WHERE operation=? AND state=?",
+            (operation, job['state'])).rowcount == 1)
+        _require(db.execute("UPDATE robot_cycles SET state=?,data=? WHERE id=? AND state=? AND data=?",
+            (cycle_state, json.dumps(data), cycle['id'], cycle['state'], cycle['data'])).rowcount == 1)
+        db.execute('COMMIT')
+    except BaseException:
+        if db.in_transaction:
+            db.execute('ROLLBACK')
+        raise
+    return 'NOEXEC'
+
+
+def _sealed_excluded_screening(db, journal, body, request_hash):
+    envelope = json.loads(journal['proof']); before = json.loads(journal['preimage'])
+    operation = body['operation']; retirement = envelope['retirement']
+    _require(set(retirement) == {'kind', 'canonical_result', 'selected_symbols', 'max_age',
+        'preimage_sha256', 'retry_not_before'}
+        and retirement['kind'] == EXCLUDED_NOEXEC and retirement['canonical_result'] is False
+        and retirement['preimage_sha256'] == _sha(journal['preimage'])
+        and journal['phase'] == 'NOEXEC' and journal['request_sha256'] == request_hash
+        and journal['proof_sha256'] == _sha(journal['proof'])
+        and _finite(journal['created']) and journal['created'] == journal['updated']
+        and retirement['retry_not_before'] == _excluded_retry_at(db, operation, journal['created']))
+    api, job, cycle = _ineligible_preimage(before, operation, request_hash)
+    selected = _excluded_screening_source(envelope, {**body, 'request_sha256': request_hash}, api['created'],
+        max_age=retirement['max_age'], now=journal['created'], retained=True)
+    _require(selected is not None and selected == retirement['selected_symbols']
+        and _row(db, 'api_requests', 'operation', operation) == {**api,
+            'state': RECEIVED_INELIGIBLE_TERMINAL, 'failure_code': RECEIVED_INELIGIBLE_REASON}
+        and _row(db, 'robot_jobs', 'operation', operation) == {**job, 'state': 'REQUEST_REJECTED'}
+        and _row(db, 'research_browser_requests', 'operation', operation) == before['research_browser_requests']
+        and (current_cycle := _row(db, 'robot_cycles', 'id', cycle['id'])) is not None
+        and all(current_cycle[name] == cycle[name] for name in ('id', 'day', 'entry_epoch'))
+        and _row(db, 'research_browser_responses', 'operation', operation) is None
+        and not db.execute('SELECT 1 FROM order_intents WHERE id=? OR candidate_id=?',
+            (operation, operation)).fetchone())
+    return before, retirement
+
+
 def _native_screening_receipt(provider, operation, result, received, cached):
     from .research_provider import response_output_text
     receipt = _row(provider.db, 'research_browser_responses', 'operation', operation)
@@ -2249,6 +2365,8 @@ def recover_received_screening(provider, envelope, *, catalog, max_age, now=None
                 _sealed_duplicate_screening(db, journal, body, request_hash)
             elif retirement_kind == INELIGIBLE_NOEXEC:
                 _sealed_ineligible_screening(db, journal, body, request_hash)
+            elif retirement_kind == EXCLUDED_NOEXEC:
+                _sealed_excluded_screening(db, journal, body, request_hash)
             elif retirement_kind == UNKNOWN_NOEXEC:
                 _require(envelope.get('request_sha256') == request_hash)
                 _sealed_unknown_screening(db, journal, body, request_hash, match)
@@ -2286,9 +2404,15 @@ def recover_received_screening(provider, envelope, *, catalog, max_age, now=None
     if journal is None and 'screening_terminal_error' in envelope.get('observation', {}):
         return _retire_provider_error(provider, envelope, payload, before, index=index,
             count=count, current=current, max_age=max_age, permitted=permitted)
+    if journal is None and not accepted_hold and old_receipt is None:
+        selected = _excluded_screening_source(envelope, payload, api['created'], max_age=max_age, now=current)
+        if selected is not None:
+            return _retire_excluded_screening(db, envelope, payload, before, selected, index=index, count=count,
+                current=current, max_age=max_age, permitted=permitted)
     if journal is None and 'duplicate_screening_rows' in envelope.get('observation', {}):
         return _retire_duplicate_screening(provider, envelope, payload, before, index=index,
-            count=count, current=current, catalog=catalog, max_age=max_age, permitted=permitted)
+            count=count, current=current, catalog=catalog() if callable(catalog) else catalog,
+            max_age=max_age, permitted=permitted)
     ended = envelope.get('observation', {}).get('screening_ended_return')
     rows = envelope.get('observation', {}).get('rows', [])
     reviews = envelope.get('observation', {}).get('review_receipts', [])
@@ -2312,6 +2436,8 @@ def recover_received_screening(provider, envelope, *, catalog, max_age, now=None
         else:
             return _retire_ended_screening(provider, envelope, payload, before, index=index,
                 count=count, current=current, max_age=max_age, permitted=permitted)
+    if callable(catalog):
+        catalog = catalog()
     if journal is None and not accepted_hold and old_receipt is None:
         retired = _retire_ineligible_screening(provider, envelope, payload, before, index=index,
             count=count, current=current, catalog=catalog, max_age=max_age, permitted=permitted)
@@ -2411,7 +2537,7 @@ def received_screening_replacement_due(db, cycle_id, data, *, _cycle=None):
             current = time.time()
             _require(_finite(current) and current >= journal['created'])
             day = datetime.fromtimestamp(journal['created'], ZoneInfo('Asia/Jakarta')).date().isoformat()
-            state, expected_data = _unknown_cycle_disposition(before, index, due, day)
+            state, expected_data = _noexec_cycle_disposition(before, index, due, day)
             cycle = _row(db, 'robot_cycles', 'id', cycle_id) if _cycle is None else _cycle
             _require(state == 'ACTIVE' and cycle['state'] == state and data == expected_data
                 and json.loads(cycle['data']) == data)
@@ -2431,6 +2557,16 @@ def received_screening_replacement_due(db, cycle_id, data, *, _cycle=None):
             cycle = _row(db, 'robot_cycles', 'id', cycle_id) if _cycle is None else _cycle
             _require(data == expected_data and json.loads(cycle['data']) == data and cycle['state'] == 'ACTIVE')
             return due
+        if retirement_kind == EXCLUDED_NOEXEC:
+            before, retirement = _sealed_excluded_screening(db, journal, body, request_hash)
+            current = time.time()
+            _require(_finite(current) and current >= journal['created'])
+            day = datetime.fromtimestamp(current, ZoneInfo('Asia/Jakarta')).date().isoformat()
+            state, expected_data = _noexec_cycle_disposition(before, index, due, day)
+            cycle = _row(db, 'robot_cycles', 'id', cycle_id) if _cycle is None else _cycle
+            _require(state == 'ACTIVE' and cycle['state'] == state and data == expected_data
+                and json.loads(cycle['data']) == data)
+            return due if current >= retirement['retry_not_before'] else 0
         if retirement_kind in (ENDED_NOEXEC, DUPLICATE_NOEXEC):
             before, envelope = (_sealed_ended_screening(db, journal, body, request_hash)
                 if retirement_kind == ENDED_NOEXEC else _sealed_duplicate_screening(db, journal, body, request_hash))
@@ -2802,6 +2938,13 @@ def _resume_unknown_cooldown(coordinator, today, account):
             return coordinator.store.report('WAITING', account, wait_reason=(
                 SCREENING_DATA_RETRY if coordinator.allowed(today) else coordinator.pause_reason()))
         return None
+    if kind == EXCLUDED_NOEXEC and row['operation'][:10] == today:
+        body, request_hash, _ = stored_screening_request(db, row['operation'])
+        _, retirement = _sealed_excluded_screening(db, journal, body, request_hash)
+        if time.time() < retirement['retry_not_before']:
+            return coordinator.store.report('WAITING', account, wait_reason=(
+                EXCLUDED_RETRY if coordinator.allowed(today) else coordinator.pause_reason()))
+        return None
     if kind != UNKNOWN_NOEXEC:
         return None
     body, request_hash, match = stored_screening_request(db, row['operation'])
@@ -2912,7 +3055,7 @@ def resume_uncertain_screening(coordinator, today, account, *, only_operation=No
                 _require(observation.get('status') == 'CONNECTED', 'NEUROBRO_' + str(observation.get('status')))
                 raise Review(reason)
             phase = recover_received_screening(coordinator.neuro, envelope,
-                catalog={} if noexec_candidate else coordinator.market.catalog(),
+                catalog={} if noexec_candidate else coordinator.market.catalog,
                 max_age=coordinator.market.max_age, permitted=lambda: coordinator.allowed(today))
         except Review as error:
             if str(error) not in ('SCREENING_MINI_APPROVAL_NOT_RETAINED', 'SCREENING_STALE_REVIEW_RETURN_NOT_RETAINED'):
@@ -2953,6 +3096,10 @@ def resume_uncertain_screening(coordinator, today, account, *, only_operation=No
                 return cooldown
         return coordinator.store.report('WAITING', account, wait_reason='SCREENING_UNKNOWN_REPLACEMENT_PENDING')
     if state == RECEIVED_INELIGIBLE_TERMINAL:
+        if only_operation is None:
+            cooldown = _resume_unknown_cooldown(coordinator, today, account)
+            if cooldown is not None:
+                return cooldown
         return coordinator.store.report('WAITING', account, wait_reason='SCREENING_INELIGIBLE_REPLACEMENT_PENDING')
     if only_operation is None and state == RECEIVED_TERMINAL:
         cooldown = _resume_unknown_cooldown(coordinator, today, account)
