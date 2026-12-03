@@ -1943,6 +1943,7 @@ def _sealed_duplicate_screening(db, journal, body, request_hash):
 def _screening_source(provider, envelope, payload, created, *, catalog, max_age, now,
         retained=False, require_approval=True):
     """Validate original source/decision custody without admitting market eligibility."""
+    from agent.native_received_screening import _rendered_review_followup
     from agent.neurobro_reply import _TECHNICAL
     from .neuroapi import screening_count
     proof = _received_screening_shape(envelope, payload, created,
@@ -1954,6 +1955,11 @@ def _screening_source(provider, envelope, payload, created, *, catalog, max_age,
     if payload['context'] is not None:
         _require(not set(output['symbols']) & set(payload['context']['excluded_symbols']))
     for index in users[1:]:
+        rendered_reviews = [entry for entry in proof['review_receipts']
+            if _rendered_review_followup(_review_entry(entry), rows[:index], payload, room) == rows[index]['text']]
+        _require(len(rendered_reviews) <= 1)
+        if rendered_reviews:
+            continue
         prior = _screening_review(proof, payload, rows[:index])
         if prior is not None and prior['decision']['action'] == 'CLARIFY':
             _require(rows[index]['text'].strip() == prior['decision']['question'].strip())
