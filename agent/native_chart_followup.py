@@ -31,6 +31,7 @@ from .charts import chart_provenance, render_chart_png
 
 MAX_BYTES = 256 * 1024
 MAX_SECONDS = 70.0
+VERIFY_RESERVE_SECONDS = 15.0
 CLEANUP_SECONDS = 10.0
 MARKET_CHILD = '''import json,sys,re
 try:
@@ -61,6 +62,10 @@ class FollowupUnavailable(ValueError):
     pass
 
 
+class FollowupProofBudgetExpired(FollowupUnavailable):
+    """A local chart-proof timeout, before any follow-up intent or Send."""
+
+
 def need(value):
     if not value:
         raise FollowupUnavailable('NATIVE_200_FOLLOWUP_UNVERIFIED')
@@ -69,6 +74,16 @@ def need(value):
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'),
                       ensure_ascii=True, allow_nan=False).encode('ascii')
+
+
+def gate_followup_proof(payload, original, *, deadline, proof_deadline, clock, dispatch_check):
+    # No timeout may grant a retry when the original dispatch is no longer valid.
+    need(canonical(payload) == original and clock() < deadline and dispatch_check() is True)
+    current = clock()
+    need(current < deadline)
+    if current >= proof_deadline:
+        raise FollowupProofBudgetExpired('NATIVE_200_FOLLOWUP_PROOF_BUDGET_EXPIRED')
+    return True
 
 
 def sha(value):
@@ -404,6 +419,19 @@ class ActorCharts:
         self.sdk = expected_playwright_version
 
     def __call__(self, *, payload, deadline, dispatch_check):
+        try:
+            return self._capture_once(payload=payload, deadline=deadline, dispatch_check=dispatch_check)
+        except FollowupProofBudgetExpired:
+            # Retry only chart preparation, not the Neurobro operation or Mini.
+            # Require enough time for a complete fresh attempt and never retry
+            # after cleanup failure, lost custody, or an outer deadline.
+            if (getattr(self.actor, '_chart_cleanup_failed', False)
+                    or self.clock() + MAX_SECONDS + VERIFY_RESERVE_SECONDS >= deadline
+                    or dispatch_check() is not True):
+                raise
+            return self._capture_once(payload=payload, deadline=deadline, dispatch_check=dispatch_check)
+
+    def _capture_once(self, *, payload, deadline, dispatch_check):
         need(type(payload) is dict and finite(deadline) and finite(self.clock())
              and self.clock() < deadline and callable(dispatch_check))
         original = canonical(payload)
@@ -417,12 +445,19 @@ class ActorCharts:
              and finite(original_context.get('fetched_at'))
              and 0 < original_context['fetched_at'] <= self.wall_clock())
         reference = {'symbol': original_context['symbol'], 'observed_at': original_context['fetched_at']}
-        final_deadline = min(deadline, self.clock()+MAX_SECONDS)
-        work_deadline = final_deadline-CLEANUP_SECONDS
+        started = self.clock()
+        final_deadline = min(deadline, started + MAX_SECONDS + VERIFY_RESERVE_SECONDS)
+        proof_deadline = final_deadline - CLEANUP_SECONDS
+        work_deadline = min(started + MAX_SECONDS - CLEANUP_SECONDS, proof_deadline)
+
         def gate():
             need(self.clock() < work_deadline and canonical(payload) == original
                  and dispatch_check() is True)
             return True
+
+        def proof_gate():
+            return gate_followup_proof(payload, original, deadline=deadline,
+                proof_deadline=proof_deadline, clock=self.clock, dispatch_check=dispatch_check)
         gate()
         try:
             public = self.snapshot(reference['symbol'], deadline=min(work_deadline, self.clock()+31), gate=gate)
@@ -483,8 +518,8 @@ class ActorCharts:
                 payload['request_sha256'], archive_root=self.root, deadline=work_deadline)
             gate()
             result = verify_capture(self.charts, result, context, payload,
-                archive_root=self.root, now=self.wall_clock(), gate=gate)
-            gate()
+                archive_root=self.root, now=self.wall_clock(), gate=proof_gate)
+            proof_gate()
             return {'context': context, 'chart_images': result['paths'],
                     'chart_evidence': result['evidence']}
         except BaseException:

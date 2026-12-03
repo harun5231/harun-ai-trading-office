@@ -430,8 +430,21 @@ class DelegatedDOMBridge:
                 unknown()
             gate()
             refresh_started = self.wall_clock()
-            fresh = self.fresh_charts(payload=copy.deepcopy(payload), deadline=until,
-                dispatch_check=dispatch_check)
+            # The original assistant turn is already present and bound to the
+            # validated transcript. If local capture fails here, this follow-up
+            # has not reached upload, intent or Send. Keep those facts distinct
+            # without turning them into authority to replay or place an order.
+            try:
+                fresh = self.fresh_charts(payload=copy.deepcopy(payload), deadline=until,
+                    dispatch_check=dispatch_check)
+            except Exception:
+                reply = prefix[-1]['text']
+                state['followup_capture_failure'] = {
+                    'assistant_sha256': hashlib.sha256(reply.encode()).hexdigest(),
+                    'transcript_sha256': _digest(prefix),
+                    'turn_count': len(prefix) // 2,
+                }
+                raise
             gate()
             if (type(fresh) is not dict
                     or set(fresh) != {'context', 'chart_images', 'chart_evidence'}
