@@ -1,13 +1,10 @@
 """Bind an unanswered analysis to the provider's actual terminal UI."""
 
+import hashlib
 import json
 import math
 import os
 import re
-
-from .native_chart_followup import _directory, _private_file, pairs
-from .native_daily_room import identities
-
 
 KIND = 'NATIVE_POSTED_ANALYSIS_TERMINAL_V1'
 TERMINAL_UI = 'NATIVE_POSTED_ANALYSIS_PROVIDER_ERROR_V1'
@@ -22,6 +19,17 @@ def _need(condition):
 
 def _room(value):
     return {key: value[key] for key in ('day', 'room_id', 'url')}
+
+
+def _text_sha(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _user_identity(row):
+    # Same ASCII canonical encoding as native_daily_room.identities. The
+    # worker can verify the projected user without shipping browser modules.
+    content = {key: value for key, value in row.items() if key != 'attachments'}
+    return _text_sha(json.dumps(content, sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False))
 
 
 def ended_initial_wait(entry):
@@ -39,6 +47,7 @@ def ended_initial_wait(entry):
 
 def claim_history_read(root, payload):
     """Let the ended initial send reselect its room once, including after restart."""
+    from .native_chart_followup import _directory
     from .native_received_analysis import canonical, native_digest
 
     identity = {key: payload[key] for key in ('operation', 'request_sha256')}
@@ -61,8 +70,6 @@ def claim_history_read(root, payload):
 
 def read_terminal_ui(raw, native, rendered, *, allow_idle=False):
     """Read an exact terminal error or a positively idle composer after readback."""
-    from .native_received_analysis import text_sha
-
     locator = getattr(raw.page, 'locator', None)
     if not callable(locator):
         return None
@@ -101,15 +108,15 @@ def read_terminal_ui(raw, native, rendered, *, allow_idle=False):
            'allowIdle': allow_idle and contract is not None, 'composer': getattr(contract, 'composer', None),
            'send': getattr(contract, 'send', None)}, timeout=4000)
     if matched == 'provider-error':
-        return dict(kind=TERMINAL_UI, prompt_sha256=text_sha(rendered))
+        return dict(kind=TERMINAL_UI, prompt_sha256=_text_sha(rendered))
     if matched == 'idle':
-        return dict(kind=IDLE_UI, prompt_sha256=text_sha(rendered))
+        return dict(kind=IDLE_UI, prompt_sha256=_text_sha(rendered))
     return None
 
 
 def seal_terminal(capture, payload, ui):
     """Record the exact already-posted user row, without authoring an answer."""
-    from .native_received_analysis import text_sha
+    from .native_daily_room import identities
 
     rows = capture['rows']
     scope = capture['operation_scope']
@@ -119,32 +126,30 @@ def seal_terminal(capture, payload, ui):
     rendered = capture['rendered_prompt_receipt']['rendered_prompt']
     seal = dict(kind=KIND, operation=payload['operation'], request_sha256=payload['request_sha256'],
                 room=_room(capture['room']), observed_at=capture['observed_at'],
-                row_identities=identities(rows), rendered_prompt_sha256=text_sha(rendered), terminal_ui=ui)
+                row_identities=identities(rows), rendered_prompt_sha256=_text_sha(rendered), terminal_ui=ui)
     _validate_seal(seal, payload, rows[-1], rendered)
     return seal
 
 
 def _validate_seal(seal, payload, row, rendered):
-    from .native_received_analysis import text_sha
-
     _need(type(seal) is dict and set(seal) == {'kind', 'operation', 'request_sha256', 'room',
           'observed_at', 'row_identities', 'rendered_prompt_sha256', 'terminal_ui'}
           and seal['kind'] == KIND and seal['operation'] == payload['operation']
           and seal['request_sha256'] == payload['request_sha256']
-          and seal['rendered_prompt_sha256'] == text_sha(rendered)
+          and seal['rendered_prompt_sha256'] == _text_sha(rendered)
           and rendered.count(payload['marker']) == 1
           and type(seal['observed_at']) in (int, float) and math.isfinite(seal['observed_at'])
           and seal['observed_at'] > 0 and type(seal['row_identities']) is list
           and seal['row_identities'] and all(re.fullmatch('[a-f0-9]{64}', item) for item in seal['row_identities'])
           and row.get('role') == 'user' and row.get('text') == rendered
-          and identities([row]) == seal['row_identities'][-1:])
+          and _user_identity(row) == seal['row_identities'][-1])
     ui = seal['terminal_ui']
-    if ui == dict(kind=TERMINAL_UI, prompt_sha256=text_sha(rendered)):
+    if ui == dict(kind=TERMINAL_UI, prompt_sha256=_text_sha(rendered)):
         return
     readback_at, first_idle_at = ui.get('readback_at'), ui.get('first_idle_at')
     _need(all(type(value) in (int, float) and math.isfinite(value) for value in (readback_at, first_idle_at))
           and 0 < readback_at <= first_idle_at <= seal['observed_at'] - IDLE_RECHECK_SECONDS
-          and ui == dict(kind=IDLE_UI, prompt_sha256=text_sha(rendered),
+          and ui == dict(kind=IDLE_UI, prompt_sha256=_text_sha(rendered),
                          readback_at=readback_at, first_idle_at=first_idle_at))
 
 
@@ -167,6 +172,8 @@ def _name(room, anchors):
 
 
 def _read_json(root, name):
+    from .native_chart_followup import _directory, _private_file, pairs
+
     folder = _directory(root)
     try:
         try:
@@ -187,6 +194,8 @@ def _read(root, room, anchors):
 
 
 def _readback_source(capture):
+    from .native_daily_room import identities
+
     return dict(operation=capture['operation'], request_sha256=capture['request_sha256'],
                 room=_room(capture['room']), row_identities=identities(capture['rows']))
 
@@ -233,11 +242,9 @@ def retain_terminal(root, seal):
 
 
 def _old_payload(seal):
-    from .native_received_analysis import text_sha
-
     operation = seal['operation']
     return dict(operation=operation, request_sha256=seal['request_sha256'],
-                marker='HARUN_' + text_sha(operation)[:32])
+                marker='HARUN_' + _text_sha(operation)[:32])
 
 
 def _analysis_cycle(operation):
@@ -247,6 +254,8 @@ def _analysis_cycle(operation):
 
 def terminal_tail_for_successor(room, rows, payload):
     """Reuse the room only for a different request admitted by the worker."""
+    from .native_daily_room import identities
+
     identity = dict(day=room.day, room_id=room.room_id, url=room.bridge.page.url)
     seal = _read(room.store.root, identity, identities(rows))
     if seal is None:
@@ -266,6 +275,8 @@ def terminal_tail_for_successor(room, rows, payload):
 
 def terminal_in_prefix(store, record, rows, anchors):
     """An archived user-only terminal tail may make later prefixes odd."""
+    from .native_daily_room import identities
+
     actual = identities(rows)
     for offset in range(min(len(anchors), len(rows)) - 1, -1, -1):
         if rows[offset].get('role') != 'user':
