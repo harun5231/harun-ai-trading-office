@@ -116,6 +116,68 @@ class GenericReceivedAnalysisTests(unittest.TestCase):
         result=self.invoke();self.assertFalse(result['observation']['operation_scope']['reply_complete'])
         self.assertFalse(result['operation_completed'])
 
+    def test_visible_terminal_analysis_is_sealed_without_inventing_an_answer(self):
+        from agent import native_analysis_terminal as terminal
+
+        self.configure('TIAUSDT', followup=False)
+        c = self.case
+        c.raw.messages.pop()
+        anchors = identities(c.raw._turns()[:-1])
+        with c.room.store.open() as db:
+            db.execute('UPDATE daily_rooms SET state=\'SENT\', anchors=?', (json.dumps(anchors),))
+        prepared = [dict(value=dict(attachment_names=self.names))]
+        ui = dict(kind=terminal.TERMINAL_UI, prompt_sha256=observer.text_sha(self.rendered))
+        with patch.object(material, 'read_prepared', return_value=prepared), \
+                patch('agent.native_received_screening.read_ended_return', return_value={'test': 'native timeout'}), \
+                patch.object(terminal, 'read_terminal_ui', side_effect=[ui, None]):
+            raced = self.invoke()
+        self.assertEqual(raced['observation']['errors'][0]['reason'], 'ANALYSIS_TERMINAL_UI_CHANGED')
+        self.assertNotIn('analysis_posted_terminal', raced['observation'])
+        with patch.object(material, 'read_prepared', return_value=prepared), \
+                patch('agent.native_received_screening.read_ended_return', return_value={'test': 'native timeout'}), \
+                patch.object(terminal, 'read_terminal_ui', return_value=ui) as read:
+            result = self.invoke()
+        proof = result['observation']
+        self.assertEqual(read.call_count, 4)
+        self.assertEqual(result['error_count'], 0)
+        self.assertFalse(result['operation_completed'])
+        self.assertIsNone(proof['operation_scope']['reply_row'])
+        self.assertEqual(terminal.validate_posted_terminal(proof, self.payload)['row_identities'],
+                         identities(c.raw._turns()))
+        self.assertEqual(c.raw.clicks, 0)
+
+    def test_unanswered_analysis_reselects_once_then_requires_a_later_idle_read(self):
+        from agent import native_analysis_terminal as terminal
+
+        self.configure('TIAUSDT', followup=False)
+        c = self.case
+        c.raw.messages.pop()
+        anchors = identities(c.raw._turns()[:-1])
+        with c.room.store.open() as db:
+            db.execute('UPDATE daily_rooms SET state=\'SENT\', anchors=?', (json.dumps(anchors),))
+        c.room.history.rooms = [('Analisis RUNE', copy.deepcopy(c.raw.messages))]
+        prepared = [dict(value=dict(attachment_names=self.names))]
+        ended = dict(value=dict(phase='INITIAL', accepted_reply_sha256=None, followup_intent_sha256=[],
+                     clock=101, deadline=100, chain=[{}, dict(**{'class': 'OutcomeUnknown', 'reason': None})]))
+        idle = dict(kind=terminal.IDLE_UI, prompt_sha256=observer.text_sha(self.rendered))
+        now = observer.time.time()
+        with patch.object(material, 'read_prepared', return_value=prepared), \
+                patch('agent.native_received_screening.read_ended_return', return_value=ended), \
+                patch.object(terminal, 'read_terminal_ui', side_effect=lambda *_, allow_idle=False: idle if allow_idle else None), \
+                patch.object(observer.time, 'time', side_effect=lambda: now):
+            first = self.invoke()
+            self.assertEqual(first['error_count'], 0)
+            self.assertTrue(first['history_restored'])
+            self.assertNotIn('analysis_posted_terminal', first['observation'])
+            now += terminal.IDLE_RECHECK_SECONDS + 1
+            second = self.invoke()
+        self.assertEqual(second['error_count'], 0)
+        self.assertFalse(second['history_restore_attempted'])
+        proof = terminal.validate_posted_terminal(second['observation'], self.payload)
+        self.assertEqual(proof['terminal_ui']['kind'], terminal.IDLE_UI)
+        self.assertEqual(c.room.history.selected, ['Analisis RUNE'])
+        self.assertEqual(c.raw.clicks, 0)
+
     def test_unmatched_latest_intent_cannot_fall_back_to_initial_technical_hold(self):
         self.bind_first_prompt_identity()
         self.case.raw.messages=self.case.raw.messages[:8]

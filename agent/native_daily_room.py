@@ -361,6 +361,7 @@ class DailyRoom:
         self.mode = None
         self._connection = None
         self._prepared = False
+        self._analysis_terminal_successor = False
         self._binding = {}
         self._payload = None
         self._history_windows = []
@@ -873,8 +874,11 @@ class DailyRoom:
             composer = self.composer()
         complete_tail=not rows or rows[-1].get('role') == 'assistant'and rows[-1].get('complete') is True
         if not complete_tail:
+            from .native_analysis_terminal import terminal_tail_for_successor as analysis_terminal_tail
             from .native_received_screening import terminal_tail_for_successor
-            try:complete_tail=terminal_tail_for_successor(self,rows,self._payload)
+            try:
+                self._analysis_terminal_successor = analysis_terminal_tail(self, rows, self._payload)
+                complete_tail = self._analysis_terminal_successor or terminal_tail_for_successor(self, rows, self._payload)
             except (OSError,ValueError,KeyError,TypeError):complete_tail=False
         need(complete_tail)
         self.offset, self.prefix = len(rows), identities(rows)
@@ -900,6 +904,10 @@ class DailyRoom:
 
     def before_send(self):
         need(self._connection is not None and self._prepared)
+        if self._analysis_terminal_successor:
+            rows = self.full_turns()
+            need(len(rows) == self.offset and identities(rows) == self.prefix)
+            self._analysis_terminal_successor = False
         self._connection.execute('UPDATE daily_rooms SET state=?,updated_at=? WHERE day=?',
             ('SENT', self.wall_clock(), self.day))
 
@@ -920,6 +928,7 @@ class DailyRoom:
         with self.lock, self.store.open() as db:
             self.day = datetime.fromtimestamp(self.wall_clock(), ZoneInfo('Asia/Jakarta')).date().isoformat()
             self._connection, self._prepared, self._payload = db, False, payload
+            self._analysis_terminal_successor = False
             def checkpoint():
                 if self._prepared:
                     rows = self.full_turns()

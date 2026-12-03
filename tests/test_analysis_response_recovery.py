@@ -112,6 +112,95 @@ class AnalysisResponseRecoveryTests(unittest.TestCase):
             row_count=140,last_loaded_row_role='assistant',last_loaded_reply_complete=True)
         return self.seal(envelope)
 
+    def posted_terminal(self):
+        from agent.native_analysis_terminal import KIND as TERMINAL_KIND,TERMINAL_UI
+        from agent.native_daily_room import identities
+        from agent.native_received_screening import RETURN_FAILURE_KIND,RETURN_FAILURE_PRODUCER,ANALYSIS_HOLD_RETURN_FAILURE_HOOK
+        envelope=self.missing_prompt();proof=envelope['observation']
+        proof.pop('analysis_history_absence')
+        names=proof['prepared_materials'][0]['value']['attachment_names']
+        row=dict(self.envelope['observation']['rows'][0],id='posted-research',attachments=names)
+        proof.update(rows=[row],row_offset=2,history_restore_attempted=False,history_restored=False,
+            operation_scope=dict(verified=True,initial_user=0,latest_user=0,user_rows=[0],
+                reply_row=None,reply_complete=False,unmatched_intents=[],reason=None),
+            file_tiles=[dict(self.envelope['observation']['file_tiles'][0],global_row=2)])
+        proof['room_witness'].update(same_loaded_room_verified=True,initial_analysis_user_rows=[0])
+        outer=[dict(file='/app/agent/native_browser_hook.py',function='_ask',line=1074),
+            dict(file='/app/browser_runtime/dom.py',function='ask',line=544)]
+        inner=[dict(file='/app/browser_runtime/dom.py',function='ask',line=537)]
+        returned=dict(schema_version=1,operation=OP,request_sha256=self.request_hash,
+            phase='INITIAL',accepted_reply_sha256=None,followup_intent_sha256=[],
+            clock=1901,deadline=1900,at=self.created+901,chain=[
+                {'class':'OutcomeUnknown','reason':None,'frames':frames,
+                    'message_sha256':sha(''),'message_characters':0}
+                for frames in (outer,inner)])
+        proof['analysis_ended_return']=dict(kind=RETURN_FAILURE_KIND,
+            name='native-return-failure-'+self.request_hash+'.json',
+            producer_source_sha256=RETURN_FAILURE_PRODUCER,hook_source_sha256=ANALYSIS_HOLD_RETURN_FAILURE_HOOK,
+            value=returned,sha256=digest(returned),bytes=len(wire(returned,ascii=True).encode()))
+        room=proof['room']
+        rendered_sha=proof['rendered_prompt_receipt']['rendered_sha256']
+        proof['analysis_posted_terminal']=dict(kind=TERMINAL_KIND,operation=OP,
+            request_sha256=self.request_hash,room={key:room[key] for key in ('day','room_id','url')},
+            observed_at=proof['observed_at'],row_identities=room['anchors']+identities([row]),
+            rendered_prompt_sha256=rendered_sha,terminal_ui=dict(kind=TERMINAL_UI,prompt_sha256=rendered_sha))
+        envelope.update(row_count=3,last_loaded_row_role='user',last_loaded_reply_complete=None)
+        return self.seal(envelope)
+
+    def test_expired_posted_analysis_keeps_unknown_reply_and_rejects_late_callback(self):
+        envelope=self.posted_terminal()
+        old=self.row('api_requests');request=self.row('research_browser_requests')
+        self.data.update(queue=[],target=1,round_symbols=['BTCUSDT'])
+        self.db.execute('UPDATE robot_cycles SET data=?',(json.dumps(self.data),))
+        module,coordinator=self.coordinator();coordinator.neuro.require_key=lambda:None
+        self.provider.observe_received_analysis=lambda operation:envelope
+        coordinator.screen=lambda cycle,data,count,account,today,initial:dict(count=count,seen=data['seen'])
+        with patch.object(module,'day',return_value=DAY),patch.object(module.time,'time',return_value=NOW+1011), \
+                patch.object(module,'account_state',return_value={}),patch('agent.native_pending_review.review_then_advance',return_value=None):
+            self.assertEqual(coordinator._tick()['wait_reason'],'ANALYSIS_UNKNOWN_REPLACEMENT_PENDING')
+            self.assertEqual(coordinator._tick(),{'count':1,'seen':['BTCUSDT']})
+        self.assertEqual(self.row('api_requests'),dict(old,state=UNKNOWN_TERMINAL))
+        self.assertEqual(self.row('research_browser_requests'),request)
+        self.assertTrue(received_nonexecuted(self.db,self.row('robot_candidates')))
+        audit=self.db.execute('SELECT * FROM analysis_response_recoveries').fetchone()
+        self.assertEqual(audit['phase'],'UNKNOWN_NOEXEC')
+        retirement=json.loads(audit['proof'])['retirement']
+        self.assertEqual(retirement,dict(delivery_outcome='POSTED',reply_outcome='UNKNOWN',
+            canonical_result=False,preimage_sha256=sha(audit['preimage'])))
+        result,received,_=validate_observation(self.provider,self.envelope,self.payload,self.created,now=NOW)
+        with self.assertRaises(Review):
+            self.provider._record_browser_response(OP,self.body,self.request_hash,result,SETUP_SCHEMA_V4,
+                self.forbid,self.context,received_at=received,recovery=True)
+        self.assertIsNone(self.db.execute('SELECT * FROM research_browser_responses').fetchone())
+        self.assertEqual(self.db.execute('SELECT payload FROM order_intents').fetchall()[0][0],
+            'accepted immutable payload')
+
+    def test_expired_posted_analysis_refuses_missing_evidence_and_possible_execution(self):
+        from worker.analysis_response_recovery import _retire_unknown_analysis
+        from worker.analysis_continuation import SCHEMA as GRANT_SCHEMA
+        envelope=self.posted_terminal()
+        for check,mutate in (
+                ('reply arrived',lambda row:row.update(last_loaded_row_role='assistant')),
+                ('early observation',lambda row:row['observation'].update(observed_at=self.created+90)),
+                ('bad room',lambda row:row['observation']['room_witness'].update(journal_url_matches=False)),
+                ('missing attachment',lambda row:row['observation']['file_tiles'][0]['file_tile_witnesses'][0]['witness'][0].update(ready=False)),
+                ('missing timeout',lambda row:row['observation']['analysis_ended_return'].update(bytes=0)),
+                ('unverified terminal UI',lambda row:row['observation']['analysis_posted_terminal'].update(terminal_ui={})),
+                ('followup present',lambda row:row['observation'].update(receipt_files={'foreign.intent.json':{}}))):
+            bad=copy.deepcopy(envelope);mutate(bad)
+            with self.subTest(reason=check),self.assertRaises((Review,ValueError)):
+                _retire_unknown_analysis(self.provider,self.seal(bad),now=NOW+1011)
+        self.db.execute(GRANT_SCHEMA)
+        self.db.execute('INSERT INTO analysis_continuation_grants VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+            ('grant',OP,self.request_hash,'{}','{}','{}','{}','UNKNOWN',None,NOW,NOW))
+        with self.assertRaises(Review):
+            _retire_unknown_analysis(self.provider,envelope,now=NOW+1011)
+        self.db.execute('DELETE FROM analysis_continuation_grants')
+        self.db.execute('INSERT INTO order_intents VALUES(?,?,?,?,?)',(OP,OP,'BTCUSDT','SUBMITTED','accepted'))
+        with self.assertRaises(Review):
+            _retire_unknown_analysis(self.provider,envelope,now=NOW+1011)
+        self.assertEqual(self.row('api_requests')['state'],'NEEDS_REVIEW')
+
     def test_expired_unknown_analysis_can_release_cycle_and_late_reply_cannot_write(self):
         envelope=self.missing_prompt()
         old=self.row('api_requests');job=self.row('robot_jobs');request=self.row('research_browser_requests')
