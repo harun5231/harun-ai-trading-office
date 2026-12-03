@@ -91,6 +91,39 @@ class AnalysisContinuationTests(unittest.TestCase):
         self.assertFalse(verify_dispatch_grant(self.db,OP,'e'*64,DAY,NOW+1))
         self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
 
+    def test_targeted_scheduler_only_continues_the_bound_unreadable_reply_with_capacity(self):
+        self.provider.ask=self.f.forbid
+        mismatched=dict(self.envelope,request_sha256='e'*64)
+        self.provider.observe_received_analysis=lambda operation:mismatched
+        continued=[]
+
+        def continue_bound(operation,grant):
+            self.assertEqual(operation,OP)
+            self.assertEqual(grant['request_sha256'],self.f.request_hash)
+            self.assertEqual(grant['reply_sha256'],sha(self.envelope['observation']['rows'][-1]['text']))
+            self.assertTrue(verify_dispatch_grant(self.db,OP,self.f.request_hash,DAY,NOW))
+            continued.append(grant['grant_id'])
+            return dict(kind='NATIVE_ANALYSIS_CONTINUATION_RESULT_V1',operation=operation,
+                        request_sha256=grant['request_sha256'],grant_id=grant['grant_id'])
+
+        self.provider.continue_received_analysis=continue_bound
+        coordinator=SimpleNamespace(neuro=self.provider,db=self.db,allowed=lambda today:True,
+            store=SimpleNamespace(report=lambda status,account,**kw:dict(status=status,**kw)),
+            pause_reason=lambda:'ROBOT_OFF',analyze=self.f.forbid,execution_slots=lambda account,today:1)
+        with patch('worker.analysis_response_recovery.time.time',return_value=NOW):
+            refused=resume_uncertain_analysis(coordinator,DAY,{},only_operation=OP)
+            self.assertEqual(refused['wait_reason'],'ANALYSIS_RESPONSE_RECOVERY_UNVERIFIED')
+            self.assertIsNone(active_grant(self.db,OP))
+            self.assertEqual(continued,[])
+
+            self.provider.observe_received_analysis=lambda operation:self.envelope
+            result=resume_uncertain_analysis(coordinator,DAY,{},only_operation=OP)
+        self.assertEqual(result['wait_reason'],'ANALYSIS_CONTINUATION_REPLY_RECONCILING')
+        self.assertEqual(continued,[active_grant(self.db,OP)['grant_id']])
+        self.assertEqual(self.f.row('api_requests')['attempts'],1)
+        self.assertIsNone(self.f.row('api_requests')['output'])
+        self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
+
     def test_unknown_attempt_never_resends_same_source(self):
         grant=admit(self.provider,self.envelope,now=NOW);record_return(self.provider,grant,now=NOW+1)
         with self.assertRaisesRegex(Review,'ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN'):

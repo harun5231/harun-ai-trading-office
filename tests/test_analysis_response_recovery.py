@@ -495,7 +495,7 @@ class AnalysisResponseRecoveryTests(unittest.TestCase):
         self.assertEqual(self.row('robot_jobs')['state'],'PENDING')
         self.assertEqual(json.loads(self.row('robot_cycles')['data'])['queue'],['BTCUSDT','ETHUSDT'])
 
-    def test_targeted_recovery_waits_for_missing_approval_without_continuation_or_order(self):
+    def test_targeted_recovery_reads_without_a_slot_but_cannot_admit_a_continuation(self):
         self.provider.continue_received_analysis=self.forbid
         self.envelope['observation']['review_receipts']=[]
         self.seal(self.envelope)
@@ -503,11 +503,11 @@ class AnalysisResponseRecoveryTests(unittest.TestCase):
         self.provider.observe_received_analysis=lambda operation:seen.append(operation) or self.envelope
         coordinator=SimpleNamespace(neuro=self.provider,db=self.db,allowed=lambda today:True,
             store=SimpleNamespace(report=lambda status,account,**kw:dict(status=status,**kw)),
-            pause_reason=lambda:'ROBOT_OFF',analyze=self.forbid)
+            pause_reason=lambda:'ROBOT_OFF',analyze=self.forbid,execution_slots=lambda account,today:0)
         with patch('worker.analysis_response_recovery.time.time',return_value=NOW):
             self.assertIsNone(resume_uncertain_analysis(coordinator,DAY,{},only_operation=OP+'-other'))
             result=resume_uncertain_analysis(coordinator,DAY,{},only_operation=OP)
-        self.assertEqual(result['wait_reason'],'ANALYSIS_MINI_APPROVAL_NOT_RETAINED')
+        self.assertEqual(result['wait_reason'],'ROBOT_CAPACITY_FULL')
         self.assertEqual(seen,[OP])
         self.assertEqual(self.row('api_requests')['state'],'NEEDS_REVIEW')
         self.assertIsNone(self.db.execute('SELECT * FROM research_browser_responses').fetchone())
