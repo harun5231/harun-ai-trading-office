@@ -486,12 +486,32 @@ class AnalysisResponseRecoveryTests(unittest.TestCase):
         self.provider.require_key=lambda:None
         self.provider.observe_received_analysis=self.forbid
         coordinator=SimpleNamespace(neuro=self.provider,db=self.db,allowed=lambda today:True,
-            store=SimpleNamespace(report=lambda status,account,**kw:dict(status=status,**kw)),pause_reason=lambda:'ROBOT_OFF')
+            store=SimpleNamespace(report=lambda status,account,**kw:dict(status=status,**kw)),
+            pause_reason=lambda:'ROBOT_OFF',analyze=self.forbid)
         with patch('worker.analysis_response_recovery.time.time',return_value=NOW+1):
-            result=resume_uncertain_analysis(coordinator,DAY,{})
+            result=resume_uncertain_analysis(coordinator,DAY,{},only_operation=OP)
+            self.assertIsNone(resume_uncertain_analysis(coordinator,DAY,{},only_operation=OP))
         self.assertEqual(result['wait_reason'],'ANALYSIS_RECEIVED_RESUME_PENDING')
         self.assertEqual(self.row('robot_jobs')['state'],'PENDING')
         self.assertEqual(json.loads(self.row('robot_cycles')['data'])['queue'],['BTCUSDT','ETHUSDT'])
+
+    def test_targeted_recovery_waits_for_missing_approval_without_continuation_or_order(self):
+        self.provider.continue_received_analysis=self.forbid
+        self.envelope['observation']['review_receipts']=[]
+        self.seal(self.envelope)
+        seen=[]
+        self.provider.observe_received_analysis=lambda operation:seen.append(operation) or self.envelope
+        coordinator=SimpleNamespace(neuro=self.provider,db=self.db,allowed=lambda today:True,
+            store=SimpleNamespace(report=lambda status,account,**kw:dict(status=status,**kw)),
+            pause_reason=lambda:'ROBOT_OFF',analyze=self.forbid)
+        with patch('worker.analysis_response_recovery.time.time',return_value=NOW):
+            self.assertIsNone(resume_uncertain_analysis(coordinator,DAY,{},only_operation=OP+'-other'))
+            result=resume_uncertain_analysis(coordinator,DAY,{},only_operation=OP)
+        self.assertEqual(result['wait_reason'],'ANALYSIS_MINI_APPROVAL_NOT_RETAINED')
+        self.assertEqual(seen,[OP])
+        self.assertEqual(self.row('api_requests')['state'],'NEEDS_REVIEW')
+        self.assertIsNone(self.db.execute('SELECT * FROM research_browser_responses').fetchone())
+        self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
 
     def test_long_disconnect_after_native_insert_is_nonexecuted_on_restart(self):
         original=self.provider._record_browser_response

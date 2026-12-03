@@ -64,7 +64,7 @@ _FAILURE_PHASES = frozenset((
     'CHECK_UNRESOLVED_ORDER', 'ADVANCE_EXECUTION', 'JOURNAL_OPEN',
     'CHECK_UNRESOLVED_REVIEW', 'RECOVER_COMPLETED', 'MONITOR_EXISTING',
     'RECOVER_CANCEL', 'RECOVER_TERMINAL', 'SELECT_DUE',
-    'CHECK_UNRESOLVED_RESEARCH', 'VERIFY_INTENT', 'OWNED_INTENT_LOCK',
+    'CHECK_UNRESOLVED_RESEARCH', 'RECOVER_BLOCKING_RESEARCH', 'VERIFY_INTENT', 'OWNED_INTENT_LOCK',
     'GATEWAY_RECONCILE', 'GATEWAY_OBSERVATION', 'READ_CURRENT_INTENT',
     'PENDING_ENTRY', 'CHECK_ACCEPTED_TIME', 'BROWSER_READINESS', 'MARKET_CONTEXT', 'MARKET_FRESHNESS',
     'RISK_ESTIMATE', 'MARKET_MATERIALS', 'ORDER_CONTEXT', 'CLAIM_PREPARE',
@@ -1076,7 +1076,18 @@ def review_then_advance(coordinator, account, today):
         if coordinator.unresolved_research():
             phase = 'MONITOR_EXISTING'
             monitored = _monitor_existing(coordinator, account, today, native)
-            return monitored or _report(coordinator, account, 'NEEDS_REVIEW', 'ROBOT_REQUEST_NEEDS_REVIEW')
+            if monitored is not None:
+                return monitored
+            if not coordinator.allowed(today):
+                return _report(coordinator, account)
+            recover = getattr(coordinator, 'recover_research_blocking_pending_review', None)
+            if callable(recover):
+                phase = 'RECOVER_BLOCKING_RESEARCH'
+                with guard.gateway_mutations(lambda: False):
+                    recovered = recover(today, account)
+                if recovered is not None:
+                    return recovered
+            return _report(coordinator, account, 'NEEDS_REVIEW', 'ROBOT_REQUEST_NEEDS_REVIEW')
         phase = 'VERIFY_INTENT'
         coordinator.verified_intent(fresh)
         if row['payload'] != fresh['payload'] or row['created'] != fresh['created']:

@@ -946,7 +946,8 @@ class GenericScreeningResponseRecoveryTests(unittest.TestCase):
             store=SimpleNamespace(report=lambda status, account=None, reason=None, **kw:
                 dict(bot_status=status, reason=reason, **kw)))
         with patch.object(recovery.time, 'time', return_value=NOW):
-            result = recovery.resume_uncertain_screening(coordinator, DAY, {})
+            self.assertIsNone(recovery.resume_uncertain_screening(coordinator, DAY, {}, only_operation=OP+'-other'))
+            result = recovery.resume_uncertain_screening(coordinator, DAY, {}, only_operation=OP)
         self.assertEqual(result['wait_reason'], 'SCREENING_REVIEW_OUTCOME_UNKNOWN')
         self.assertEqual(calls, [('observe', OP), ('review', OP)])
         self.assertEqual(self.row('api_requests')['state'], 'NEEDS_REVIEW')
