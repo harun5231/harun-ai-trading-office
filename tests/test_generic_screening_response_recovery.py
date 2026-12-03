@@ -1122,9 +1122,12 @@ class GenericScreeningResponseRecoveryTests(unittest.TestCase):
             'untuk dua coin. Jangan berikan level setup sebelum chart coin tersebut dikirim.')
         append_followup(excluded_question, 'Pilih SUIUSDT dan XLMUSDT.', 'native-final-answer')
         append_review(['SUIUSDT','XLMUSDT'])
-        proof['room_witness']['followup_user_rows'] = [2,4]
+        proof['room_initial_state'] = 'BOUND'
+        proof['room_witness'].update(followup_user_rows=[2,4], journal_url_matches=True)
         proof['operation_scope'].update(latest_user=4, user_rows=[0,2,4], reply_row=5)
         finances = self.finances()
+        for index in (1, 3, 5):
+            rows[index]['id'] = 'reopened-session-' + str(index)
         wrong = copy.deepcopy(envelope)
         wrong['observation']['rows'][1]['text'] = 'Pembahasan lain.'
         with self.assertRaises(Review):
