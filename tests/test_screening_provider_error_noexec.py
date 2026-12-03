@@ -239,12 +239,14 @@ class TerminalProviderErrorRecoveryTests(unittest.TestCase):
             RETRY_DOLLAR_DISPLAY_SUFFIX + '\n$0.19',
             RETRY_DOLLAR_DISPLAY_SUFFIX.replace('$7.18', '$7.18 extra'),
             RETRY_DOLLAR_DISPLAY_SUFFIX.replace('$7.18', '€7.18'),
-            RETRY_DOLLAR_DISPLAY_SUFFIX.replace('$7.18', '$17.18'),
+            RETRY_DOLLAR_DISPLAY_SUFFIX.replace('$7.18', '$7.180'),
+            RETRY_DOLLAR_DISPLAY_SUFFIX.replace('$7.18', '$7.18e2'),
             RETRY_DOLLAR_DISPLAY_SUFFIX.replace('Coba lagi\n', ''),
             RETRY_DOLLAR_DISPLAY_SUFFIX.replace('Ringan\n', 'Tanyakan apa saja\nRingan\n'),
         )
+        wider_display = RETRY_DOLLAR_DISPLAY_SUFFIX.replace('$7.18', '$1234.56') + '\n'
         for text, allowed in [(value, True) for value in (
-                suffix, RETRY_TOOLBAR_SUFFIX, padded, RETRY_DOLLAR_DISPLAY_SUFFIX)] + [
+                suffix, RETRY_TOOLBAR_SUFFIX, padded, RETRY_DOLLAR_DISPLAY_SUFFIX, wider_display)] + [
                 (value, False) for value in rejected]:
             with self.subTest(suffix=text):
                 envelope = copy.deepcopy(self.envelope)

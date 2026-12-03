@@ -51,7 +51,7 @@ TERMINAL_BODY_SUFFIX=(r'\n(?:\n?Tampilkan lebih banyak\n)?(?:[01]?\d|2[0-3])\.[0
     r'(?:(?:(?:\n?Coba lagi\n)?Tanyakan apa saja\n(?:\n?Ringan\nPrompt\n)?\n'
     r'|\n?Coba lagi\n\n?Ringan\nPrompt\n\n?)'
     r'Neurobro bisa keliru\. Bukan nasihat keuangan\.\n?'
-    r'|Coba lagi\nRingan\nPrompt\nNeurobro bisa keliru\. Bukan nasihat keuangan\.\n\$[0-9]\.[0-9]{2})')
+    r'|Coba lagi\nRingan\nPrompt\nNeurobro bisa keliru\. Bukan nasihat keuangan\.\n\$[0-9]+\.[0-9]{2}\n?)')
 
 
 def need(value,code='SCREENING_RECOVERY_RECEIVED_SCREENING_UNVERIFIED'):
