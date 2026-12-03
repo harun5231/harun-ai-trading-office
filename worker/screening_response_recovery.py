@@ -2756,8 +2756,8 @@ def _resume_unknown_cooldown(coordinator, today, account):
     return None
 
 
-def resume_uncertain_screening(coordinator, today, account):
-    """Observe/review a once-sent screening while its original job stays owned."""
+def resume_uncertain_screening(coordinator, today, account, *, only_operation=None):
+    """Recover a bound screening, including its existing reply-only Mini review."""
     observe = getattr(coordinator.neuro, 'observe_received_screening', None)
     if not callable(observe):
         return None
@@ -2789,6 +2789,10 @@ def resume_uncertain_screening(coordinator, today, account):
             AND j.state IN ('PENDING','NEEDS_REVIEW') AND a.state='COMPLETE' AND a.attempts=1
             AND r.phase='PREPARED' AND r.request_sha256=a.body_hash ORDER BY a.created LIMIT 2'''))
         jobs.extend(job for job in prepared if job['operation'] not in {item['operation'] for item in jobs})
+    if only_operation is not None:
+        jobs = [job for job in jobs if job['operation'] == only_operation]
+        if not jobs:
+            return None
     if not jobs:
         if has_recoveries:
             try:
@@ -2830,6 +2834,9 @@ def resume_uncertain_screening(coordinator, today, account):
                 envelope = observe(operation)
         else:
             envelope = observe(operation)
+        if only_operation is not None:
+            _require(type(envelope) is dict and envelope.get('operation') == operation
+                     and envelope.get('request_sha256') == api['body_hash'])
         try:
             observation = envelope.get('observation') if type(envelope) is dict else None
             if type(observation) is dict and observation.get('status') in (
@@ -2881,11 +2888,14 @@ def resume_uncertain_screening(coordinator, today, account):
         return coordinator.store.report('WAITING', account,
             wait_reason='NEUROBRO_WEB_PROCESSING_FAILED_RETRY_PENDING')
     if state == UNKNOWN_TERMINAL:
-        return _resume_unknown_cooldown(coordinator, today, account) or coordinator.store.report(
-            'WAITING', account, wait_reason='SCREENING_UNKNOWN_REPLACEMENT_PENDING')
+        if only_operation is None:
+            cooldown = _resume_unknown_cooldown(coordinator, today, account)
+            if cooldown is not None:
+                return cooldown
+        return coordinator.store.report('WAITING', account, wait_reason='SCREENING_UNKNOWN_REPLACEMENT_PENDING')
     if state == RECEIVED_INELIGIBLE_TERMINAL:
         return coordinator.store.report('WAITING', account, wait_reason='SCREENING_INELIGIBLE_REPLACEMENT_PENDING')
-    if state == RECEIVED_TERMINAL:
+    if only_operation is None and state == RECEIVED_TERMINAL:
         cooldown = _resume_unknown_cooldown(coordinator, today, account)
         if cooldown is not None:
             return cooldown

@@ -931,8 +931,8 @@ def resume_previous_cached_analysis(coordinator,job,today,account):
         return coordinator.store.report('WAITING',account,wait_reason='ANALYSIS_RESPONSE_RECOVERY_UNVERIFIED')
 
 
-def resume_uncertain_analysis(coordinator,today,account):
-    """The ordinary scheduler's read-only observation, before its unknown gate."""
+def resume_uncertain_analysis(coordinator,today,account,*,only_operation=None):
+    """Recover a bound analysis. A targeted call never consumes a cached setup."""
     observe=getattr(coordinator.neuro,'observe_received_analysis',None)
     if not callable(observe):return None
     jobs=list(coordinator.db.execute('''SELECT j.* FROM robot_jobs j JOIN api_requests a ON a.operation=j.operation
@@ -956,6 +956,8 @@ def resume_uncertain_analysis(coordinator,today,account):
             AND (r.phase='PREPARED' OR (r.phase='RESUME_CACHED' AND j.state='PENDING'))
             AND r.request_sha256=a.body_hash ORDER BY a.created LIMIT 2'''))
         jobs.extend(job for job in prepared if job['operation'] not in {row['operation'] for row in jobs})
+    if only_operation is not None:
+        jobs=[job for job in jobs if job['operation']==only_operation]
     if len(jobs)!=1:return None
     operation=jobs[0]['operation']
     if not coordinator.allowed(today):return coordinator.store.report('WAITING',account,wait_reason=coordinator.pause_reason())
@@ -964,11 +966,14 @@ def resume_uncertain_analysis(coordinator,today,account):
         if api['state']=='COMPLETE':
             journal=_row(coordinator.db,'analysis_response_recoveries','operation',operation)
             if journal is not None and journal['phase']=='RESUME_CACHED':
-                return _consume_cached_analysis(coordinator,operation,today,account)
+                return None if only_operation is not None else _consume_cached_analysis(coordinator,operation,today,account)
             coordinator.neuro.require_key()
             need(journal is not None and journal['phase']=='PREPARED' and journal['proof_sha256']==sha(journal['proof']))
             envelope=json.loads(journal['proof'])
         else:envelope=observe(operation)
+        if only_operation is not None:
+            need(type(envelope) is dict and envelope.get('operation')==operation
+                and envelope.get('request_sha256')==api['body_hash'])
         if any(envelope.get('observation',{}).get(key) is not None
                 for key in ('analysis_history_absence','analysis_posted_terminal')):
             _retire_unknown_analysis(coordinator.neuro,envelope,permitted=lambda:coordinator.allowed(today))
@@ -978,6 +983,13 @@ def resume_uncertain_analysis(coordinator,today,account):
             permitted=lambda:coordinator.allowed(today))
         restore_received_checkpoint(coordinator.neuro,envelope,
             permitted=lambda:coordinator.allowed(today))
+        def continuation_permitted():
+            allowed=coordinator.allowed(today)
+            # The targeted read may run without a slot. A new turn must meet
+            # the same current capacity check as ordinary coordinator research.
+            if allowed and only_operation is not None and not coordinator.execution_slots(account,today):
+                raise Review('ROBOT_CAPACITY_FULL')
+            return allowed
         def continue_grant(grant):
             coordinator.store.report('ANALYZING',account)
             try:result=coordinator.neuro.continue_received_analysis(operation,grant)
@@ -990,7 +1002,7 @@ def resume_uncertain_analysis(coordinator,today,account):
         if active is not None and active['state']=='NOT_SENT':
             # Its admitted queue is intentionally retained. Reconcile this
             # positive pre-upload failure before ordinary cached-job handling.
-            grant=retry_not_sent(coordinator.neuro,envelope,permitted=lambda:coordinator.allowed(today))
+            grant=retry_not_sent(coordinator.neuro,envelope,permitted=continuation_permitted)
             return continue_grant(grant)
         try:
             phase=recover_received_analysis(coordinator.neuro,envelope,
@@ -1002,12 +1014,12 @@ def resume_uncertain_analysis(coordinator,today,account):
                 'ANALYSIS_MINI_APPROVAL_NOT_RETAINED','NEUROBRO_JSON_SUMMARY_INVALID'}
             continuation=getattr(coordinator.neuro,'continue_received_analysis',None)
             if str(error) not in repairable or not callable(continuation):raise
-            grant=admit(coordinator.neuro,envelope,permitted=lambda:coordinator.allowed(today))
+            grant=admit(coordinator.neuro,envelope,permitted=continuation_permitted)
             return continue_grant(grant)
     except Exception as error:
         reason=str(error)
         safe={'NEUROBRO_LOGIN_REQUIRED','NEUROBRO_LOGIN_IN_PROGRESS','NEUROBRO_CHALLENGE_REQUIRED',
-            'NEUROBRO_BUSY','NEUROBRO_UNAVAILABLE','NEUROBRO_BROWSER_NOT_CONFIGURED','RESEARCH_PAUSED',
+            'NEUROBRO_BUSY','NEUROBRO_UNAVAILABLE','NEUROBRO_BROWSER_NOT_CONFIGURED','RESEARCH_PAUSED','ROBOT_CAPACITY_FULL',
             'ANALYSIS_REPLY_NOT_COMPLETE','ANALYSIS_MINI_APPROVAL_NOT_RETAINED','NEUROBRO_INPUT_UNREADABLE',
             'NEUROBRO_REPLY_INCOMPLETE','NEUROBRO_DECISION_CONFLICT','NEUROBRO_LEVEL_INCOMPLETE',
             'NEUROBRO_JSON_SUMMARY_INVALID',

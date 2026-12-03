@@ -2,6 +2,7 @@
 from dataclasses import asdict
 import fcntl
 import hashlib
+from itertools import islice
 import json
 import math
 import re
@@ -89,13 +90,39 @@ class Coordinator:
         else:raise Review('ROBOT_REQUEST_NEEDS_REVIEW')
         if not self.completed_research(job['operation'],job['cycle'],job['kind'],job['symbol']):raise Review('ROBOT_REQUEST_NEEDS_REVIEW')
         return cycle,data
-    def unresolved_research(self):
-        if self.db.execute("SELECT 1 FROM api_requests WHERE state IN ('PENDING','NEEDS_REVIEW') AND operation NOT LIKE 'post-trade-evaluation:%' LIMIT 1").fetchone():return True
+    def unresolved_research_operations(self):
+        api_operations=set()
+        for row in self.db.execute("SELECT operation FROM api_requests WHERE state IN ('PENDING','NEEDS_REVIEW') AND operation NOT LIKE 'post-trade-evaluation:%'"):
+            api_operations.add(row['operation'])
+            yield row['operation']
         for job in self.db.execute("SELECT * FROM robot_jobs WHERE state IN ('PENDING','NEEDS_REVIEW')"):
-            if job['state']=='NEEDS_REVIEW':return True
+            operation=job['operation']
+            if operation in api_operations:continue
+            if job['state']=='NEEDS_REVIEW':
+                yield operation
+                continue
             try:self.research_job(job)
-            except Exception:return True
-        return False
+            except Exception:yield operation
+    def unresolved_research(self):
+        return any(True for _ in self.unresolved_research_operations())
+    def recover_research_blocking_pending_review(self,today,account):
+        # A due review cannot begin over an uncertain Send. Resolve only the
+        # unique request blocking it, even if there are no slots for new work.
+        operations=list(islice(self.unresolved_research_operations(),2))
+        if len(operations)!=1:return None
+        operation=operations[0]
+        row=self.db.execute('''SELECT j.kind FROM robot_jobs j
+            JOIN api_requests a ON a.operation=j.operation
+            JOIN research_browser_requests r ON r.operation=j.operation AND r.request_sha256=a.body_hash
+            WHERE j.operation=? AND j.state IN ('PENDING','NEEDS_REVIEW')
+            AND a.attempts=1 AND a.idempotency IS NULL''',(operation,)).fetchone()
+        if row is None:return None
+        if row['kind']=='SCREENING':
+            from .screening_response_recovery import resume_uncertain_screening
+            return resume_uncertain_screening(self,today,account,only_operation=operation)
+        if row['kind']=='ANALYSIS':
+            from .analysis_response_recovery import resume_uncertain_analysis
+            return resume_uncertain_analysis(self,today,account,only_operation=operation)
     def recover_invalid_screening(self,today,account):
         # A received, hash-bound reply naming an unavailable Futures symbol is
         # a rejected answer, not an uncertain send. Never accept its valid
