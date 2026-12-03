@@ -912,6 +912,45 @@ class CurrentMaterialConversationTests(unittest.TestCase):
                 fixture.refresh.assert_not_called(); fixture.receipt.assert_not_called()
                 self.assertEqual(responses[0]['decision'], row['mini_decision'])
 
+    def test_recovered_aave_hold_uses_original_material_without_another_send(self):
+        saved = json.loads((Path(__file__).parent /
+            'fixtures/neurobro_aave_visual_count_hold_20261106.json').read_text())
+        for case in saved['cases']:
+            with self.subTest(name=case['name']):
+                fixture = self.fixture()
+                bridge = fixture.bridge
+                fixture.value['context']['symbol'] = 'AAVEUSDT'
+                for frame in fixture.value['context']['timeframes'].values():
+                    frame['symbol'] = 'AAVEUSDT'
+                for chart in fixture.initial:
+                    chart['symbol'] = 'AAVEUSDT'
+                names = ['initial-15m.png', 'initial-1h.png', '15m.csv', '1h.csv']
+                bridge.uploaded_names = names
+                bridge.messages = [
+                    {'role': 'native_user_role', 'text': fixture.value['prompt'], 'attachments': names},
+                    {'role': 'native_assistant_role', 'text': case['reply'], 'complete': True, 'id': 'native-1'},
+                ]
+                forbidden = Mock(side_effect=AssertionError('Received HOLD cannot upload or send'))
+                seed = dict(rows=bridge._turns(), turn_names=[names], prompt=fixture.value['prompt'],
+                    followup_intents=[], completed_intents=[], bound_charts=fixture.initial,
+                    before_upload=forbidden, before_send=forbidden)
+                def review(value):
+                    self.assertEqual(value['reply'], case['reply'])
+                    return {'schema_version': 1, 'ok': True,
+                        **{key: value[key] for key in ('request_id', 'conversation_id', 'phase', 'reply_sha256')},
+                        'authority': 'DIALOGUE_CONTROL_ONLY', 'trading_authority': False,
+                        'decision': case['mini_decision'], 'needs_followup': False, 'reason': 'DIALOGUE_DECISION'}
+                fixture.hook.client = Mock(request=Mock(side_effect=review))
+                result = fixture.hook._ask(fixture.value, fixture.gate,
+                    chart_evidence=fixture.initial, deadline=80, _received=seed)
+                self.assertEqual(result['output']['side'], 'HOLD')
+                self.assertEqual(result['assistant_text'], case['reply'])
+                self.assertEqual(result['chart_evidence'], fixture.initial)
+                self.assertEqual(bridge.clicks, 0)
+                fixture.hook.client.request.assert_called_once()
+                fixture.refresh.assert_not_called()
+                forbidden.assert_not_called()
+
     def test_legacy_private_sizing_question_is_replaced_only_at_future_web_boundary(self):
         fixture = self.fixture()
         fixture.bridge.initial = 'COIN: BTCUSDT\nARAH: LONG\nENTRY: 100\nSL: 99'

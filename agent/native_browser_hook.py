@@ -629,7 +629,17 @@ class DelegatedDOMBridge:
                 series_changed = (type(server) is int and any(
                     int(self.wall_clock()*1000)//interval != server//interval
                     for interval in (900000,3600000)))
-                if (received_refresh or series_changed) and not terminal_market_hold:
+                review_received_hold = False
+                if (phase == 'ANALYSIS' and received_refresh and not series_changed
+                        and not state['followup_intents']):
+                    try:
+                        review_received_hold = parse_reply_for_payload(answer, payload).get('side') == 'HOLD'
+                    except (ReplyIncomplete, KeyError):
+                        pass
+                # The recovered first turn still has its original current
+                # materials. Let Mini resolve a parsed HOLD before requesting
+                # fresh charts. Existing conflict and input checks still apply.
+                if series_changed or (received_refresh and not review_received_hold):
                     # The reply is known, not an uncertain Send. Refresh before
                     # accepting a market decision from old charts; timestamps
                     # remain their real production values throughout.
@@ -1105,6 +1115,11 @@ class DelegatedDOMBridge:
                     result = {**result, 'chart_evidence': copy.deepcopy(state['bound_charts'])}
                 except Exception:
                     unknown()
+            elif (_received is not None and state['accepted_output'] is not None
+                    and state['accepted_output'].get('side') == 'HOLD'):
+                # A received HOLD can finish without any new Send. Retain the
+                # original, positively witnessed chart receipts from the seed.
+                result = {**result, 'chart_evidence': copy.deepcopy(state['bound_charts'])}
             if evaluation is not None:
                 result = {**result,'chart_evidence':evaluation.complete(result)}
             if self.native_turn_batch is not None:
