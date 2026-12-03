@@ -527,15 +527,18 @@ def _bound_hold_turn(provider,row,grant,proof,send_cutoff,*,allow_same_turn=Fals
     if current_rows[:offset]!=original_rows:
         if not allow_assistant_id_rotation:
             return False
-        from agent.native_received_screening import same_historical_prefix
         left,right=source['rows'],proof['rows'][:offset]
         uuid=r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}'
-        changed=[(old.get('id'),new.get('id')) for old,new in zip(left,right)
-            if old.get('id')!=new.get('id')]
-        if (not changed or not all(type(identifier) is str and re.fullmatch(uuid,identifier)
-                for pair in changed for identifier in pair)
-                or not same_historical_prefix(left,right,offset)):
-            return False
+        for old,new in zip(left,right):
+            if old==new:
+                continue
+            old_id,new_id=old.get('id'),new.get('id')
+            if (old.get('role')!='assistant' or old.get('complete') is not True
+                    or old_id==new_id or type(old_id) is not str or type(new_id) is not str
+                    or re.fullmatch(uuid,old_id) is None or re.fullmatch(uuid,new_id) is None
+                    or {key:value for key,value in old.items()if key!='id'}
+                    != {key:value for key,value in new.items()if key!='id'}):
+                return False
         for rows in (left,proof['rows']):
             ids=[item['id'] for item in rows if item['role']=='assistant']
             if len(ids)!=len(set(ids)):
