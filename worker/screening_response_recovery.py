@@ -402,7 +402,7 @@ def _review_entry(entry):
     return value
 
 
-def _received_screening_source_rows(proof, payload, rows, value):
+def _received_screening_source_rows(proof, payload, rows, value, *, prior=False):
     """Reuse a sealed author's exact turns after a native assistant UUID rerender.
 
     This projection grants no new model/native identity.  It is available only
@@ -410,16 +410,19 @@ def _received_screening_source_rows(proof, payload, rows, value):
     operation.  Minimal interpretation artifacts cannot authorize ID drift.
     Every source field other than completed assistant DOM IDs remains exact.
     """
-    users = list(range(0, len(rows), 2)) if type(rows) is list else []
+    observed_rows = proof.get('rows')
+    users = list(range(0, len(observed_rows), 2)) if type(observed_rows) is list else []
     room = proof.get('room', {}); witness = proof.get('room_witness', {})
     scope = proof.get('operation_scope', {}); cache = proof.get('rendered_prompt_receipt', {})
     response = value.get('response', {}); decision = response.get('decision', {})
     if not (type(room) is dict and type(witness) is dict and type(scope) is dict and type(cache) is dict
             and type(response) is dict and type(decision) is dict
-            and decision.get('action') == 'SCREENING' and decision.get('question') == ''
-            and response.get('needs_followup') is False):
+            and (prior or decision.get('action') == 'SCREENING' and decision.get('question') == ''
+                and response.get('needs_followup') is False)):
         return None
-    if not (len(rows) >= 2 and len(rows) % 2 == 0 and proof.get('rows') == rows
+    if not (len(rows) >= 2 and len(rows) % 2 == 0 and type(observed_rows) is list
+            and (len(rows) < len(observed_rows) and observed_rows[:len(rows)] == rows
+                if prior else observed_rows == rows)
             and proof.get('kind') == RECEIVED_KIND and type(proof.get('schema_version')) is int
             and proof['schema_version'] == 2
             and proof.get('native_source_sha256') == RECEIVED_NATIVE_SOURCE
@@ -445,7 +448,7 @@ def _received_screening_source_rows(proof, payload, rows, value):
             and witness.get('journal_url_matches') is True
             and witness.get('initial_screening_user_rows') == [0] and witness.get('followup_user_rows') == users[1:]
             and scope.get('verified') is True and scope.get('initial_user') == 0
-            and scope.get('latest_user') == len(rows) - 2 and scope.get('reply_row') == len(rows) - 1
+            and scope.get('latest_user') == len(observed_rows) - 2 and scope.get('reply_row') == len(observed_rows) - 1
             and scope.get('user_rows') == users and scope.get('reply_complete') is True
             and scope.get('unmatched_intents') == []
             and cache.get('operation') == payload['operation'] and cache.get('payload_sha256') == _digest(payload)
@@ -485,7 +488,7 @@ def _received_screening_source_rows(proof, payload, rows, value):
     return original
 
 
-def _screening_review(proof, payload, rows, *, with_request=False):
+def _screening_review(proof, payload, rows, *, with_request=False, prior=False):
     """Return only an actual DONE Mini review of this exact native transcript."""
     reply = rows[-1]['text']; reply_sha = _sha(reply); transcript = _digest(rows)
     request_id = _digest(dict(operation=payload['operation'], request_sha256=payload['request_sha256'],
@@ -494,6 +497,7 @@ def _screening_review(proof, payload, rows, *, with_request=False):
     identity = dict(operation=payload['operation'], request_sha256=payload['request_sha256'],
         payload_sha256=_digest(payload), context_sha256=_digest(payload['context']), phase='SCREENING',
         conversation_id=conversation, transcript_sha256=transcript, request_id=request_id, reply_sha256=reply_sha)
+    matched = None
     for entry in proof.get('review_receipts', []):
         value = _review_entry(entry)
         source_rows = rows
@@ -501,7 +505,7 @@ def _screening_review(proof, payload, rows, *, with_request=False):
             if entry.get('name') != ('screening-review-' + _digest({key: payload[key]
                     for key in ('operation', 'request_sha256')}) + '-' + str(value.get('request_id')) + '.json'):
                 continue
-            source_rows = _received_screening_source_rows(proof, payload, rows, value)
+            source_rows = _received_screening_source_rows(proof, payload, rows, value, prior=prior)
             if source_rows is None:
                 continue
             source_transcript = _digest(source_rows)
@@ -562,8 +566,12 @@ def _screening_review(proof, payload, rows, *, with_request=False):
         except (ValueError, TypeError):
             raise Review('SCREENING_RESPONSE_RECOVERY_UNVERIFIED') from None
         _require(actual == response)
-        return (request, response) if with_request else response
-    return None
+        result = (request, response) if with_request else response
+        if not prior:
+            return result
+        _require(matched is None)
+        matched = result
+    return matched
 
 
 def _reviewed_screening_output(proof, payload, rows, *, require_approval=False):
@@ -1940,6 +1948,52 @@ def _sealed_duplicate_screening(db, journal, body, request_hash):
     return before, envelope
 
 
+def _matches_rendered_screening_followup(payload, rows, text, count, prior):
+    """Check the exact historical public footer without a browser renderer."""
+    from agent.neurobro_reply import ReplyIncomplete, parse_reply_for_payload, screening_interpretation
+
+    request, review = prior
+    if 'conversation_context' not in request:
+        return False
+    decision = review['decision']
+    answer = rows[-1]['text']
+    capacity = 'satu coin' if count == 1 else 'dua coin'
+    if decision['action'] == 'SCREENING':
+        try:
+            screening_interpretation(answer, payload, request, review, request['conversation_context']['turns'])
+        except ReplyIncomplete as error:
+            if str(error) == 'NEUROBRO_SCREENING_EXCLUDED_SYMBOL':
+                excluded = (payload['context'] or {}).get('excluded_symbols', [])
+                invalid = [symbol for symbol in decision['symbols'] if symbol in excluded]
+                question = ('Koin ' + ', '.join(invalid) + ' sudah dikecualikan dari siklus ini. '
+                    'Pilih pengganti, pertahankan kandidat yang masih sah, lalu nyatakan pilihan final '
+                    'untuk ' + capacity + '. Jangan berikan level setup sebelum chart coin tersebut dikirim.')
+            elif str(error) == 'NEUROBRO_SCREENING_COUNT_MISMATCH':
+                question = ('Kapasitas saat ini meminta ' + capacity + '. Pertahankan pilihan yang sudah jelas '
+                    'dan lengkapi jumlah coin yang belum terpenuhi, lalu nyatakan pilihan final. '
+                    'Belum perlu memberikan level setup sebelum chart coin tersebut dikirim.')
+            else:
+                return False
+        else:
+            return False
+    elif decision['action'] == 'CLARIFY':
+        question = decision['question']
+    else:
+        try:
+            parse_reply_for_payload(answer, payload)
+        except ReplyIncomplete:
+            question = _received_coin_summary(count)
+        else:
+            return False
+    contract = ('Isi SYMBOLS dengan tepat ' + str(count) + ' coin'
+        ', tanpa duplikasi, coin pembanding, atau coin yang dikecualikan. '
+        'Ganti contoh dengan simbol Binance yang sebenarnya, tanpa pemisah atau nomor urut tambahan. '
+        'Format: ' + json.dumps({'SYMBOLS': ['SIMBOL_USDT', 'SIMBOLLAIN_USDT'][:count]}, separators=(',', ':')) + '.\n'
+        'Setelah penjelasanmu, akhiri jawaban dengan satu JSON final sesuai format yang diminta.')
+    expected = question if question.endswith(contract) else question.rstrip() + '\n\n' + contract
+    return text == expected
+
+
 def _screening_source(provider, envelope, payload, created, *, catalog, max_age, now,
         retained=False, require_approval=True):
     """Validate original source/decision custody without admitting market eligibility."""
@@ -1954,12 +2008,16 @@ def _screening_source(provider, envelope, payload, created, *, catalog, max_age,
     if payload['context'] is not None:
         _require(not set(output['symbols']) & set(payload['context']['excluded_symbols']))
     for index in users[1:]:
-        prior = _screening_review(proof, payload, rows[:index])
+        prefix = rows[:index]
+        matched = _screening_review(proof, payload, prefix, with_request=True, prior=True)
+        if matched is not None and _matches_rendered_screening_followup(payload, prefix, rows[index]['text'], count, matched):
+            continue
+        prior = matched[1] if matched is not None else None
         if prior is not None and prior['decision']['action'] == 'CLARIFY':
             _require(rows[index]['text'].strip() == prior['decision']['question'].strip())
         else:
             _require(rows[index]['text'].replace('\r\n', '\n').strip() == _received_coin_summary(count)
-                and _reviewed_screening_output(proof, payload, rows[:index])[0] == output)
+                and _reviewed_screening_output(proof, payload, prefix)[0] == output)
     stale = now - created > max_age or datetime.fromtimestamp(now, ZoneInfo('Asia/Jakarta')).date().isoformat() != room['day']
     if require_approval:
         decision = review['decision']

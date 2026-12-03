@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from worker.core import Review
 from worker.account_state import screening_contract
+from agent.native_data_files import final_json_prompt
 from agent.native_screening_recovery import clarification
 from worker import screening_response_recovery as recovery
 from worker.analysis_response_recovery import wire, sha, digest
@@ -1069,6 +1070,76 @@ class GenericScreeningResponseRecoveryTests(unittest.TestCase):
         envelope = self.fixture(followup=True)
         self.assertEqual(self.recover(envelope), 'RESUME_CACHED')
         self.assertEqual(self.row('research_browser_responses')['assistant_text'], 'COIN: SUIUSDT')
+
+    def test_exact_two_rendered_corrections_retire_the_stale_original_without_send(self):
+        operation = CYCLE + ':screening:9:2'
+        _, schema = screening_contract(2)
+        self.context = dict(self.context, requested_count=2)
+        self.body, serialized, self.request_hash = self.source.request_body(
+            operation, 'Pilih dua coin pengganti.', schema, self.context)
+        self.payload = {**self.body, 'request_sha256': self.request_hash}
+        self.db.execute('UPDATE robot_jobs SET operation=? WHERE operation=?', (operation, OP))
+        self.db.execute('UPDATE api_requests SET operation=?,body_hash=?,created=? WHERE operation=?',
+            (operation, self.request_hash, NOW-1000, OP))
+        self.db.execute('UPDATE research_browser_requests SET operation=?,request_sha256=?,marker=?,request_body=? '
+            'WHERE operation=?', (operation, self.request_hash, self.body['marker'], serialized, OP))
+        self.catalog['XLMUSDT'] = {}
+        envelope = self.fixture(operation=operation, approval=False)
+        proof = envelope['observation']
+        rows = proof['rows']
+
+        def append_review(symbols):
+            source = self.fixture(operation=operation, reply=rows[-1]['text'], symbols=symbols)
+            entry = source['observation']['review_receipts'][0]
+            value = entry['value']
+            transcript = digest(rows)
+            request_id = digest(dict(operation=operation, request_sha256=self.request_hash,
+                reply_sha256=value['reply_sha256'], phase='SCREENING', transcript_sha256=transcript))
+            value.update(request_id=request_id, transcript_sha256=transcript)
+            value['request'].update(request_id=request_id, conversation_context=dict(
+                native_operation=operation, native_request_sha256=self.request_hash, turns=copy.deepcopy(rows)))
+            value['response']['request_id'] = request_id
+            value['model_operation'].update(operation_id='delegated-model:'+request_id,
+                request_hash=digest(value['request']), result=wire(value['response'], ascii=True))
+            raw = wire(value, ascii=True)
+            entry.update(name='screening-review-' + digest(dict(operation=operation,
+                request_sha256=self.request_hash)) + '-' + request_id + '.json',
+                sha256=sha(raw), bytes=len(raw.encode()))
+            proof['review_receipts'].append(entry)
+
+        def append_followup(question, answer, reply_id):
+            rows.extend([dict(role='user', text=final_json_prompt(self.payload, question), attachments=[]),
+                dict(role='assistant', text=answer, id=reply_id, complete=True, attachments=[])])
+
+        append_review(['SUIUSDT'])
+        count_question = ('Kapasitas saat ini meminta dua coin. Pertahankan pilihan yang sudah jelas '
+            'dan lengkapi jumlah coin yang belum terpenuhi, lalu nyatakan pilihan final. '
+            'Belum perlu memberikan level setup sebelum chart coin tersebut dikirim.')
+        append_followup(count_question, 'Pilih SUIUSDT dan AVAXUSDT.', 'native-count-answer')
+        append_review(['SUIUSDT','AVAXUSDT'])
+        excluded_question = ('Koin AVAXUSDT sudah dikecualikan dari siklus ini. '
+            'Pilih pengganti, pertahankan kandidat yang masih sah, lalu nyatakan pilihan final '
+            'untuk dua coin. Jangan berikan level setup sebelum chart coin tersebut dikirim.')
+        append_followup(excluded_question, 'Pilih SUIUSDT dan XLMUSDT.', 'native-final-answer')
+        append_review(['SUIUSDT','XLMUSDT'])
+        proof['room_initial_state'] = 'BOUND'
+        proof['room_witness'].update(followup_user_rows=[2,4], journal_url_matches=True)
+        proof['operation_scope'].update(latest_user=4, user_rows=[0,2,4], reply_row=5)
+        finances = self.finances()
+        for index in (1, 3, 5):
+            rows[index]['id'] = 'reopened-session-' + str(index)
+        wrong = copy.deepcopy(envelope)
+        wrong['observation']['rows'][1]['text'] = 'Pembahasan lain.'
+        with self.assertRaises(Review):
+            self.recover(self.seal(wrong))
+        self.assertIsNone(self.row('research_browser_responses', operation))
+        self.assertEqual(self.recover(self.seal(envelope)), 'NOEXEC')
+        self.assertEqual(self.row('api_requests', operation)['state'], recovery.RECEIVED_TERMINAL)
+        self.assertEqual(self.row('research_browser_responses', operation)['assistant_text'], rows[-1]['text'])
+        self.assertEqual(self.finances(), finances)
+        sealed = tuple(self.db.iterdump())
+        self.assertEqual(self.recover(self.seal(envelope)), 'NOEXEC')
+        self.assertEqual(tuple(self.db.iterdump()), sealed)
 
     def test_wrong_transcript_review_cannot_approve_same_text(self):
         envelope = self.fixture(followup=True)

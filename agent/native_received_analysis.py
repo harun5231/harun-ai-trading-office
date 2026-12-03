@@ -948,7 +948,7 @@ def observe(actor, delegated, value):
                 witness=capture['room_witness'];witness['initial_screening_user_rows']=witness.pop('initial_analysis_user_rows')
                 witness['same_loaded_room_verified'] = bool(witness['same_loaded_room_verified']
                     and screening_target(rows)['target'] is True)
-                scope=operation_scope(rows,witness,capture.get('review_receipts',[]),payload)
+                scope=operation_scope(rows,witness,capture.get('review_receipts',[]),payload,room=record)
                 capture['operation_scope']=scope
                 if scope.get('verified') is not True:
                     def identity_check():
@@ -960,7 +960,7 @@ def observe(actor, delegated, value):
                     if identity is not None:
                         capture['screening_review_identity']=identity
                         scope=operation_scope(rows,witness,capture.get('review_receipts',[]),payload,
-                            identity_rows=identity['source_observation']['rows'])
+                            identity_rows=identity['source_observation']['rows'],room=record)
                 witness['followup_user_rows']=scope['user_rows'][1:]
             else:scope = _operation_scope(rows,capture['room_witness'],capture['receipt_files'],
                 manual_contexts=capture.get('manual_context_receipts',()),payload=payload) if generic else None
