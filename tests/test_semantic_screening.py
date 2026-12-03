@@ -154,6 +154,27 @@ class SemanticScreeningTests(unittest.TestCase):
    with self.subTest(prior=prior),self.assertRaisesRegex(ReplyIncomplete,'NEUROBRO_SCREENING_AMBIGUOUS'):
     screening_interpretation(reply,*bound(reply,symbols))
 
+ def test_quantified_screening_description_preserves_the_agreed_choices(self):
+  symbols=['SOLUSDT','AVAXUSDT']
+  final='\n{"SYMBOLS":["SOLUSDT","AVAXUSDT"]}'
+  for detail in ('AVAXUSDT - narasi alternatif, kenaikan +12.4%, OI $23.8M',
+   'AVAXUSDT - momentum alternatif, likuiditas ~1.5x, RSI 61.7'):
+   reply='SOLUSDT dan AVAXUSDT adalah pilihan saya.\n'+detail+final
+   with self.subTest(detail=detail):
+    self.assertEqual(screening_interpretation(reply,*bound(reply,symbols)),{'symbols':symbols})
+    with self.assertRaisesRegex(ReplyIncomplete,'NEUROBRO_SCREENING_AMBIGUOUS'):
+     parse_screening_reply(reply)
+  for detail in ('AVAXUSDT - pilihan alternatif, naik 4%, OI 21M',
+   'AVAXUSDT - narasi alternatif, jika naik 4%, OI 21M',
+   'AVAXUSDT - narasi alternatif, naik 4%, ganti ke DOTUSDT',
+   'AVAXUSDT - narasi alternatif, naik 4%, bandingkan DOTUSDT 21M',
+   'AVAXUSDT - narasi alternatif, naik 4%, BTC 21M',
+   'AVAXUSDT - narasi alternatif, naik 4%, 1000PEPE',
+   'AVAXUSDT - narasi alternatif, naik 4%, OI tinggi'):
+   reply='SOLUSDT dan AVAXUSDT adalah pilihan saya.\n'+detail+final
+   with self.subTest(detail=detail),self.assertRaises(ReplyIncomplete):
+    screening_interpretation(reply,*bound(reply,symbols))
+
  def test_original_fil_ltc_choice_and_rotation_exclusion_are_different_questions_not_format_errors(self):
   rows=json.loads((Path(__file__).parent/'fixtures/neurobro_screening_semantic_20261110.json').read_text())['replies']
   first=next(r['reply']for r in rows if r['characters']==1413)

@@ -325,6 +325,24 @@ def _conditional_json_intro(scope, allowed):
         + r'\b[^.!?;|\n]*\b(?:jika|apabila|asalkan|bersyarat)\b', scope, re.I) is not None
 
 
+_SCREENING_METRIC = re.compile(r'(?i)[~≈]?[+\-−]?\$?(?:[0-9]{1,12}(?:\.[0-9]{1,10})?|\.[0-9]{1,10})'
+    r'(?:%|bps|[kmbt]|[xhdjs])?')
+_SCREENING_METRIC_NAMES = frozenset({'ADX', 'ATR', 'EMA', 'FDV', 'MA', 'MACD', 'MCAP',
+    'OBV', 'OI', 'ROC', 'RSI', 'RVOL', 'SMA', 'VWAP'})
+
+
+def _screening_description_field(field):
+    """Admit bounded market measurements without treating tickers as prose."""
+    words = re.split(r'[ \t]+', field)
+    if not 1 <= len(words) <= 7 or attributed_symbols(field):
+        return False
+    quantified = any(_SCREENING_METRIC.fullmatch(word) for word in words)
+    return all(_SCREENING_METRIC.fullmatch(word) or (
+        re.fullmatch(r'[^\W\d_]+', word) is not None
+        and (re.search(r'[A-Z]{2,}', word) is None
+             or quantified and word.upper() in _SCREENING_METRIC_NAMES)) for word in words)
+
+
 def _screening_description_scope(scope, selected):
     """Keep a selected coin's descriptive adjective out of the condition check."""
     prefix, separator, line = scope.rpartition('\n')
@@ -338,12 +356,10 @@ def _screening_description_scope(scope, selected):
     if (not 3 <= len(fields) <= 4 or not fields[0].lower().endswith(' alternatif')
             or re.search(r'\b(?:pilihan|opsi|daftar|kandidat|skenario|koin|coin)\s+alternatif\b'
                 r'|\balternatif\s*[:=]', prefix, re.I)
-            or any(re.fullmatch(r'[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,6}', field) is None
-                for field in fields)
+            or not all(_screening_description_field(field) for field in fields)
             or re.search(r'\b(?:alternatif|jika|apabila|asalkan|kalau|bila|bersyarat|skenario|'
                 r'atau|or|vs|versus|pilih\w*|ganti\w*|pengganti|cadangan|opsi|lain|'
-                r'long|short|hold)\b', ' '.join([fields[0][:-len(' alternatif')], *fields[1:]]), re.I)
-            or any(re.search(r'\b[A-Z]{2,}\b', field) or attributed_symbols(field) for field in fields)):
+                r'long|short|hold)\b', ' '.join([fields[0][:-len(' alternatif')], *fields[1:]]), re.I)):
         return scope
     return prefix + separator + re.sub(r'\balternatif\b', '', line, flags=re.I)
 
