@@ -73,10 +73,15 @@ def history_target(rows, record, cached, payload, archive_root, page_url, state)
     anchors = record['anchors']
     url_matches = page_url == record['url'] and page_url.startswith('https://app.neurobro.ai/')
     binding = {key: record[key] for key in ('first_prompt_sha256', 'marker', 'history_titles')}
-    full_prefix = bool(url_matches and anchors and len(rows) >= len(anchors) and (
-        identities(rows[:len(anchors)]) == anchors or prefix_snapshot_matches(
-            archive_root, record['day'], record['room_id'], anchors, rows,
-            binding=binding, allow_window=False)))
+    anchor_count = len(anchors)
+
+    def matches_anchors(window):
+        return identities(window) == anchors or prefix_snapshot_matches(
+            archive_root, record['day'], record['room_id'], anchors, window,
+            binding=binding, allow_window=False)
+
+    full_prefix = bool(url_matches and anchors and len(rows) >= anchor_count
+        and matches_anchors(rows[:anchor_count]))
     # Initial SENT has no prefix. Its exact first authored prompt and marker
     # identify the room, but an empty view can never prove target absence.
     first_send = (url_matches and state == 'SENT' and not anchors and matches == [0]
@@ -93,6 +98,13 @@ def history_target(rows, record, cached, payload, archive_root, page_url, state)
             terminal_ancestor = _late_terminal_ancestor(rows, record, payload, archive_root)
             if terminal_ancestor is not None:
                 target = False
+    elif url_matches and anchors and len(matches) == marker_mentions == 1 and matches[0] > anchor_count:
+        # A reloaded room can prepend older pages. Require the entire original
+        # window immediately before its unique request. Only an offset-zero
+        # prefix can support the separate absence and terminal proofs above.
+        offset = matches[0]
+        if matches_anchors(rows[offset-anchor_count:offset]):
+            target = True
     result = dict(target=target, strict_prefix_verified=full_prefix,
         journal_url_matches=url_matches, target_matches=len(matches),
         marker_mentions=marker_mentions, rows_count=len(rows), anchors_count=len(anchors),

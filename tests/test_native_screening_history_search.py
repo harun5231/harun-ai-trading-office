@@ -80,6 +80,62 @@ class ScreeningHistorySearchTests(unittest.TestCase):
         self.assertEqual(proof['screening_history_search']['outcome'], 'TARGET_OBSERVED')
         self.assertEqual((self.case.root / JOURNAL_NAME).read_bytes(), self.journal)
 
+    def test_prepended_older_page_keeps_the_same_exact_request_at_a_new_offset(self):
+        older_marker = 'HARUN_' + '1' * 32
+        owned = copy.deepcopy(self.complete)
+        owned[0]['text'] += '\n\n' + older_marker
+        self.bind(owned[:-2], binding=dict(first_prompt_sha256=observer.text_sha(owned[0]['text']),
+            marker=older_marker, history_titles=['Analisis RUNE']))
+        self.journal = (self.case.root / JOURNAL_NAME).read_bytes()
+        older = [dict(role='user', text='Pertanyaan sebelumnya.'),
+            dict(role='assistant', text='Balasan sebelumnya.', complete=True, id='old-page-reply')]
+        reopened = older + owned
+        reopened[3]['id'] = 'rehydrated-bound-assistant'
+        self.case.room.history.rooms = [('Analisis RUNE', reopened)]
+        self.keep_only_reads(self.case.raw)
+        self.case.native.user_prompt = self.forbidden
+
+        result, proof = self.observe()
+
+        self.assertEqual(result['error_count'], 0)
+        self.assertTrue(proof['room_witness']['same_loaded_room_verified'])
+        self.assertTrue(proof['operation_scope']['verified'])
+        self.assertEqual(proof['row_offset'], len(older) + len(self.prefix))
+        self.assertEqual(proof['rows'], self.case.raw._turns()[-2:])
+        self.assertEqual(proof['stable_snapshot_reads'], 4)
+        self.assertEqual(proof['screening_history_search']['outcome'], 'TARGET_OBSERVED')
+        self.assertFalse(proof['screening_history_search']['strict_prefix_verified'])
+        self.assertEqual((self.case.root / JOURNAL_NAME).read_bytes(), self.journal)
+
+    def test_prepended_window_needs_every_original_row_directly_before_one_request(self):
+        from agent.native_screening_recovery import _room_record
+
+        payload = self.fixture.payload
+        record = _room_record(self.case.root, payload['operation'][:10])
+        cached = self.case.cache.read(payload)
+        older = [dict(role='user', text='Older question.'),
+            dict(role='assistant', text='Older answer.', complete=True, id='older-reply')]
+        target = self.complete[-2:]
+        prefix = copy.deepcopy(self.prefix)
+        wrong_user = [{**prefix[0], 'id': 'different-user-id'}, *prefix[1:]]
+        wrong_reply = [prefix[0], {**prefix[1], 'text': 'Changed historical reply.'}, *prefix[2:]]
+        wrong_order = [prefix[1], prefix[0], *prefix[2:]]
+        moved = [*prefix, dict(role='user', text='Intervening user turn.')]
+        for label, rows, url in (
+                ('exact shifted', older + prefix + target, record['url']),
+                ('wrong user ID', older + wrong_user + target, record['url']),
+                ('changed reply', older + wrong_reply + target, record['url']),
+                ('wrong order', older + wrong_order + target, record['url']),
+                ('moved target', older + moved + target, record['url']),
+                ('duplicate', older + prefix + target + target, record['url']),
+                ('missing', older + prefix, record['url']),
+                ('wrong room', older + prefix + target, 'https://app.neurobro.ai/other')):
+            with self.subTest(label=label):
+                found = screening.history_target(rows, record, cached, payload, self.case.root, url, 'BOUND')
+                self.assertIs(found['target'], True if label == 'exact shifted' else None)
+                self.assertFalse(found['strict_prefix_verified'])
+                self.assertNotIn('terminal_ancestor', found)
+
     def test_missing_prompt_creates_strict_read_only_negative_proof_and_restart_checkpoint(self):
         original = self.case.raw
         self.case.room.history.rooms = [('Analisis RUNE', self.prefix)]
