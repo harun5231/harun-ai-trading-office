@@ -316,6 +316,8 @@ PHASE_JSON_ENDED_RETURN_HOOK = '5f73c0629157ee1a44346cc0e31287997a44a4dafd3f4f00
 TERMINAL_PROVIDER_ERROR_HOOK = '1d516829b20a27229be3a991953b60fb2b78bfe97fa53c4f4c27b4301c7c31ae'
 SCREENING_ATTEMPT_HOOK = 'e99f8b1aa3668bc9798f899dee29e7143d57d844f9a69849e4d9a91ad204487d'
 ANALYSIS_COMPOSE_ENDED_RETURN_HOOK = '917e3a71f8df653c27a2f414c1f2a1a9b2aa672f242a8b58af26f010a4deb1b8'
+ANALYSIS_HOLD_ENDED_RETURN_HOOK = 'e460ec40ff4a5e0e0fd1d9de14116c1f2ba294a5f1f691c7a275677675656e49'
+ANALYSIS_ENDED_RETURN_HOOKS = frozenset((ANALYSIS_COMPOSE_ENDED_RETURN_HOOK, ANALYSIS_HOLD_ENDED_RETURN_HOOK))
 ENDED_RETURN_SOURCES = frozenset(((ENDED_RETURN_PRODUCER, ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, PREVIOUS_ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, CONTEXT_ENDED_RETURN_HOOK),
@@ -323,7 +325,8 @@ ENDED_RETURN_SOURCES = frozenset(((ENDED_RETURN_PRODUCER, ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, PHASE_JSON_ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, TERMINAL_PROVIDER_ERROR_HOOK),
     (ENDED_RETURN_PRODUCER, SCREENING_ATTEMPT_HOOK),
-    (ENDED_RETURN_PRODUCER, ANALYSIS_COMPOSE_ENDED_RETURN_HOOK)))
+    (ENDED_RETURN_PRODUCER, ANALYSIS_COMPOSE_ENDED_RETURN_HOOK),
+    (ENDED_RETURN_PRODUCER, ANALYSIS_HOLD_ENDED_RETURN_HOOK)))
 RECEIVED_NATIVE_SOURCE = '30ea13cd51706b1db65620cdfb5f8db6dec1c9b3b8a20c9b7ca1d6c9db07f72e'
 RECEIVED_SCHEMA = '''CREATE TABLE IF NOT EXISTS screening_response_recoveries(
  operation TEXT PRIMARY KEY,request_sha256 TEXT NOT NULL,proof_sha256 TEXT NOT NULL,
@@ -1443,7 +1446,7 @@ def _ended_screening_return(proof, payload, created, *, max_age, archived_price_
     technical = chain[1]['class'] == 'ReplyIncomplete'
     if technical:
         reason = 'NEUROBRO_INPUT_UNREADABLE'
-        _require(entry['hook_source_sha256'] in (SCREENING_ATTEMPT_HOOK, ANALYSIS_COMPOSE_ENDED_RETURN_HOOK)
+        _require(entry['hook_source_sha256'] in (SCREENING_ATTEMPT_HOOK, *ANALYSIS_ENDED_RETURN_HOOKS)
             and value['phase'] == 'INITIAL'
             and chain[1]['reason'] == reason and chain[1]['message_sha256'] == _sha(reason)
             and chain[1]['message_characters'] == len(reason) and 'gate_failure' not in value
@@ -1461,7 +1464,7 @@ def _ended_screening_return(proof, payload, created, *, max_age, archived_price_
                 and chain[1]['message_sha256'] == _sha(SCREENING_DATA_REFUSAL)
                 and chain[1]['message_characters'] == len(SCREENING_DATA_REFUSAL))
             if archived_price_refusal:
-                _require(entry['hook_source_sha256'] == ANALYSIS_COMPOSE_ENDED_RETURN_HOOK
+                _require(entry['hook_source_sha256'] in ANALYSIS_ENDED_RETURN_HOOKS
                     and len(rows) == 2)
             else:
                 from agent.neurobro_reply import ReplyIncomplete, _json_tail, _TECHNICAL
@@ -1484,7 +1487,7 @@ def _ended_screening_return(proof, payload, created, *, max_age, archived_price_
         if gate['reason'] == 'SITE_STATUS':
             # This native gate precedes review. The later passive capture proves
             # receipt of the original reply, but it grants no selection authority.
-            _require(entry['hook_source_sha256'] == ANALYSIS_COMPOSE_ENDED_RETURN_HOOK
+            _require(entry['hook_source_sha256'] in ANALYSIS_ENDED_RETURN_HOOKS
                 and value['phase'] == 'INITIAL' and gate['site_status'] == 'UNAVAILABLE'
                 and gate['dispatch'] is None and gate['initial_url_sha256'] is None
                 and inner == prefix[:2] + gate_frames
