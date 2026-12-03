@@ -511,24 +511,39 @@ def retry_not_sent(provider,envelope,*,now=None,permitted=lambda:True):
     return grant
 
 
-def _returned_hold_turn(provider,row,grant,proof,received,*,stale):
-    """Bind the exact returned HOLD to the grant's owned rows and receipts."""
+def _bound_hold_turn(provider,row,grant,proof,send_cutoff,*,allow_same_turn=False,allow_assistant_id_rotation=False):
+    """Bind HOLD to the grant's original rows and, when required, a new posted pair."""
     source=_known_grant_source(provider.db,row,grant)['observation']
     original=_observation_semantics(source);current=_observation_semantics(proof)
     original_rows=original.pop('rows');current_rows=current.pop('rows')
     original_receipts=original.pop('receipt_files');current_receipts=current.pop('receipt_files')
     sequence=grant['next_followup_sequence'];offset=sequence*2
     if (original!=current or len(original_rows)!=offset or len(current_rows)<offset
-            or current_rows[:offset]!=original_rows
             or source['finished_at']>grant['started_at']
             or sha(source['rows'][-1]['text'])!=grant['reply_sha256']
             or sha(source['rows'][-2]['text'])!=grant['latest_user_prompt_sha256']
             or any(current_receipts.get(name)!=entry for name,entry in original_receipts.items())):
         return False
+    if current_rows[:offset]!=original_rows:
+        if not allow_assistant_id_rotation:
+            return False
+        from agent.native_received_screening import same_historical_prefix
+        left,right=source['rows'],proof['rows'][:offset]
+        uuid=r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}'
+        changed=[(old.get('id'),new.get('id')) for old,new in zip(left,right)
+            if old.get('id')!=new.get('id')]
+        if (not changed or not all(type(identifier) is str and re.fullmatch(uuid,identifier)
+                for pair in changed for identifier in pair)
+                or not same_historical_prefix(left,right,offset)):
+            return False
+        for rows in (left,proof['rows']):
+            ids=[item['id'] for item in rows if item['role']=='assistant']
+            if len(ids)!=len(set(ids)):
+                return False
     if len(current_rows)==offset:
         # An exact return permits the already received HOLD to retire safely
         # across candle/day changes, without requiring a fresh chart Send.
-        return stale
+        return allow_same_turn
     if len(current_rows)!=offset+2 or sha(proof['rows'][-2]['text'])!=grant['latest_user_prompt_sha256']:
         return False
     # validate_observation has already checked the posted pair, the contiguous
@@ -539,7 +554,7 @@ def _returned_hold_turn(provider,row,grant,proof,received,*,stale):
     intent=added[0];checked=intent['material_send_check']['send_checked_at']
     return (intent['followup_sequence']==sequence and intent['initial_reply_sha256']==grant['reply_sha256']
         and intent['followup_prompt_sha256']==grant['latest_user_prompt_sha256']
-        and grant['started_at']<=checked<=min(received,grant['expires_at']))
+        and grant['started_at']<=checked<=min(send_cutoff,grant['expires_at']))
 
 
 def _returned_hold(provider,row,grant,envelope,payload,api,current):
@@ -567,7 +582,30 @@ def _returned_hold(provider,row,grant,envelope,payload,api,current):
         return (result['output']['side']=='HOLD'
             and all(native.get(key)==result[key] for key in ('operation','marker','request_sha256',
                 'output','assistant_text','response_id','chart_evidence'))
-            and _returned_hold_turn(provider,row,grant,envelope['observation'],received,stale=stale))
+            and _bound_hold_turn(provider,row,grant,envelope['observation'],received,allow_same_turn=stale))
+    except (KeyError,TypeError,ValueError,Review):
+        return False
+
+
+def _observed_unknown_hold(provider,row,grant,envelope,payload,api,current):
+    """Recover only a verified new HOLD after an uncertain continuation return."""
+    if row['state']!='UNKNOWN' or row['result'] is not None:
+        return False
+    try:
+        audit=provider.db.execute('''SELECT state,response,recorded_at FROM analysis_continuation_returns
+            WHERE grant_id=? ORDER BY sequence DESC LIMIT 1''',(row['grant_id'],)).fetchone()
+        proof=envelope['observation']
+        if (audit is None or audit['state']!='UNKNOWN' or audit['response'] is not None
+                or audit['recorded_at']!=row['updated']
+                or not row['created']<=grant['started_at']<=row['updated']<=proof['observed_at']
+                or not finite(grant['expires_at']) or grant['expires_at']<=grant['started_at']):
+            return False
+        result,_,_=validate_observation(provider,envelope,payload,api['created'],
+            now=current,require_approval=True)
+        # The original UNKNOWN transport record remains unchanged. A complete,
+        # separately observed HOLD never grants a retry or executable decision.
+        return (result['output']['side']=='HOLD'
+            and _bound_hold_turn(provider,row,grant,proof,row['updated'],allow_assistant_id_rotation=True))
     except (KeyError,TypeError,ValueError,Review):
         return False
 
@@ -583,28 +621,36 @@ def restore_received_checkpoint(provider,envelope,*,now=None,permitted=lambda:Tr
     if row is None:return False
     payload,api=_body(provider,operation);before=json.loads(row['preimage']);grant=json.loads(row['grant'])
     returned_hold=_returned_hold(provider,row,grant,envelope,payload,api,current)
+    observed_hold=_observed_unknown_hold(provider,row,grant,envelope,payload,api,current)
     # Same strict native UI/material proof, but no fabricated market decision.
     accepted_same_turn=False
-    if not returned_hold:
+    if not (returned_hold or observed_hold):
         try:basis=validate_observation(provider,envelope,payload,api['created'],now=current,repair=True)
         except Review as error:
             if str(error)!='ANALYSIS_CONTINUATION_NOT_REQUIRED':raise
-            result,received,stale=validate_observation(provider,envelope,payload,api['created'],now=current)
             proof=envelope['observation'];basis=dict(reply_sha256=sha(proof['rows'][-1]['text']),
                 latest_user_prompt_sha256=sha(proof['rows'][-2]['text']),next_followup_sequence=len(proof['rows'])//2)
+            same_turn=all(basis[key]==grant[key]for key in
+                ('reply_sha256','latest_user_prompt_sha256','next_followup_sequence'))
             # The native hook may finish only its missing Mini review of this
             # already received turn. Accept that without requiring another WEB
-            # message, provided actual retained approval and materials are fresh.
-            from .owner_source_protocol import chart_windows_current,WEBSITE_SOURCE
-            charts=result['chart_evidence']
-            latest_material=(chart_windows_current(charts,int(current*1000))
-                if all(chart.get('source')==WEBSITE_SOURCE for chart in charts)else
-                all(0<=current-datetime.fromisoformat(chart['captured_at'].replace('Z','+00:00')).timestamp()
-                    <=min(180,provider.chart_max_age)for chart in charts))
-            accepted_same_turn=(not stale and all(basis[key]==grant[key] for key in
-                ('reply_sha256','latest_user_prompt_sha256','next_followup_sequence'))
-                and datetime.fromtimestamp(current,ZoneInfo('Asia/Jakarta')).date().isoformat()==operation[:10]
-                and latest_material)
+            # message when the actual Mini review and materials are current.
+            try:
+                result,_,stale=validate_observation(provider,envelope,payload,api['created'],
+                    now=current,require_mini=same_turn)
+            except Review as validation_error:
+                if not same_turn or str(validation_error)!='ANALYSIS_MINI_APPROVAL_NOT_RETAINED':
+                    raise
+            else:
+                from .owner_source_protocol import chart_windows_current,WEBSITE_SOURCE
+                charts=result['chart_evidence']
+                latest_material=(chart_windows_current(charts,int(current*1000))
+                    if all(chart.get('source')==WEBSITE_SOURCE for chart in charts)else
+                    all(0<=current-datetime.fromisoformat(chart['captured_at'].replace('Z','+00:00')).timestamp()
+                        <=min(180,provider.chart_max_age)for chart in charts))
+                accepted_same_turn=(same_turn and not stale
+                    and datetime.fromtimestamp(current,ZoneInfo('Asia/Jakarta')).date().isoformat()==operation[:10]
+                    and latest_material)
         if row['state']=='NOT_SENT' and not accepted_same_turn and basis['latest_user_prompt_sha256']==grant['latest_user_prompt_sha256']:
             return False
         need(accepted_same_turn or basis['latest_user_prompt_sha256']!=grant['latest_user_prompt_sha256']
@@ -616,6 +662,7 @@ def restore_received_checkpoint(provider,envelope,*,now=None,permitted=lambda:Tr
     db.execute('BEGIN IMMEDIATE')
     try:
         need(permitted() is True,'RESEARCH_PAUSED')
+        need(_row(db,'analysis_continuation_grants','grant_id',grant['grant_id'])==row)
         need(_row(db,'robot_cycles','id',original_cycle['id'])==json.loads(row['admitted_cycle'])
             and _row(db,'robot_candidates','id',operation)==before['robot_candidates']
             and not db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?',(operation,)).fetchone())
@@ -628,7 +675,12 @@ def restore_received_checkpoint(provider,envelope,*,now=None,permitted=lambda:Tr
         db.execute('UPDATE robot_jobs SET state=? WHERE operation=?',(original_job['state'],operation))
         db.execute('UPDATE robot_cycles SET state=?,data=? WHERE id=?',
             (original_cycle['state'],original_cycle['data'],original_cycle['id']))
-        state='OBSERVED_RETURNED_HOLD' if returned_hold else 'OBSERVED_NEW_REPLY'
+        if returned_hold:
+            state='OBSERVED_RETURNED_HOLD'
+        elif observed_hold:
+            state='OBSERVED_HOLD_AFTER_UNKNOWN'
+        else:
+            state='OBSERVED_NEW_REPLY'
         need(db.execute("UPDATE analysis_continuation_grants SET state=?,updated=? WHERE grant_id=? AND state=?",
             (state,current,row['grant_id'],row['state'])).rowcount==1)
         db.execute('COMMIT')

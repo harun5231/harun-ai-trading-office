@@ -174,8 +174,8 @@ def _material(proof,payload,provider,created):
     return charts,context_sha,stale
 
 
-def _approval(proof,payload,context_sha,output):
-    """A current raw reply cannot invent a missing prior model decision."""
+def _approval(proof,payload,context_sha,output,*,require_mini=False):
+    """Keep any real current Mini decision, or prove a final author HOLD."""
     result_fields={'schema_version','ok','request_id','conversation_id','phase','reply_sha256',
         'authority','trading_authority','decision','needs_followup','reason'}
     final=proof['rows'][-1];reply_sha=sha(final['text'])
@@ -230,10 +230,16 @@ def _approval(proof,payload,context_sha,output):
         need(action==('HOLD' if output['side']=='HOLD' else 'COMPLETE'),
             'NEUROBRO_DECISION_CONFLICT')
         return True
-    return False
+    # The browser can finish a positively authored HOLD without asking Mini.
+    # Mirror that no-entry decision after verifying the same material and room.
+    # A retained current Mini decision above still owns its existing checks.
+    from agent.neurobro_reply import _public_json_tail,author_market_hold
+    return (not require_mini and output['side']=='HOLD' and _public_json_tail(final['text'],'ANALYSIS') is not None
+        and author_market_hold(final['text'],payload['context']['symbol']))
 
 
-def validate_observation(provider,envelope,payload,created,*,now,retained=False,repair=False):
+def validate_observation(provider,envelope,payload,created,*,now,retained=False,repair=False,
+        require_approval=False,require_mini=False):
     from agent.neurobro_reply import parse_reply_for_payload, ReplyIncomplete, _TECHNICAL
     need(type(envelope) is dict and envelope.get('kind')==KIND and envelope.get('operation_completed') is False
         and envelope.get('operation')==payload['operation'] and envelope.get('request_sha256')==payload['request_sha256'])
@@ -308,7 +314,7 @@ def validate_observation(provider,envelope,payload,created,*,now,retained=False,
         # remain mandatory even when the final answer needs clarification.
         if reason is None:
             setup(output,payload['context']['symbol'],require_declared_rr=False,require_gross_rr=False)
-            try:approved=_approval(reviewed,payload,context_sha,output)
+            try:approved=_approval(reviewed,payload,context_sha,output,require_mini=require_mini)
             except Review as error:
                 if str(error)!='NEUROBRO_DECISION_CONFLICT':raise
                 reason='NEUROBRO_DECISION_CONFLICT'
@@ -324,8 +330,8 @@ def validate_observation(provider,envelope,payload,created,*,now,retained=False,
     need(not technical,'NEUROBRO_INPUT_UNREADABLE')
     need(reason is None,reason)
     setup(output,payload['context']['symbol'],require_declared_rr=False,require_gross_rr=False)
-    approved=_approval(reviewed,payload,context_sha,output)
-    need(stale or approved,'ANALYSIS_MINI_APPROVAL_NOT_RETAINED')
+    approved=_approval(reviewed,payload,context_sha,output,require_mini=require_mini)
+    need(approved or stale and not (require_approval or require_mini),'ANALYSIS_MINI_APPROVAL_NOT_RETAINED')
     result={key:payload[key] for key in ('operation','marker','request_sha256')}
     result.update(output=output,assistant_text=rows[-1]['text'],chart_evidence=charts,
         response_id='dom-'+sha(room['url']+'\n'+payload['marker']+'\n'+rows[-1]['text']))
