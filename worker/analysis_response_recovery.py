@@ -451,9 +451,7 @@ def recover_received_analysis(provider,envelope,*,now=None,permitted=lambda:True
     return phase
 
 
-def _analysis_absence(envelope,payload,created,now):
-    """Validate an owned history observation without claiming non-delivery."""
-    from agent.native_analysis_material import validate_prepared
+def _expired_analysis_observation(envelope,payload,created,now):
     proof=envelope['observation'];raw=wire(proof);operation=payload['operation']
     request_hash=payload['request_sha256'];key=digest(dict(operation=operation,request_sha256=request_hash))[:16]
     capture_hash=envelope['capture_sha256']
@@ -472,10 +470,19 @@ def _analysis_absence(envelope,payload,created,now):
         and proof['payload_sha256']==digest(payload)
         and proof['stage']=='OBSERVED_WITHOUT_COMPLETION' and proof['errors']==[]
         and proof['status']=='CONNECTED' and proof['session_observation']['reason']=='CONNECTED'
-        and proof['history_restore_attempted'] is True and proof['history_restored'] is True
         and proof['room_initial_state']=='SENT' and proof['stable_snapshot_reads']==4
         and all(type(proof[key]) is int and proof[key]==0
             for key in ('orders_sent','model_calls','provider_messages','uploads')))
+    return proof
+
+
+def _analysis_absence(envelope,payload,created,now):
+    """Validate an owned history observation without claiming non-delivery."""
+    from agent.native_analysis_material import validate_prepared
+    proof=_expired_analysis_observation(envelope,payload,created,now)
+    operation=payload['operation'];observed=proof['observed_at']
+    need(proof['history_restore_attempted'] is True and proof['history_restored'] is True
+        and proof.get('analysis_posted_terminal') is None)
     absence=proof['analysis_history_absence'];room=proof['room'];cache=proof['rendered_prompt_receipt']
     witness=proof['room_witness'];scope=proof['operation_scope']
     need(type(absence) is dict and set(absence)=={'rows_count','rows_sha256','marker_mentions'}
@@ -504,6 +511,83 @@ def _analysis_absence(envelope,payload,created,now):
     need(material['original_request_matches_material'] is True
         and created<=material['observed_at']<=observed
         and material['rendered_prompt_sha256']==cache['rendered_sha256'])
+
+
+def _analysis_posted_timeout(ended,payload,created,observed):
+    from .screening_response_recovery import ENDED_RETURN_KIND,ENDED_RETURN_SOURCES
+    value=_entry(ended)
+    need(ended.get('kind')==ENDED_RETURN_KIND
+        and ended.get('name')=='native-return-failure-'+payload['request_sha256']+'.json'
+        and (ended.get('producer_source_sha256'),ended.get('hook_source_sha256')) in ENDED_RETURN_SOURCES
+        and set(value)=={'schema_version','operation','request_sha256','phase','accepted_reply_sha256',
+            'followup_intent_sha256','at','clock','deadline','chain'}
+        and type(value.get('schema_version')) is int and value['schema_version']==1
+        and value.get('operation')==payload['operation']
+        and value.get('request_sha256')==payload['request_sha256'] and value.get('phase')=='INITIAL'
+        and value.get('accepted_reply_sha256') is None and value.get('followup_intent_sha256')==[]
+        and all(finite(value.get(key)) for key in ('at','clock','deadline'))
+        and 0<value['deadline']<=value['clock'] and created+NEW_OPERATION_SECONDS<=value['at']<=observed)
+    chain=value.get('chain')
+    need(type(chain) is list and len(chain)==2 and all(
+        type(item) is dict and item.get('class')=='OutcomeUnknown' and item.get('reason') is None
+        and item.get('message_sha256')==sha('') and item.get('message_characters')==0
+        and type(item.get('frames')) is list and all(type(frame) is dict for frame in item['frames'])
+        for item in chain))
+    outer,inner=chain
+    hook='/app/agent/native_browser_hook.py';dom='/app/browser_runtime/dom.py'
+    need([(frame.get('file'),frame.get('function')) for frame in outer['frames']]==[(hook,'_ask'),(dom,'ask')]
+        and outer['frames'][-1].get('line')==544 and inner['frames']==[dict(file=dom,function='ask',line=537)])
+    return value['at']
+
+
+def _analysis_posted_terminal(envelope,payload,created,now):
+    """Prove delivery and a terminal provider UI without granting a decision."""
+    from agent.native_analysis_material import validate_prepared
+    from agent.native_analysis_terminal import IDLE_UI, validate_posted_terminal
+    proof=_expired_analysis_observation(envelope,payload,created,now)
+    room=proof['room'];cache=proof['rendered_prompt_receipt'];scope=proof['operation_scope']
+    witness=proof['room_witness'];rows=proof['rows'];offset=proof.get('row_offset')
+    need(proof.get('analysis_history_absence') is None and type(offset) is int and offset>=0
+        and envelope['row_count']==offset+1 and envelope['last_loaded_row_role']=='user'
+        and envelope.get('last_loaded_reply_complete') in (None,False)
+        and type(rows) is list and len(rows)==1 and rows[0].get('role')=='user'
+        and scope.get('verified') is True and scope.get('reason') is None
+        and scope.get('user_rows')==[0] and scope.get('initial_user')==scope.get('latest_user')==0
+        and scope.get('reply_row') is None and scope.get('reply_complete') is False and scope.get('unmatched_intents')==[]
+        and witness['native_room_matches'] is True and witness['journal_url_matches'] is True
+        and witness['same_loaded_room_verified'] is True and witness['initial_analysis_user_rows']==[0]
+        and witness['followup_user_rows']==[]
+        and room['day']==payload['operation'][:10] and re.fullmatch('[a-f0-9]{32}',room['room_id'])
+        and room['url']==proof['page_url'] and room['url'].startswith('https://app.neurobro.ai/')
+        and type(room['anchors']) is list and len(room['anchors'])==offset
+        and cache['operation']==payload['operation'] and cache['payload_sha256']==digest(payload)
+        and cache['rendered_sha256']==sha(cache['rendered_prompt']) and cache['rendered_prompt']==rows[0]['text']
+        and cache['rendered_prompt'].count(payload['marker'])==1
+        and proof['receipt_files']=={} and proof['review_receipts']==[]
+        and not any(proof.get(key) for key in ('manual_context_receipts','manual_context_tail',
+            'continuation_not_sent','continuation_not_sent_error'))
+        and len(proof['prepared_materials'])==len(proof['file_tiles'])==1
+        and proof['file_tiles'][0].get('global_row')==offset)
+    ended_at=_analysis_posted_timeout(proof['analysis_ended_return'],payload,created,proof['observed_at'])
+    material=_entry(proof['prepared_materials'][0]);validate_prepared(material,payload)
+    need(material['original_request_matches_material'] is True
+        and created<=material['observed_at']<=ended_at
+        and material['rendered_prompt_sha256']==cache['rendered_sha256'])
+    names=material['attachment_names'];charts=material['chart_evidence']
+    _names(names,charts,payload);_tiles(proof,0,names,charts)
+    terminal=validate_posted_terminal(proof,payload)['terminal_ui']
+    if terminal['kind']==IDLE_UI:
+        need(ended_at<=terminal['readback_at'])
+
+
+def _unknown_analysis_retirement(envelope,payload,created,now,preimage):
+    fields=dict(delivery_outcome='UNKNOWN',canonical_result=False,preimage_sha256=sha(preimage))
+    if envelope['observation'].get('analysis_posted_terminal') is None:
+        _analysis_absence(envelope,payload,created,now)
+    else:
+        _analysis_posted_terminal(envelope,payload,created,now)
+        fields.update(delivery_outcome='POSTED',reply_outcome='UNKNOWN')
+    return fields
 
 
 def _unknown_analysis_request(before,operation):
@@ -541,7 +625,8 @@ def _retire_unknown_analysis(provider,envelope,*,now=None,permitted=lambda:True)
     need(not db.in_transaction and permitted() is True,'RESEARCH_PAUSED')
     before=_snapshot(db,operation,cycle_id);payload=_unknown_analysis_request(before,operation)
     api=before['api_requests'];cycle=before['robot_cycles']
-    _analysis_absence(envelope,payload,api['created'],current)
+    preimage=wire(before)
+    retirement=_unknown_analysis_retirement(envelope,payload,api['created'],current,preimage)
     today=datetime.fromtimestamp(current,ZoneInfo('Asia/Jakarta')).date().isoformat()
     need(cycle['day']<=today)
     db.execute(SCHEMA)
@@ -550,12 +635,10 @@ def _retire_unknown_analysis(provider,envelope,*,now=None,permitted=lambda:True)
         need(permitted() is True and _snapshot(db,operation,cycle_id)==before,'RESEARCH_PAUSED')
         need(_row(db,'analysis_response_recoveries','operation',operation) is None
             and active_grant(db,operation) is None
-            and not db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?',(operation,)).fetchone()
+            and not db.execute('SELECT 1 FROM order_intents WHERE candidate_id=? OR id=?',(operation,operation)).fetchone()
             and not db.execute('''SELECT 1 FROM robot_jobs WHERE cycle=? AND rowid>
                 (SELECT rowid FROM robot_jobs WHERE operation=?)''',(cycle_id,operation)).fetchone())
-        preimage=wire(before)
-        raw=wire({**envelope,'retirement':dict(delivery_outcome='UNKNOWN',canonical_result=False,
-            preimage_sha256=sha(preimage))})
+        raw=wire({**envelope,'retirement':retirement})
         db.execute('INSERT INTO analysis_response_recoveries VALUES(?,?,?,?,?,?,?,?)',
             (operation,payload['request_sha256'],sha(raw),raw,preimage,'UNKNOWN_NOEXEC',current,current))
         db.execute('UPDATE api_requests SET state=? WHERE operation=?',(UNKNOWN_TERMINAL,operation))
@@ -575,10 +658,9 @@ def _unknown_analysis_replaced(db,row):
         and journal['proof_sha256']==sha(journal['proof']) and journal['created']==journal['updated'])
     old=json.loads(journal['preimage']);payload=_unknown_analysis_request(old,operation)
     proof=json.loads(journal['proof'])
-    need(proof['retirement']==dict(delivery_outcome='UNKNOWN',canonical_result=False,
-        preimage_sha256=sha(journal['preimage']))
-        and journal['request_sha256']==payload['request_sha256'])
-    _analysis_absence(proof,payload,old['api_requests']['created'],journal['created'])
+    need(not db.execute('SELECT 1 FROM order_intents WHERE id=?',(operation,)).fetchone()
+        and journal['request_sha256']==payload['request_sha256'] and proof['retirement']==_unknown_analysis_retirement(
+        proof,payload,old['api_requests']['created'],journal['created'],journal['preimage']))
     return (before['api_requests']==dict(old['api_requests'],state=UNKNOWN_TERMINAL)
         and before['robot_jobs']==dict(old['robot_jobs'],state='REQUEST_REJECTED')
         and before['robot_candidates']==row==dict(old['robot_candidates'],failure_code=UNKNOWN_TERMINAL)
@@ -887,7 +969,8 @@ def resume_uncertain_analysis(coordinator,today,account):
             need(journal is not None and journal['phase']=='PREPARED' and journal['proof_sha256']==sha(journal['proof']))
             envelope=json.loads(journal['proof'])
         else:envelope=observe(operation)
-        if envelope.get('observation',{}).get('analysis_history_absence') is not None:
+        if any(envelope.get('observation',{}).get(key) is not None
+                for key in ('analysis_history_absence','analysis_posted_terminal')):
             _retire_unknown_analysis(coordinator.neuro,envelope,permitted=lambda:coordinator.allowed(today))
             return coordinator.store.report('WAITING',account,wait_reason='ANALYSIS_UNKNOWN_REPLACEMENT_PENDING')
         from .analysis_continuation import restore_received_checkpoint,admit,record_return,active_grant,retry_not_sent,recover_lost_not_sent

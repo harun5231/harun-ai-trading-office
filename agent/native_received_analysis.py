@@ -589,6 +589,9 @@ def _seal_sent_room(actor, room, raw, payload, capture, snapshot, *, screening):
     record=capture['room'];rows=capture['rows'];scope=capture['operation_scope']
     anchors=record['anchors'];offset=scope['latest_user'];cached=capture['rendered_prompt_receipt']
     alignment=_sent_window_alignment(room,capture)
+    from .native_analysis_terminal import terminal_in_prefix
+    verified_prefix_size = (type(anchors) is list and
+        (len(anchors) % 2 == 0 or terminal_in_prefix(room.store, record, rows, anchors)))
     _gate(actor)
     capture['status']=raw.status(maintenance_allowed=lambda:False)
     capture['session_observation']=copy.deepcopy(raw.session_observation())
@@ -596,7 +599,7 @@ def _seal_sent_room(actor, room, raw, payload, capture, snapshot, *, screening):
     need(snapshot['state']=='SENT' and capture['stable_snapshot_reads']==4
         and scope['verified'] is True and scope['reply_complete'] is True
         and capture['room_witness']['same_loaded_room_verified'] is True
-        and type(anchors)is list and len(anchors)%2==0
+        and verified_prefix_size
         and all(type(anchor)is str and re.fullmatch('[a-f0-9]{64}',anchor)for anchor in anchors)
         and type(offset)is int and offset>=0 and (len(anchors)in(offset,offset+2)or alignment is not None)
         and len(rows)==offset+2
@@ -726,6 +729,8 @@ def observe(actor, delegated, value):
     old_deadline, old_visible = raw.operation_deadline, raw._visible
     missing_names=object();old_names=getattr(raw,'uploaded_names',missing_names);names_changed=False
     terminal_ui=None
+    analysis_terminal_ui=None
+    posted_history = False
     with room.lock:
         try:
             raw.operation_deadline = raw.clock() + 25
@@ -824,6 +829,31 @@ def observe(actor, delegated, value):
                     analysis_search = True
                     analysis_target(rows)
                     restore_options.update(target=analysis_target, check_status=analysis_status)
+            if (generic and not screening and restore_state == 'SENT' and not restore_needed
+                    and capture['status'] == 'CONNECTED' and raw.page.url == record['url']
+                    and rows and rows[-1].get('role') == 'user'
+                    and rows[-1].get('text') == cached['rendered_prompt']):
+                from .native_analysis_terminal import claim_history_read, ended_initial_wait, read_terminal_ui
+                from .native_received_screening import read_ended_return
+                ended = read_ended_return(room.store.root, payload)
+                if (ended_initial_wait(ended)
+                        and read_terminal_ui(raw, native, cached['rendered_prompt']) is None
+                        and claim_history_read(room.store.root, payload)):
+                    def posted_target(candidate):
+                        _gate(actor)
+                        if raw.page.url != record['url']:
+                            return None
+                        offsets = [index for index, row in enumerate(candidate)
+                            if row.get('role') == 'user' and row.get('text') == cached['rendered_prompt']]
+                        if len(offsets) != 1 or offsets[0] < len(candidate) - 2:
+                            return None
+                        return (offsets[0] == len(candidate) - 2 and candidate[-1].get('role') == 'assistant'
+                                and candidate[-1].get('complete') is True)
+
+                    restore_needed = True
+                    posted_history = True
+                    restore_options.update(target=posted_target,
+                        check_status=lambda: raw.status(maintenance_allowed=lambda: False))
             if screening:
                 from .native_received_screening import (HISTORY_SEARCH_KIND, TERMINAL_ANCESTOR_ABSENT, claim_history_search,
                     history_target, retained_reviewed_observation)
@@ -971,6 +1001,18 @@ def observe(actor, delegated, value):
                     terminal_ui=read_terminal_body(raw,cached['rendered_prompt'],payload['marker'],
                         diagnostics=terminal_diagnostic)
                     if terminal_diagnostic:capture['terminal_ui_diagnostic']=terminal_diagnostic
+                if (not screening and capture['status'] == 'CONNECTED' and restore_state == 'SENT'
+                        and scope['verified'] and scope['initial_user'] == scope['latest_user'] == len(rows) - 1
+                        and scope['reply_row'] is None and capture['receipt_files'] == {}
+                        and capture.get('review_receipts') == [] and not capture.get('manual_context_receipts')
+                        and len(capture['prepared_materials']) == 1):
+                    from .native_analysis_terminal import read_terminal_ui, readback_observed
+                    from .native_received_screening import read_ended_return
+                    ended = read_ended_return(room.store.root, payload)
+                    if ended is not None:
+                        posted_history = posted_history and capture['history_restored']
+                        allow_idle = posted_history or readback_observed(room.store.root, capture) is not None
+                        analysis_terminal_ui = read_terminal_ui(raw, native, cached['rendered_prompt'], allow_idle=allow_idle)
                 capture['stable_snapshot_reads'] = 1
                 for _ in range(3):
                     _gate(actor); raw.page.wait_for_timeout(250)
@@ -980,7 +1022,23 @@ def observe(actor, delegated, value):
                         sampled_ui=read_terminal_body(raw,cached['rendered_prompt'],payload['marker'])
                         need(sampled_ui is not None and terminal_ui_authority(sampled_ui)==terminal_ui_authority(terminal_ui),
                              'SCREENING_TERMINAL_UI_CHANGED')
+                    if analysis_terminal_ui is not None:
+                        need(read_terminal_ui(raw, native, cached['rendered_prompt'], allow_idle=allow_idle) == analysis_terminal_ui,
+                             'ANALYSIS_TERMINAL_UI_CHANGED')
                     capture['stable_snapshot_reads'] += 1
+                if (posted_history and capture['history_restored'] and scope['verified']
+                        and scope['initial_user'] == scope['latest_user'] == len(rows) - 1
+                        and scope['reply_row'] is None):
+                    from .native_analysis_terminal import readback_observed
+                    readback_observed(room.store.root, capture, retain=True)
+                if analysis_terminal_ui is not None:
+                    from .native_analysis_terminal import IDLE_UI, confirm_idle, retain_terminal, seal_terminal
+                    if analysis_terminal_ui['kind'] == IDLE_UI:
+                        analysis_terminal_ui = confirm_idle(room.store.root, capture, analysis_terminal_ui)
+                    if analysis_terminal_ui is not None:
+                        capture['analysis_ended_return'] = ended
+                        capture['analysis_posted_terminal'] = seal_terminal(capture, payload, analysis_terminal_ui)
+                        retain_terminal(room.store.root, capture['analysis_posted_terminal'])
                 if search is not None:
                     capture['status'] = raw.status(maintenance_allowed=lambda: False)
                     capture['session_observation'] = copy.deepcopy(raw.session_observation())
