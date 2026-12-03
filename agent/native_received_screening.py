@@ -44,12 +44,14 @@ TERMINAL_ANCESTOR_ABSENT='TARGET_ABSENT_AFTER_TERMINAL_ANCESTOR'
 HISTORY_RETRY_SECONDS=60
 TERMINAL_BODY_CONTRACT='RENDERED_BODY_TERMINAL_SUFFIX_ID_V1'
 # Some provider error views omit the composer placeholder. That layout still
-# shows its Retry control and the complete composer toolbar before the footer.
+# shows its Retry control and complete toolbar. One attested layout also
+# shows a separate dollar display after the disclaimer (run 47123098496).
 TERMINAL_BODY_SUFFIX=(r'\n(?:\n?Tampilkan lebih banyak\n)?(?:[01]?\d|2[0-3])\.[0-5]\d\n'
     r'Neurobro tidak dapat menjawab pertanyaan ini\n'
-    r'(?:(?:\n?Coba lagi\n)?Tanyakan apa saja\n(?:\n?Ringan\nPrompt\n)?\n'
+    r'(?:(?:(?:\n?Coba lagi\n)?Tanyakan apa saja\n(?:\n?Ringan\nPrompt\n)?\n'
     r'|\n?Coba lagi\n\n?Ringan\nPrompt\n\n?)'
-    r'Neurobro bisa keliru\. Bukan nasihat keuangan\.\n?')
+    r'Neurobro bisa keliru\. Bukan nasihat keuangan\.\n?'
+    r'|Coba lagi\nRingan\nPrompt\nNeurobro bisa keliru\. Bukan nasihat keuangan\.\n\$[0-9]+\.[0-9]{2}\n?)')
 
 
 def need(value,code='SCREENING_RECOVERY_RECEIVED_SCREENING_UNVERIFIED'):
@@ -417,7 +419,11 @@ def read_terminal_body(raw,rendered,marker,*,diagnostics=None):
 
 def terminal_ui_authority(ui):
     """A terminal error is not pricing authority for unrelated page widgets."""
-    return {key:ui[key]for key in('contract','suffix','rendered_prompt_occurrences','marker_occurrences')}
+    authority = {key:ui[key]for key in('contract','suffix','rendered_prompt_occurrences','marker_occurrences')}
+    # Full terminal parsing has already validated the layout. Compare only
+    # the presence of the dollar display, keeping its newline and raw evidence.
+    authority['suffix'] = re.sub(r'\n\$[0-9]+\.[0-9]{2}(?=\n?\Z)', '\n$<display>', authority['suffix'])
+    return authority
 
 
 def valid_terminal_ui(ui,rendered,marker):
