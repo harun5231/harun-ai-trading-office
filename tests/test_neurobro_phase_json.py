@@ -198,6 +198,39 @@ class PublicPhaseJsonTests(unittest.TestCase):
         final = reply[:-len(body)] + 'Ringkasan akhir:\n' + body
         self.assertTrue(author_market_hold(final, 'LINKUSDT'))
 
+    def test_final_hold_allows_rejected_entries_and_waiting_for_confirmation(self):
+        body = '{"COIN":"BNBUSDT","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}'
+        explanations = (
+            'Short sekarang berisiko mengejar penurunan, sementara pantulan kecil belum mengonfirmasi reversal.\n'
+            'Tunggu data 15M terbaru: breakdown dan retest gagal dapat memberi konfirmasi short, '
+            'sedangkan reclaim dan bertahan di atas resistance baru membuka pertimbangan long.',
+            'Bullish engulfing/morning star dekat low memberi peluang pantulan, tetapi belum cukup untuk LONG.\n'
+            'SHORT sekarang juga berisiko mengejar penurunan dan tersapu wick.',
+            'SHORT langsung di sekitar 600.25 mengejar breakdown dan berisiko kena rebound wick.\n'
+            'LONG belum terkonfirmasi.\nTunggu penutupan 15M yang merebut area 605 untuk bukti pemulihan, '
+            'atau retest gagal di resistance sebelum mempertimbangkan short.',
+            'Long saat ini berisiko mengejar kenaikan dan tersapu wick.\n'
+            'Momentum memberi peluang rebound, namun belum cukup untuk SHORT.',
+        )
+        for explanation in explanations:
+            with self.subTest(explanation=explanation):
+                reply = 'HOLD. Tunggu konfirmasi pasar.\n' + explanation + '\n`\x60\x60json\n' + body + '\n`\x60\x60'
+                self.assertTrue(author_market_hold(reply, 'BNBUSDT'))
+                self.assertEqual(parse_analysis_reply(reply, 'BNBUSDT')['side'], 'HOLD')
+
+        for statement in (
+            'SHORT sekarang berisiko mengejar penurunan, tapi tetap entry.',
+            'Tunggu sinyal berikutnya, lalu ambil posisi sebelum mempertimbangkan SHORT.',
+            'SHORT sekarang berisiko tapi layak.',
+            'LONG belum terkonfirmasi, ambil posisi sekarang.',
+            'Tunggu sinyal, lalu LONG sekarang.',
+            'SHORT sekarang berisiko mengejar penurunan, tetapi LONG sekarang.',
+            'CSV belum terbaca. LONG belum terkonfirmasi.',
+        ):
+            with self.subTest(statement=statement):
+                self.assertFalse(author_market_hold(statement + '\n' + body, 'BNBUSDT'))
+        self.assertFalse(author_market_hold(explanations[0] + '\n' + body, 'LINKUSDT'))
+
     def test_pending_json_maps_only_to_the_verified_original_order(self):
         for decision in ('TAHAN', 'BATALKAN'):
             body = json.dumps({'COIN': 'LINKUSDT', 'KEPUTUSAN': decision})

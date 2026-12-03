@@ -461,6 +461,39 @@ def parse_analysis_reply(reply, requested):
     return fields
 
 
+_TRADE_SIDE = re.compile(r'\b(?:LONG|SHORT)\b', re.I)
+_REJECTED_DIRECTION = re.compile(
+    r'(?:LONG|SHORT)\s+(?:belum\s+terkonfirmasi|'
+    r'(?:(?:sekarang|langsung|saat ini)\s+)?'
+    r'(?:di sekitar\s+\d+(?:[.,]\d+)*\s+)?(?:juga\s+)?(?:berisiko\s+)?'
+    r'mengejar\s+(?:penurunan|kenaikan|breakdown|breakout)'
+    r'(?:\s+dan\s+(?:berisiko\s+)?(?:kena|tersapu)\s+(?:rebound\s+)?wick)?'
+    r'(?:,\s*sementara\s+[^,]+\s+belum\s+mengonfirmasi\s+\w+)?)', re.I)
+_UNCONFIRMED_DIRECTION = re.compile(
+    r'(?:[^,]+\s+memberi peluang\s+[^,]+,\s*(?:tetapi|namun)\s+)?'
+    r'belum cukup untuk\s+(?:LONG|SHORT)', re.I)
+_PRESENT_ENTRY_COMMAND = re.compile(
+    r'\b(?:entry|entri|masuk|buka|ambil|eksekusi|lakukan|beli|jual|lanjutkan|tetap|'
+    r'rekomendasikan|sarankan|buy|sell)\b', re.I)
+_WAITING_DIRECTION = re.compile(
+    r'\b(?:dapat memberi konfirmasi|baru membuka pertimbangan|sebelum mempertimbangkan)'
+    r'\s+(?:LONG|SHORT)\s*$', re.I)
+
+
+def _non_entry_direction_clause(clause):
+    """Recognize a rejected entry or a direction awaiting a market trigger."""
+    clause = clause.strip()
+    if _PRESENT_ENTRY_COMMAND.search(clause):
+        return False
+    if len(_TRADE_SIDE.findall(clause)) == 1 and (
+            _REJECTED_DIRECTION.fullmatch(clause) or _UNCONFIRMED_DIRECTION.fullmatch(clause)):
+        return True
+    if not re.match(r'tunggu\s+', clause, re.I):
+        return False
+    return all(len(_TRADE_SIDE.findall(part)) == 1 and _WAITING_DIRECTION.search(part)
+               for part in re.split(r',\s*sedangkan\s+', clause, flags=re.I))
+
+
 def author_market_hold(reply, requested):
     """Prove a present authored HOLD without vetoing future market scenarios.
 
@@ -482,8 +515,8 @@ def author_market_hold(reply, requested):
             # review; clear HOLD and separate future reassessment stay final.
             scope = _explanation_scope(tail[1])
             for clause in re.split(r'[;|\n]|[.!?](?=\s|$)', scope):
-                if (re.search(r'\b(?:LONG|SHORT)\b', clause, re.I)
-                        and not _future_reassessment_clause(clause)):
+                if (_TRADE_SIDE.search(clause) and not _future_reassessment_clause(clause)
+                        and not _non_entry_direction_clause(clause)):
                     return False
         block = _inline_summary_fields(analysis_coin_block(reply, requested))
     except ReplyIncomplete:
