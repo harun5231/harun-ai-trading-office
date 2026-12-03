@@ -22,6 +22,9 @@ ACTUAL = json.loads((Path(__file__).parent / 'fixtures/neurobro_terminal_screeni
 # 46050215013). Earlier room text, prompt and clock label use fixture values.
 RETRY_TOOLBAR_SUFFIX = ('\nTampilkan lebih banyak\n15.24\nNeurobro tidak dapat menjawab pertanyaan ini\n'
     'Coba lagi\nRingan\nPrompt\nNeurobro bisa keliru. Bukan nasihat keuangan.')
+# The 3 December capture (47123098496) attests the dollar display's shape.
+# The amount is a neutral fixture, not the captured account display.
+RETRY_DOLLAR_DISPLAY_SUFFIX = RETRY_TOOLBAR_SUFFIX.replace('\n15.24\n', '\n13.39\n') + '\n$7.18'
 
 
 class TerminalProviderErrorRecoveryTests(unittest.TestCase):
@@ -232,8 +235,16 @@ class TerminalProviderErrorRecoveryTests(unittest.TestCase):
             RETRY_TOOLBAR_SUFFIX.replace('Neurobro bisa keliru.', 'Neurobro bisa keliru'),
             RETRY_TOOLBAR_SUFFIX + '\n{"SYMBOLS":["SOLUSDT"]}',
             padded.replace('\n\nRingan', '\n\n\nRingan'),
+            RETRY_DOLLAR_DISPLAY_SUFFIX + '\n{"SYMBOLS":["SOLUSDT"]}',
+            RETRY_DOLLAR_DISPLAY_SUFFIX + '\n$0.19',
+            RETRY_DOLLAR_DISPLAY_SUFFIX.replace('$7.18', '$7.18 extra'),
+            RETRY_DOLLAR_DISPLAY_SUFFIX.replace('$7.18', '€7.18'),
+            RETRY_DOLLAR_DISPLAY_SUFFIX.replace('$7.18', '$17.18'),
+            RETRY_DOLLAR_DISPLAY_SUFFIX.replace('Coba lagi\n', ''),
+            RETRY_DOLLAR_DISPLAY_SUFFIX.replace('Ringan\n', 'Tanyakan apa saja\nRingan\n'),
         )
-        for text, allowed in [(value, True) for value in (suffix, RETRY_TOOLBAR_SUFFIX, padded)] + [
+        for text, allowed in [(value, True) for value in (
+                suffix, RETRY_TOOLBAR_SUFFIX, padded, RETRY_DOLLAR_DISPLAY_SUFFIX)] + [
                 (value, False) for value in rejected]:
             with self.subTest(suffix=text):
                 envelope = copy.deepcopy(self.envelope)
@@ -566,7 +577,16 @@ class TerminalProviderErrorRecoveryTests(unittest.TestCase):
                     self.recover(self.case.seal(invalid), now=now)
                 self.assertIsNone(self.row('screening_response_recoveries'))
 
-    def test_native_coordinator_reads_terminal_research_and_next_replacement_without_touching_owned_position(self):
+    def test_dollar_display_terminal_recovers_one_slot_without_touching_owned_position(self):
+        from agent.native_received_screening import terminal_body_ui
+
+        proof = self.envelope['observation']
+        rendered = proof['rows'][0]['text']
+        ui = terminal_body_ui('Earlier bound discussion\n' + rendered + RETRY_DOLLAR_DISPLAY_SUFFIX,
+                              rendered, self.case.payload['marker'])
+        self.assertIsNotNone(ui)
+        proof['screening_terminal_error']['terminal_ui'] = ui
+        self.case.seal(self.envelope)
         self.db.execute("UPDATE order_intents SET state='POSITION_PROTECTED' WHERE id='accepted-inj'")
         self.db.execute("UPDATE robot_candidates SET status='POSITION_PROTECTED' WHERE symbol='INJUSDT'")
         finances = self.case.finances(); self.assertEqual(self.recover(), 'NOEXEC')
