@@ -511,9 +511,40 @@ def retry_not_sent(provider,envelope,*,now=None,permitted=lambda:True):
     return grant
 
 
-def _returned_stale_hold(provider,row,grant,envelope,payload,api,current):
-    """Prove an expired grant's actual HOLD against its returned receipt and room."""
-    if row['state']!='RETURNED' or not finite(grant.get('expires_at')) or current<=grant['expires_at']:
+def _returned_hold_turn(provider,row,grant,proof,received,*,stale):
+    """Bind the exact returned HOLD to the grant's owned rows and receipts."""
+    source=_known_grant_source(provider.db,row,grant)['observation']
+    original=_observation_semantics(source);current=_observation_semantics(proof)
+    original_rows=original.pop('rows');current_rows=current.pop('rows')
+    original_receipts=original.pop('receipt_files');current_receipts=current.pop('receipt_files')
+    sequence=grant['next_followup_sequence'];offset=sequence*2
+    if (original!=current or len(original_rows)!=offset or len(current_rows)<offset
+            or current_rows[:offset]!=original_rows
+            or source['finished_at']>grant['started_at']
+            or sha(source['rows'][-1]['text'])!=grant['reply_sha256']
+            or sha(source['rows'][-2]['text'])!=grant['latest_user_prompt_sha256']
+            or any(current_receipts.get(name)!=entry for name,entry in original_receipts.items())):
+        return False
+    if len(current_rows)==offset:
+        # An exact return permits the already received HOLD to retire safely
+        # across candle/day changes, without requiring a fresh chart Send.
+        return stale
+    if len(current_rows)!=offset+2 or sha(proof['rows'][-2]['text'])!=grant['latest_user_prompt_sha256']:
+        return False
+    # validate_observation has already checked the posted pair, the contiguous
+    # intent chain, and the four attachment witnesses for each user turn.
+    added=[entry['value'] for name,entry in current_receipts.items()
+        if name.endswith('.intent.json') and name not in original_receipts]
+    if len(added)!=1:return False
+    intent=added[0];checked=intent['material_send_check']['send_checked_at']
+    return (intent['followup_sequence']==sequence and intent['initial_reply_sha256']==grant['reply_sha256']
+        and intent['followup_prompt_sha256']==grant['latest_user_prompt_sha256']
+        and grant['started_at']<=checked<=min(received,grant['expires_at']))
+
+
+def _returned_hold(provider,row,grant,envelope,payload,api,current):
+    """Match the actual native HOLD return to the independently observed room."""
+    if row['state']!='RETURNED' or not finite(grant.get('expires_at')):
         return False
     try:
         returned=json.loads(row['result'])
@@ -533,9 +564,10 @@ def _returned_stale_hold(provider,row,grant,envelope,payload,api,current):
         if native['output']['side']!='HOLD':
             return False
         result,_,stale=validate_observation(provider,envelope,payload,api['created'],now=current)
-        return (stale and result['output']['side']=='HOLD'
+        return (result['output']['side']=='HOLD'
             and all(native.get(key)==result[key] for key in ('operation','marker','request_sha256',
-                'output','assistant_text','response_id','chart_evidence')))
+                'output','assistant_text','response_id','chart_evidence'))
+            and _returned_hold_turn(provider,row,grant,envelope['observation'],received,stale=stale))
     except (KeyError,TypeError,ValueError,Review):
         return False
 
@@ -550,7 +582,7 @@ def restore_received_checkpoint(provider,envelope,*,now=None,permitted=lambda:Tr
     row=active_grant(db,operation)
     if row is None:return False
     payload,api=_body(provider,operation);before=json.loads(row['preimage']);grant=json.loads(row['grant'])
-    returned_hold=_returned_stale_hold(provider,row,grant,envelope,payload,api,current)
+    returned_hold=_returned_hold(provider,row,grant,envelope,payload,api,current)
     # Same strict native UI/material proof, but no fabricated market decision.
     accepted_same_turn=False
     if not returned_hold:

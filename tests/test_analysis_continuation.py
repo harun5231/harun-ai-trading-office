@@ -40,24 +40,28 @@ class AnalysisContinuationTests(unittest.TestCase):
         self.db.execute('UPDATE robot_cycles SET data=?',(json.dumps(self.f.data),))
         self.envelope=self.f.fixture(reply='Screenshot belum terbaca.\nCOIN: BTCUSDT\nARAH: HOLD',approval=False)
 
-    def new_reply(self):
+    def new_reply(self,*,repeat_prompt=False,prior_id=None,side='HOLD'):
         envelope=copy.deepcopy(self.envelope);proof=envelope['observation'];rows=proof['rows']
+        if prior_id is not None:rows[1]['id']=prior_id
         previous=proof['receipt_files']['native.intent.json']['value']
         context=native_context_200(NOW-5)
         charts=[dict(row,captured_at=utc(NOW-4),sha256=('e' if row['timeframe']=='15m' else 'f')*64,
             attachment_id='fresh-'+row['timeframe'])for row in previous['followup_chart_evidence']]
         names=[self.f.payload['marker']+'-'+row['timeframe']+'-'+row['sha256'][:12]+'.png' for row in charts]
         names+=['BTCUSDT_'+tf+'_200_closed_'+char*8+'.csv'for tf,char in (('15m','e'),('1h','f'))]
-        prompt='Berikut chart terbaru sesuai timeframe dan CSV tertutup.\n'+self.f.payload['marker']
-        reply='COIN: BTCUSDT\nARAH: HOLD'
+        prompt=(rows[-2]['text'] if repeat_prompt else
+            'Berikut chart terbaru sesuai timeframe dan CSV tertutup.\n'+self.f.payload['marker'])
+        reply='COIN: BTCUSDT\nARAH: '+side
+        if side=='LONG':reply+='\nENTRY: 100\nTP: 105\nSL: 99'
+        checked=NOW+0.5 if repeat_prompt else NOW-2
         intent=copy.deepcopy(previous)
         intent.update(followup_sequence=2,previous_followup_intent_sha256=digest(previous),
             initial_reply_sha256=sha(rows[-1]['text']),initial_turns_sha256=digest(rows),
             followup_prompt_sha256=sha(prompt),followup_context_sha256=digest(context),
             followup_chart_evidence=charts,followup_attachment_names=names,observed_at=NOW-5,
             material_send_check=dict(symbol='BTCUSDT',running_candles_separate=True,
-                closed_candles_per_timeframe=200,closed_candles_total=400,send_checked_at=NOW-2,
-                data_observed_at=NOW-5,data_age_at_send_check_seconds=3,screenshots=[]))
+                closed_candles_per_timeframe=200,closed_candles_total=400,send_checked_at=checked,
+                data_observed_at=NOW-5,data_age_at_send_check_seconds=checked-(NOW-5),screenshots=[]))
         proof['receipt_files']['native.2.intent.json']=dict(value=intent,sha256=digest(intent),bytes=len(wire(intent,ascii=True)))
         rows.extend([dict(role='user',text=prompt,attachments=names),dict(role='assistant',text=reply,complete=True,id='new-final')])
         proof['file_tiles'].append(dict(row=4,prompt_sha256=sha(prompt),
@@ -69,7 +73,7 @@ class AnalysisContinuationTests(unittest.TestCase):
         request=dict(schema_version=1,request_id=request_id,conversation_id='neurobro:'+DAY+':'+'a'*32,phase='ANALYSIS',
             reply=reply,reply_sha256=sha(reply),market_context={'symbol':'BTCUSDT'},gate={'robot_on':True,'native_dispatch_verified':True},deadline_epoch=NOW+40)
         response=dict(schema_version=1,ok=True,request_id=request_id,conversation_id=request['conversation_id'],phase='ANALYSIS',reply_sha256=sha(reply),
-            authority='DIALOGUE_CONTROL_ONLY',trading_authority=False,decision=dict(action='HOLD',symbols=['BTCUSDT'],question=''),needs_followup=False,reason='DIALOGUE_DECISION')
+            authority='DIALOGUE_CONTROL_ONLY',trading_authority=False,decision=dict(action='HOLD' if side=='HOLD' else 'COMPLETE',symbols=['BTCUSDT'],question=''),needs_followup=False,reason='DIALOGUE_DECISION')
         persist_review(self.f.root.name,self.f.payload,request,response,rows,context=context,observed_at=NOW+1)
         proof['review_receipts']=read_reviews(self.f.root.name,self.f.payload)
         return self.f.seal(envelope)
@@ -109,6 +113,67 @@ class AnalysisContinuationTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT state FROM analysis_continuation_grants').fetchone()[0],'OBSERVED_NEW_REPLY')
         self.assertIsNone(self.f.row('robot_candidates')['plan'])
         self.assertEqual(json.loads(self.f.row('robot_cycles')['data'])['queue'],['BTCUSDT','ETHUSDT'])
+
+    def return_observed(self,grant,observed,*,observed_at=NOW+3,expected_stale=False):
+        observed['observation'].update(observed_at=observed_at,finished_at=observed_at+1)
+        self.f.seal(observed)
+        result,_,stale=validate_observation(self.provider,observed,self.f.payload,self.f.created,now=observed_at+2)
+        self.assertEqual(stale,expected_stale)
+        returned=dict(kind='NATIVE_ANALYSIS_CONTINUATION_RESULT_V1',operation=OP,
+            request_sha256=self.f.request_hash,grant_id=grant['grant_id'],received_at=NOW+2,result=result)
+        record_return(self.provider,grant,returned,now=NOW+2.5)
+        return result
+
+    def test_returned_hold_for_next_posted_pair_works_before_expiry_with_the_same_prompt(self):
+        grant=admit(self.provider,self.envelope,now=NOW)
+        observed=self.new_reply(repeat_prompt=True)
+        rows=observed['observation']['rows']
+        self.assertEqual(rows[-4]['text'],rows[-2]['text'])
+        self.assertNotEqual(rows[-4]['attachments'],rows[-2]['attachments'])
+        result=self.return_observed(grant,observed)
+        self.assertTrue(restore_received_checkpoint(self.provider,observed,now=NOW+5))
+        self.assertIsNone(active_grant(self.db,OP))
+        self.assertEqual(recover_received_analysis(self.provider,observed,now=NOW+5),'RESUME_CACHED')
+        self.assertEqual(self.f.row('api_requests')['state'],'COMPLETE')
+        self.assertEqual(self.f.row('research_browser_responses')['assistant_sha256'],sha(result['assistant_text']))
+        self.assertEqual(self.db.execute('SELECT state FROM analysis_continuation_grants').fetchone()[0],
+            'OBSERVED_RETURNED_HOLD')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
+
+    def test_repeated_prompt_does_not_reconcile_an_unknown_return(self):
+        grant=admit(self.provider,self.envelope,now=NOW)
+        record_return(self.provider,grant,now=NOW+1)
+        with self.assertRaisesRegex(Review,'ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN'):
+            restore_received_checkpoint(self.provider,self.new_reply(repeat_prompt=True),now=NOW+5)
+        self.assertEqual(active_grant(self.db,OP)['state'],'UNKNOWN')
+
+    def test_repeated_prompt_return_cannot_replace_the_grants_owned_prefix(self):
+        grant=admit(self.provider,self.envelope,now=NOW)
+        observed=self.new_reply(repeat_prompt=True,prior_id='unbound-prior')
+        self.return_observed(grant,observed)
+        with self.assertRaisesRegex(Review,'ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN'):
+            restore_received_checkpoint(self.provider,observed,now=NOW+5)
+        self.assertEqual(active_grant(self.db,OP)['state'],'RETURNED')
+
+    def test_repeated_prompt_return_cannot_grant_an_executable_decision(self):
+        grant=admit(self.provider,self.envelope,now=NOW)
+        observed=self.new_reply(repeat_prompt=True,side='LONG')
+        self.assertEqual(self.return_observed(grant,observed)['output']['side'],'LONG')
+        with self.assertRaisesRegex(Review,'ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN'):
+            restore_received_checkpoint(self.provider,observed,now=NOW+5)
+        self.assertEqual(active_grant(self.db,OP)['state'],'RETURNED')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
+
+    def test_same_returned_hold_with_stale_charts_needs_no_new_pair_or_grant_expiry(self):
+        original=self.f.fixture(approval=False)
+        grant=admit(self.provider,original,now=NOW)
+        observed=self.f.fixture(approval=True,reviewed_at=NOW+1)
+        self.assertEqual(original['observation']['rows'],observed['observation']['rows'])
+        self.return_observed(grant,observed,observed_at=NOW+300,expected_stale=True)
+        self.assertTrue(restore_received_checkpoint(self.provider,observed,now=NOW+302))
+        self.assertEqual(recover_received_analysis(self.provider,observed,now=NOW+302),'NOEXEC')
+        self.assertEqual(self.f.row('api_requests')['state'],'RECEIVED_STALE_NOT_EXECUTED')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
 
     def not_sent(self,grant,at=NOW+1):
         prefix='analysis-continuation-'+grant['grant_id']
