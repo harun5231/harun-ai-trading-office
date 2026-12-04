@@ -114,6 +114,22 @@ VOLUME_ONLY = r"""roots => {""" + PUBLIC_VOLUME_ROWS + r"""
  return {ma_rows:chart.querySelectorAll('.chart-title-indicator-container[key="@MA"]').length,
   volume_rows:publicVolumeRows(chart).length};
 }"""
+PUBLIC_TOKEN_RISK_NOTICE = r"""roots => {
+ const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return e.isConnected&&s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0;};
+ const masks=Array.from(document.querySelectorAll('.bn-mask.bn-modal[role="presentation"]')).filter(visible);
+ if(!masks.length)return {state:'ABSENT'};
+ const dialogs=Array.from(document.querySelectorAll('[role="dialog"]')).filter(visible);
+ if(masks.length!==1||dialogs.length!==1||!masks[0].contains(dialogs[0]))return {state:'OTHER'};
+ const dialog=dialogs[0],text=e=>e.innerText.replace(/\s+/g,' ').trim();
+ if(!dialog.matches('.bn-modal-wrap[aria-label="modal"]')||text(dialog)!==
+    'Risk Warning: The price of this token is subject to high volatility, please be aware of the risk. I Understand')return {state:'OTHER'};
+ const actions=Array.from(dialog.querySelectorAll('button,[role="button"],a[href],input')).filter(visible);
+ if(actions.length!==1||actions[0].tagName!=='BUTTON'||text(actions[0])!=='I Understand')return {state:'OTHER'};
+ const button=actions[0],r=button.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+ const hit=document.elementFromPoint(x,y);
+ if(button.disabled||button.getAttribute('aria-disabled')==='true'||!hit||!button.contains(hit))return {state:'BLOCKED'};
+ return {state:'ACTIONABLE',point:[x,y]};
+}"""
 MA_CLOSE_CONTROL = r"""roots => {
  const show=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return e.isConnected&&s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0;};
  const charts=Array.from(document.querySelectorAll('.chart-widget-root')).filter(show);
