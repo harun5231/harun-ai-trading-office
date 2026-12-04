@@ -877,13 +877,23 @@ def observe(actor, delegated, value):
                 started = time.time()
                 reviews = capture.get('review_receipts', [])
                 if capture['status'] == 'CONNECTED' and (restore_needed or not reviews):
+                    from .native_received_screening import retained_mini_rejection
+                    try:
+                        rejected = retained_mini_rejection(room.store.root, payload, record, cached, started,
+                            raw.clock, live_rows=rows, live_url=raw.page.url, reviews=reviews,
+                            receipt_files=capture['receipt_files'])
+                    except (OSError, ValueError, TypeError, KeyError):
+                        rejected = None
+                    if rejected is not None:
+                        _gate(actor)
+                        return rejected
                     retained = retained_reviewed_observation(room.store.root, payload, record,
                         cached, reviews, started, raw.clock, live_rows=rows,
                         live_url=raw.page.url, marker_seen=marker_seen, receipt_files=capture['receipt_files'])
                     if retained is not None:
                         _gate(actor)
                         result = _observation_result(*retained, generic=True)
-                        if started - retained[0]['finished_at'] > 120:
+                        if started - retained[0]['finished_at'] > 120 and result.get('retained_screening_approval') is not True:
                             result['retained_screening_end'] = True
                         return result
                 if restore_needed and capture['status'] == 'CONNECTED':
