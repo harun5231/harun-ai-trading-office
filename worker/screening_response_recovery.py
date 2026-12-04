@@ -325,8 +325,9 @@ ANALYSIS_COMPOSE_ENDED_RETURN_HOOK = '917e3a71f8df653c27a2f414c1f2a1a9b2aa672f24
 ANALYSIS_HOLD_ENDED_RETURN_HOOK = 'e460ec40ff4a5e0e0fd1d9de14116c1f2ba294a5f1f691c7a275677675656e49'
 HUMAN_GATE_READ_TIMEOUT = 'HUMAN_GATE_UI_READ_TIMEOUT'
 SCREENING_SCOPE_ENDED_RETURN_HOOK = 'a0753ea7d05824a802a2705c2d9ffe3b6ee39cc119f8019ebb42d0746e331d2b'
+SCREENING_FOLLOWUP_ENDED_RETURN_HOOK = '32b8460ca29746fe4655b3056f9b5d437d7928fa6fb4436f85d568e353b0ed64'
 ANALYSIS_ENDED_RETURN_HOOKS = frozenset((ANALYSIS_COMPOSE_ENDED_RETURN_HOOK, ANALYSIS_HOLD_ENDED_RETURN_HOOK,
-    SCREENING_SCOPE_ENDED_RETURN_HOOK))
+    SCREENING_SCOPE_ENDED_RETURN_HOOK, SCREENING_FOLLOWUP_ENDED_RETURN_HOOK))
 ENDED_RETURN_SOURCES = frozenset(((ENDED_RETURN_PRODUCER, ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, PREVIOUS_ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, CONTEXT_ENDED_RETURN_HOOK),
@@ -336,7 +337,8 @@ ENDED_RETURN_SOURCES = frozenset(((ENDED_RETURN_PRODUCER, ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, SCREENING_ATTEMPT_HOOK),
     (ENDED_RETURN_PRODUCER, ANALYSIS_COMPOSE_ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, ANALYSIS_HOLD_ENDED_RETURN_HOOK),
-    (ENDED_RETURN_PRODUCER, SCREENING_SCOPE_ENDED_RETURN_HOOK)))
+    (ENDED_RETURN_PRODUCER, SCREENING_SCOPE_ENDED_RETURN_HOOK),
+    (ENDED_RETURN_PRODUCER, SCREENING_FOLLOWUP_ENDED_RETURN_HOOK)))
 RECEIVED_NATIVE_SOURCE = '30ea13cd51706b1db65620cdfb5f8db6dec1c9b3b8a20c9b7ca1d6c9db07f72e'
 RECEIVED_SCHEMA = '''CREATE TABLE IF NOT EXISTS screening_response_recoveries(
  operation TEXT PRIMARY KEY,request_sha256 TEXT NOT NULL,proof_sha256 TEXT NOT NULL,
@@ -1561,12 +1563,16 @@ def _ended_screening_return(proof, payload, created, *, max_age, archived_price_
             _require(False)
         return value
     for index in range(2, len(rows), 2):
-        review = _screening_review(review_proof, payload, review_rows[:index])
+        prefix = review_rows[:index]
+        matched = _screening_review(review_proof, payload, prefix, with_request=True)
+        _require(matched is not None)
+        _, review = matched
         prior = [entry['value'] for entry in proof['review_receipts']
-            if entry['value'].get('request_id') == (review or {}).get('request_id')]
-        _require(review is not None and review['needs_followup'] is True
-            and review['decision']['action'] == 'CLARIFY'
-            and rows[index]['text'].strip() == review['decision']['question'].strip()
+            if entry['value'].get('request_id') == review['request_id']]
+        question = rows[index]['text']
+        _require(review['needs_followup'] is True and review['decision']['action'] == 'CLARIFY'
+            and (question.strip() == review['decision']['question'].strip()
+                or _matches_rendered_screening_followup(payload, prefix, question, int(payload['operation'][-1]), matched))
             and len(prior) == 1 and created <= prior[0]['observed_at'] <= value['at'])
     return value
 
@@ -1574,7 +1580,8 @@ def _ended_screening_return(proof, payload, created, *, max_age, archived_price_
 def _validate_ended_human_gate_timeout(proof, entry):
     """Recognize the native post-Send status read that ended before review."""
     ended = entry['value']
-    _require(entry['hook_source_sha256'] in (ANALYSIS_HOLD_ENDED_RETURN_HOOK, SCREENING_SCOPE_ENDED_RETURN_HOOK)
+    _require(entry['hook_source_sha256'] in (ANALYSIS_HOLD_ENDED_RETURN_HOOK, SCREENING_SCOPE_ENDED_RETURN_HOOK,
+        SCREENING_FOLLOWUP_ENDED_RETURN_HOOK)
         and ended['phase'] == 'INITIAL' and 'gate_failure' not in ended
         and proof.get('room_initial_state') == 'BOUND'
         and proof['room_witness'].get('journal_url_matches') is True
@@ -2068,33 +2075,37 @@ def _matches_rendered_screening_followup(payload, rows, text, count, prior):
     decision = review['decision']
     answer = rows[-1]['text']
     capacity = 'satu coin' if count == 1 else 'dua coin'
+    projected = 'public_excluded_symbols' in (payload['context'] or {})
+    policies = (True,) if projected else (True, False)
     if decision['action'] == 'SCREENING':
         try:
             screening_interpretation(answer, payload, request, review, request['conversation_context']['turns'])
         except ReplyIncomplete as error:
             if str(error) == 'NEUROBRO_SCREENING_EXCLUDED_SYMBOL':
-                question = screening_excluded_followup(payload, decision['symbols'], count)
+                questions = [screening_excluded_followup(payload, decision['symbols'], count, live=live)
+                    for live in policies]
             elif str(error) == 'NEUROBRO_SCREENING_COUNT_MISMATCH':
-                question = ('Kapasitas saat ini meminta ' + capacity + '. Pertahankan pilihan yang sudah jelas '
+                questions = [('Kapasitas saat ini meminta ' + capacity + '. Pertahankan pilihan yang sudah jelas '
                     'dan lengkapi jumlah coin yang belum terpenuhi, lalu nyatakan pilihan final. '
-                    'Belum perlu memberikan level setup sebelum chart coin tersebut dikirim.')
+                    'Belum perlu memberikan level setup sebelum chart coin tersebut dikirim.')]
             else:
                 return False
         else:
             return False
     elif decision['action'] == 'CLARIFY':
-        question = screening_clarification_question(payload, decision['question'])
+        questions = [screening_clarification_question(payload, decision['question'], live=live)
+            for live in policies]
     else:
         try:
             parse_reply_for_payload(answer, payload)
         except ReplyIncomplete:
-            question = _received_coin_summary(count)
+            questions = [_received_coin_summary(count)]
         else:
             return False
-    contract = (screening_json_contract(count, public_scope='public_excluded_symbols' in (payload['context'] or {}))
+    contract = (screening_json_contract(count, public_scope=projected)
         + '\nSetelah penjelasanmu, akhiri jawaban dengan satu JSON final sesuai format yang diminta.')
-    expected = question if question.endswith(contract) else question.rstrip() + '\n\n' + contract
-    return text == expected
+    return any(text == (question if question.endswith(contract) else question.rstrip() + '\n\n' + contract)
+        for question in questions)
 
 
 def _screening_source(provider, envelope, payload, created, *, catalog, max_age, now,
@@ -2346,7 +2357,8 @@ def _screening_locator_timeout(proof, payload, created):
     ended = entry['value']
     chain = ended['chain']
     _require(ended['phase'] == 'INITIAL' and 'gate_failure' not in ended
-        and entry['hook_source_sha256'] in (ANALYSIS_HOLD_ENDED_RETURN_HOOK, SCREENING_SCOPE_ENDED_RETURN_HOOK)
+        and entry['hook_source_sha256'] in (ANALYSIS_HOLD_ENDED_RETURN_HOOK, SCREENING_SCOPE_ENDED_RETURN_HOOK,
+            SCREENING_FOLLOWUP_ENDED_RETURN_HOOK)
         and type(chain) is list and len(chain) == 3)
     for item, kind in zip(chain, ('OutcomeUnknown', 'TimeoutError', 'TimeoutError')):
         _require(type(item) is dict and set(item) == {'class', 'reason', 'frames',

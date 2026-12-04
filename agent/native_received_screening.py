@@ -26,8 +26,9 @@ SCREENING_ATTEMPT_RETURN_FAILURE_HOOK='e99f8b1aa3668bc9798f899dee29e7143d57d844f
 ANALYSIS_COMPOSE_RETURN_FAILURE_HOOK='917e3a71f8df653c27a2f414c1f2a1a9b2aa672f242a8b58af26f010a4deb1b8'
 ANALYSIS_HOLD_RETURN_FAILURE_HOOK='e460ec40ff4a5e0e0fd1d9de14116c1f2ba294a5f1f691c7a275677675656e49'
 SCREENING_SCOPE_RETURN_FAILURE_HOOK='a0753ea7d05824a802a2705c2d9ffe3b6ee39cc119f8019ebb42d0746e331d2b'
+SCREENING_FOLLOWUP_RETURN_FAILURE_HOOK='32b8460ca29746fe4655b3056f9b5d437d7928fa6fb4436f85d568e353b0ed64'
 ANALYSIS_RETURN_FAILURE_HOOKS = frozenset((ANALYSIS_COMPOSE_RETURN_FAILURE_HOOK, ANALYSIS_HOLD_RETURN_FAILURE_HOOK,
-    SCREENING_SCOPE_RETURN_FAILURE_HOOK))
+    SCREENING_SCOPE_RETURN_FAILURE_HOOK, SCREENING_FOLLOWUP_RETURN_FAILURE_HOOK))
 TECHNICAL_RETURN_HOOKS = frozenset((SCREENING_ATTEMPT_RETURN_FAILURE_HOOK,
     *ANALYSIS_RETURN_FAILURE_HOOKS))
 RETURN_FAILURE_SOURCES=frozenset(((RETURN_FAILURE_PRODUCER,RETURN_FAILURE_HOOK),
@@ -39,7 +40,8 @@ RETURN_FAILURE_SOURCES=frozenset(((RETURN_FAILURE_PRODUCER,RETURN_FAILURE_HOOK),
     (RETURN_FAILURE_PRODUCER,SCREENING_ATTEMPT_RETURN_FAILURE_HOOK),
     (RETURN_FAILURE_PRODUCER,ANALYSIS_COMPOSE_RETURN_FAILURE_HOOK),
     (RETURN_FAILURE_PRODUCER,ANALYSIS_HOLD_RETURN_FAILURE_HOOK),
-    (RETURN_FAILURE_PRODUCER,SCREENING_SCOPE_RETURN_FAILURE_HOOK)))
+    (RETURN_FAILURE_PRODUCER,SCREENING_SCOPE_RETURN_FAILURE_HOOK),
+    (RETURN_FAILURE_PRODUCER,SCREENING_FOLLOWUP_RETURN_FAILURE_HOOK)))
 REVIEW_IDENTITY_KIND='NATIVE_SCREENING_RECEIVED_REVIEW_IDENTITIES_V1'
 TERMINAL_ERROR_KIND='NATIVE_SCREENING_TERMINAL_PROVIDER_ERROR_V1'
 HISTORY_SEARCH_KIND='NATIVE_SCREENING_HISTORY_SEARCH_V1'
@@ -769,8 +771,8 @@ def validate(value):
     return payload
 
 
-def _rendered_review_followup(value, rows, payload, room):
-    """Validate the public text already posted by a bound screening review."""
+def _rendered_review_followups(value, rows, payload, room):
+    """Render the exact variants that a bound screening review could have posted."""
     from .dialogue_service import (DialogueError, screening_model_operation,
         validate_conversation_context, validate_result, validate_web_question)
     from .native_data_files import final_json_prompt
@@ -822,38 +824,44 @@ def _rendered_review_followup(value, rows, payload, room):
         decision = response['decision']
         count = int(payload['operation'][-1])
         capacity = 'satu coin' if count == 1 else 'dua coin'
+        policies = (True,) if 'public_excluded_symbols' in (payload['context'] or {}) else (True, False)
         if decision['action'] == 'SCREENING':
             try:
                 screening_interpretation(reply, payload, request, response, sent_rows)
             except ReplyIncomplete as error:
                 if str(error) == 'NEUROBRO_SCREENING_EXCLUDED_SYMBOL':
-                    question = screening_excluded_followup(payload, decision['symbols'], count)
+                    questions = [screening_excluded_followup(payload, decision['symbols'], count, live=live)
+                        for live in policies]
                 elif str(error) == 'NEUROBRO_SCREENING_COUNT_MISMATCH':
-                    question = ('Kapasitas saat ini meminta ' + capacity + '. Pertahankan pilihan yang sudah jelas '
+                    questions = [('Kapasitas saat ini meminta ' + capacity + '. Pertahankan pilihan yang sudah jelas '
                         'dan lengkapi jumlah coin yang belum terpenuhi, lalu nyatakan pilihan final. '
-                        'Belum perlu memberikan level setup sebelum chart coin tersebut dikirim.')
+                        'Belum perlu memberikan level setup sebelum chart coin tersebut dikirim.')]
                 else:
                     return None
             else:
                 return None
         elif response['needs_followup'] is True and decision['action'] == 'CLARIFY':
-            try:
-                question = validate_web_question(screening_clarification_question(payload, decision['question']), request)
-            except DialogueError:
-                question = ('Mohon ringkas coin pilihanmu sesuai kapasitas yang diminta '
-                    'dalam bentuk COIN: simbol USDT Perpetual.')
+            questions = []
+            for live in policies:
+                try:
+                    question = validate_web_question(
+                        screening_clarification_question(payload, decision['question'], live=live), request)
+                except DialogueError:
+                    question = ('Mohon ringkas coin pilihanmu sesuai kapasitas yang diminta '
+                        'dalam bentuk COIN: simbol USDT Perpetual.')
+                questions.append(question)
         elif response['needs_followup'] is False:
             try:
                 parse_reply_for_payload(reply, payload)
             except ReplyIncomplete:
-                question = clarification(count)
+                questions = [clarification(count)]
             else:
                 return None
         else:
             return None
         # Compare the expected public variant to the observed turn. Neither the
         # retained Mini request nor the actual WEB text is rewritten or sent.
-        return final_json_prompt(payload, question)
+        return {final_json_prompt(payload, question) for question in questions}
     except (DialogueError, KeyError, TypeError, ValueError):
         return None
 
@@ -872,9 +880,7 @@ def operation_scope(rows,witness,reviews,payload,*,identity_rows=None,room=None)
         questions=[]
         for entry in reviews:
             value=entry['value']
-            rendered = _rendered_review_followup(value, prefix, payload, room)
-            if rendered is not None:
-                questions.append(rendered)
+            questions.extend(_rendered_review_followups(value, prefix, payload, room) or ())
             if value.get('transcript_sha256')!=native_digest(review_prefix):continue
             response=value.get('response',{})
             if response.get('needs_followup')is True and response.get('decision',{}).get('action')=='CLARIFY':

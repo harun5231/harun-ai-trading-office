@@ -1153,7 +1153,7 @@ def screening_public_exclusions_valid(context):
 
 
 def _screening_neutral_followup(count):
-    capacity = 'satu coin' if count == 1 else 'dua coin'
+    capacity = {1: 'satu coin', 2: 'dua coin'}.get(count, 'kapasitas yang diminta')
     return ('Mohon nyatakan pilihan final untuk ' + capacity
         + ' dalam bentuk COIN: simbol USDT Perpetual.')
 
@@ -1170,15 +1170,16 @@ _SCREENING_REPEAT_DIRECTIVE = re.compile(
     re.IGNORECASE)
 
 
-def screening_clarification_question(payload, question):
-    """Keep a new Mini clarification from publishing an unverified coin exclusion."""
+def screening_clarification_question(payload, question, *, live=False):
+    """Keep a live Mini clarification from publishing an unverified coin exclusion."""
     context = payload.get('context') or {}
-    if 'public_excluded_symbols' in context and _SCREENING_REPEAT_DIRECTIVE.search(question):
-        return _screening_neutral_followup(context['requested_count'])
+    if (live or 'public_excluded_symbols' in context) and _SCREENING_REPEAT_DIRECTIVE.search(question):
+        limits = payload.get('output_schema', {}).get('properties', {}).get('symbols', {})
+        return _screening_neutral_followup(context.get('requested_count', limits.get('minItems')))
     return question
 
 
-def screening_excluded_followup(payload, symbols, count):
+def screening_excluded_followup(payload, symbols, count, *, live=False):
     """Describe public exposure only and retain the exact legacy posting grammar."""
     context = payload.get('context') or {}
     capacity = 'satu coin' if count == 1 else 'dua coin'
@@ -1189,6 +1190,8 @@ def screening_excluded_followup(payload, symbols, count):
         if not public:
             return _screening_neutral_followup(count)
         explanation = 'Koin ' + ', '.join(public) + ' memiliki posisi atau limit entry aktif. '
+    elif live:
+        return _screening_neutral_followup(count)
     else:
         invalid = [symbol for symbol in symbols if symbol in context.get('excluded_symbols', [])]
         explanation = 'Koin ' + ', '.join(invalid) + ' sudah dikecualikan dari siklus ini. '
