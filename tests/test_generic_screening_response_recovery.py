@@ -175,6 +175,132 @@ class GenericScreeningResponseRecoveryTests(unittest.TestCase):
         return recovery.recover_received_screening(self.provider, envelope or self.envelope,
             catalog=self.catalog, max_age=180, now=now)
 
+    def archived_approved(self):
+        self.db.execute('UPDATE api_requests SET created=? WHERE operation=?', (NOW-1900, OP))
+        e=self.fixture()
+        proof=e['observation']
+        proof.update(room_initial_state='BOUND',observed_at=NOW-900,finished_at=NOW-899)
+        proof['room_witness']['journal_url_matches']=True
+        receipt=proof['review_receipts'][0]
+        value=receipt['value']
+        value['observed_at']=NOW-910
+        value['model_operation']['updated_at']=NOW-910
+        raw=wire(value,ascii=True)
+        receipt.update(sha256=sha(raw),bytes=len(raw.encode()))
+        key=recovery._digest({'operation':OP,'request_sha256':self.request_hash})[:16]
+        e.update(retained_screening_approval=True,
+            capture_name='received-analysis-observation-'+key+'-'+e['capture_sha256']+'.json')
+        return self.seal(e)
+
+    def rejected_mini_malformed(self, *, reply='Kandidat final. {"SYMBOLS":["SUIUSDT",]}', at=NOW-1900):
+        self.db.execute('UPDATE api_requests SET created=? WHERE operation=?', (at, OP))
+        e=self.fixture(approval=False, reply=reply)
+        proof=e['observation']
+        proof['room_initial_state']='BOUND'
+        proof['operation_scope'].update(verified=False,reason='SCREENING_TRANSCRIPT_UNVERIFIED')
+        proof['room_witness'].update(same_loaded_room_verified=False,journal_url_matches=True)
+        proof['room']['anchors']=['a'*64]+[recovery._digest({k:v for k,v in row.items() if k!='attachments'})
+            for row in proof['rows']]
+        hook,dom,client='/app/agent/native_browser_hook.py','/app/browser_runtime/dom.py','/app/agent/dialogue_client.py'
+        def trace(cls,reason,points):
+            return dict(reason=reason,**{'class':cls},message_sha256=sha(reason or ''),message_characters=len(reason or ''),
+                frames=[dict(file=file,function=func,line=1) for file,func in points])
+        reason='DIALOGUE_MODEL_RESULT_INVALID'
+        ended=dict(schema_version=1,operation=OP,request_sha256=self.request_hash,phase='INITIAL',
+            accepted_reply_sha256=None,followup_intent_sha256=[],clock=1,deadline=2,at=at+10,
+            chain=[trace('OutcomeUnknown',None,[(hook,'_ask'),(dom,'ask')]),
+                trace('DialogueError',reason,[(dom,'ask'),(hook,'delegated_answer'),(hook,'review'),
+                    (client,'request'),(client,'_request')])])
+        raw=wire(ended,ascii=True)
+        proof['screening_ended_return']=dict(kind=recovery.ENDED_RETURN_KIND,name='native-return-failure-'+self.request_hash+'.json',
+            sha256=sha(raw),bytes=len(raw.encode()),producer_source_sha256=recovery.ENDED_RETURN_PRODUCER,
+            hook_source_sha256=recovery.SCREENING_FOLLOWUP_ENDED_RETURN_HOOK,value=ended)
+        e['capture_name']='received-analysis-observation-'+recovery._digest(dict(operation=OP,request_sha256=self.request_hash))[:16]+'-'+e['capture_sha256']+'.json'
+        return self.seal(e)
+
+    def test_rejected_mini_and_checkpointed_malformed_reply_only_retires(self):
+        e=self.rejected_mini_malformed()
+        self.provider._record_browser_response=self.forbid
+        self.provider.review_received_screening=self.forbid
+        before=self.finances()
+        with self.assertRaises(Review):
+            recovery._received_screening_shape(e,self.payload,NOW-1900,max_age=180,now=NOW)
+        self.assertEqual(self.recover(e),'NOEXEC')
+        self.assertEqual(self.row('api_requests')['failure_code'], 'DIALOGUE_MODEL_RESULT_INVALID')
+        self.assertIsNone(self.row('research_browser_responses'))
+        self.assertEqual(self.finances(),before)
+        data=json.loads(self.row('robot_cycles')['data'])
+        self.assertEqual(data,{**self.data,'screen':9,'round_symbols':[],'replacements':9,'replacement_due':1})
+        with patch.object(recovery.time,'time',return_value=NOW+61):
+            self.assertEqual(recovery.received_screening_replacement_due(self.db,CYCLE,data),1)
+        self.assertEqual(self.recover(e),'NOEXEC')
+
+    def test_archived_rejected_mini_checks_assistant_id_rotation_but_not_text_changes(self):
+        e=self.rejected_mini_malformed()
+        proof=e['observation']
+        proof.update(observed_at=NOW-300,finished_at=NOW-299)
+        originals=[{k:v for k,v in r.items() if k!='attachments'} for r in proof['rows']]
+        e['retained_screening_mini_rejection']={'anchor_pair':copy.deepcopy(originals)}
+        proof['rows'][-1]['id']='rotated-presentation-id'
+        tampered=copy.deepcopy(e)
+        tampered['retained_screening_mini_rejection']['anchor_pair'][-1]['text']+=' Changed.'
+        with self.assertRaises(Review):
+            self.recover(self.seal(tampered))
+        self.assertEqual(self.row('api_requests')['state'],'NEEDS_REVIEW')
+        self.assertEqual(self.recover(self.seal(e)),'NOEXEC')
+        self.assertIsNone(self.row('research_browser_responses'))
+
+    def test_rejected_mini_cannot_retire_unbound_fresh_complete_or_pending_replies(self):
+        for fixture,mutate in (
+            ({},lambda e:e['observation']['room']['anchors'].append('b'*64)),
+            ({},lambda e:e['observation']['room_witness'].update(journal_url_matches=False)),
+            ({},lambda e:e['observation']['operation_scope'].update(reply_complete=False)),
+            ({},lambda e:e['observation']['rows'][1].update(complete=False)),
+            ({},lambda e:e['observation']['screening_ended_return'].update(sha256='b'*64)),
+            ({'at':NOW-100},lambda e:None),
+            ({'reply':'Kandidat final. {"SYMBOLS":["SUIUSDT"]}'},lambda e:None)):
+            with self.subTest(fixture=fixture,mutate=mutate):
+                e=self.rejected_mini_malformed(**fixture)
+                mutate(e)
+                before=self.finances()
+                with self.assertRaises(Review):
+                    self.recover(self.seal(e))
+                self.assertEqual(self.row('api_requests')['state'],'NEEDS_REVIEW')
+                self.assertIsNone(self.row('research_browser_responses'))
+                self.assertEqual(self.finances(),before)
+
+    def test_archived_approval_only_retires_and_never_records_a_response(self):
+        e=self.archived_approved()
+        self.provider._record_browser_response=self.forbid
+        before=self.finances()
+        self.assertEqual(self.recover(e),'NOEXEC')
+        a=self.row('api_requests')
+        self.assertIsNone(a['output'])
+        self.assertEqual(a['failure_code'],recovery.ARCHIVED_APPROVAL_REASON)
+        self.assertIsNone(self.row('research_browser_responses'))
+        self.assertEqual(self.finances(),before)
+        data=json.loads(self.row('robot_cycles')['data'])
+        self.assertEqual(data,{**self.data,'screen':9,'round_symbols':[],'replacements':9,'replacement_due':1})
+        with patch.object(recovery.time,'time',return_value=NOW+61):
+            self.assertEqual(recovery.received_screening_replacement_due(self.db,CYCLE,data),1)
+        self.assertEqual(self.recover(e),'NOEXEC')
+
+    def test_archived_approval_rejects_fresh_forged_and_followup_shapes(self):
+        for change in (
+            lambda e:e['observation'].update(finished_at=NOW-10),
+            lambda e:e.update(capture_name='received-analysis-observation-'+'c'*16+'-'+e['capture_sha256']+'.json'),
+            lambda e:e['observation']['review_receipts'][0]['value']['response'].update(needs_followup=True),
+            lambda e:e['observation']['operation_scope'].update(unmatched_intents=['later-send']),
+            lambda e:e['observation']['room_witness'].update(journal_url_matches=False)):
+            with self.subTest(change=change):
+                e=self.archived_approved()
+                change(e)
+                before=self.finances()
+                with self.assertRaises(Review):self.recover(self.seal(e))
+                self.assertIsNone(self.row('research_browser_responses'))
+                self.assertEqual(self.row('api_requests')['state'],'NEEDS_REVIEW')
+                self.assertEqual(self.finances(),before)
+
     def assert_market_hold_replaced(self, *, stale=False, action='SCREENING'):
         reply = 'COIN PILIHAN:\nSUIUSDT Perpetual - HOLD, tunggu struktur dan momentum yang jelas.'
         self.envelope = self.fixture(reply=reply, action=action)

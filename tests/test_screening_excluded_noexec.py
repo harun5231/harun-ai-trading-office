@@ -78,7 +78,7 @@ class ExcludedScreeningRecoveryTests(unittest.TestCase):
             self.recover(envelope, catalog=self.case.catalog, permitted=lambda: permit)
         self.assertEqual(tuple(self.case.db.iterdump()), snapshot)
 
-    def reviewed_exclusion(self):
+    def reviewed_exclusion(self, *, malformed=False, unreadable=False):
         from agent.native_data_files import final_json_prompt
         from agent.neurobro_reply import screening_excluded_followup
         from tests.test_screening_ended_noexec import failure, review_entry
@@ -87,8 +87,8 @@ class ExcludedScreeningRecoveryTests(unittest.TestCase):
         case.context.update(public_excluded_symbols=[], excluded_symbols=sorted(
             set(case.context['excluded_symbols']) | {'AAVEUSDT','FETUSDT'}))
         self.request(2, 9)
-        initial = ['AAVEUSDT', 'FETUSDT']
-        final = ['NEARUSDT', 'AAVEUSDT']
+        initial = ['AAVEUSDT', 'XLMUSDT' if malformed else 'FETUSDT']
+        final = ['XLMUSDT' if malformed else 'NEARUSDT', 'AAVEUSDT']
         def answer(symbols):
             return 'Pilihan final: ' + ' dan '.join(symbols) + ' Perpetual.\n\n' + json.dumps({'SYMBOLS': symbols})
         envelope = self.evidence(answer(initial), followup=True)
@@ -96,7 +96,23 @@ class ExcludedScreeningRecoveryTests(unittest.TestCase):
         rows = proof['rows']
         rows[2]['text'] = final_json_prompt(case.payload, screening_excluded_followup(case.payload, initial, 2, live=True))
         rows[3]['text'] = answer(final)
-        for end, symbols in ((2, initial), (4, final)):
+        if malformed:
+            rows[3]['text'] = rows[3]['text'][:-1] + ',}'
+        reviews = ((2, initial), (4, final))
+        if unreadable:
+            partial = ['FAKEUSDT']
+            first_reply = {**rows[1], 'text': answer(partial)}
+            count_question = ('Kapasitas saat ini meminta dua coin. Pertahankan pilihan yang sudah jelas '
+                'dan lengkapi jumlah coin yang belum terpenuhi, lalu nyatakan pilihan final. '
+                'Belum perlu memberikan level setup sebelum chart coin tersebut dikirim.')
+            first_followup = {**rows[2], 'text': final_json_prompt(case.payload,count_question)}
+            rows[1]['id'] = 'native-middle'
+            rows[3]['text'] = 'CSV salah. ' + answer(final)
+            rows[1:1] = [first_reply,first_followup]
+            proof['room_witness']['followup_user_rows'] = [2,4]
+            proof['operation_scope'].update(user_rows=[0,2,4],latest_user=4,reply_row=5)
+            reviews = ((2,partial),(4,initial),(6,final))
+        for end, symbols in reviews:
             turns = rows[:end]
             entry = review_entry(case.payload, turns, '', self.old_age + end, symbols=symbols)
             value = entry['value']
@@ -113,7 +129,7 @@ class ExcludedScreeningRecoveryTests(unittest.TestCase):
                 name='screening-review-' + recovery._digest({key: case.payload[key] for key in
                     ('operation', 'request_sha256')}) + '-' + request['request_id'] + '.json')
             proof['review_receipts'].append(entry)
-        entry = failure(case.payload, proof['page_url'], at=self.old_age + 5,
+        entry = failure(case.payload, proof['page_url'], at=self.old_age + (8 if unreadable else 5),
             hook=recovery.SCREENING_FOLLOWUP_ENDED_RETURN_HOOK)
         value = entry['value']
         value.pop('gate_failure')
@@ -156,6 +172,52 @@ class ExcludedScreeningRecoveryTests(unittest.TestCase):
         self.assertEqual(self.row('screening_response_recoveries'), journal)
         self.assertIsNone(self.row('research_browser_responses'))
         self.assertEqual(self.case.finances(), finances)
+
+    def test_malformed_mixed_replacement_retires_once_without_accepting_either_coin(self):
+        envelope = self.reviewed_exclusion(malformed=True)
+        finances = self.case.finances()
+        self.assertEqual(self.recover(envelope), 'NOEXEC')
+        journal = self.row('screening_response_recoveries')
+        seal = json.loads(journal['proof'])['retirement']
+        self.assertEqual(seal['kind'], recovery.MALFORMED_NOEXEC)
+        self.assertFalse(seal['canonical_result'])
+        self.assertEqual(self.row('api_requests')['failure_code'], recovery.MALFORMED_REASON)
+        self.assertIsNone(self.row('research_browser_responses'))
+        self.assertEqual(self.recover(envelope, now=generic.NOW + 75), 'NOEXEC')
+        self.assertEqual(self.case.finances(), finances)
+
+    def test_unreadable_third_reply_retired_only_with_exact_closed_followup(self):
+        e = self.reviewed_exclusion(unreadable=True)
+        wrong = copy.deepcopy(e)
+        wrong['observation']['rows'][2]['text'] += ' Tambahan lain.'
+        self.assert_never_retires(self.case.seal(wrong))
+        finances = self.case.finances()
+        self.assertEqual(self.recover(e), 'NOEXEC')
+        journal = self.row('screening_response_recoveries')
+        seal = json.loads(journal['proof'])['retirement']
+        self.assertEqual(seal['kind'], recovery.UNREADABLE_CLARIFICATION_NOEXEC)
+        self.assertEqual(self.row('api_requests')['failure_code'], 'NEUROBRO_INPUT_UNREADABLE')
+        self.assertEqual(len(seal['review_sha256s']), 3)
+        self.assertIsNone(self.row('research_browser_responses'))
+        self.assertEqual(self.recover(e, now=generic.NOW + 61),'NOEXEC')
+        self.assertEqual(self.case.finances(), finances)
+
+    def test_malformed_reply_requires_exact_proof_and_must_be_expired(self):
+        e = self.reviewed_exclusion(malformed=True)
+        for damage in ('missing_review', 'open_send', 'foreign_room'):
+            with self.subTest(damage=damage):
+                changed = copy.deepcopy(e)
+                proof = changed['observation']
+                if damage == 'missing_review':
+                    proof['review_receipts'].pop()
+                elif damage == 'open_send':
+                    proof['operation_scope']['unmatched_intents'] = ['unknown']
+                else:
+                    proof['room_witness']['journal_url_matches'] = False
+                self.assert_never_retires(self.case.seal(changed))
+        self.case.db.execute('UPDATE api_requests SET created=? WHERE operation=?',
+            (generic.NOW - 90, self.operation))
+        self.assert_never_retires(e)
 
     def test_reviewed_followup_with_missing_review_edited_question_or_uncertain_send_remains_unknown(self):
         envelope = self.reviewed_exclusion()
