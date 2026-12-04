@@ -172,8 +172,8 @@ def make_website_rpc(*, expected_playwright_version, monotonic=time.monotonic):
     Reuses the installed SDK and caller-owned isolated context. Its action set
     has no typing, financial endpoint, account login, storage or order control.
     """
-    from .binance_website_chart import (OBSERVE, SELECT, DISMISS_TOUR, VOLUME_ONLY, MA_CLOSE_CONTROL,
-        VOLUME_CONTROL, VOLUME_SETTINGS, VIEWPORT as website_viewport, url_for)
+    from .binance_website_chart import (OBSERVE, SELECT, DISMISS_TOUR, VOLUME_ONLY, PUBLIC_TOKEN_RISK_NOTICE,
+        MA_CLOSE_CONTROL, VOLUME_CONTROL, VOLUME_SETTINGS, VIEWPORT as website_viewport, url_for)
     _need(type(expected_playwright_version) is str
           and version('playwright') == expected_playwright_version)
     from playwright.sync_api import BrowserContext, Page
@@ -208,17 +208,31 @@ def make_website_rpc(*, expected_playwright_version, monotonic=time.monotonic):
             _need(re.fullmatch(r'https://www\.binance\.com/en/futures/[A-Z0-9]{2,24}USDT', impl.url) is not None)
             if method == 'configure_volume_only':
                 _need(not args)
+                def verified_point(point):
+                    _need(type(point) is list and len(point) == 2
+                          and all(type(value) in (int, float) and math.isfinite(value) for value in point)
+                          and 0 <= point[0] < website_viewport['width']
+                          and 0 <= point[1] < website_viewport['height'])
+                    return point
+
+                notice = await impl.eval_on_selector_all('html', PUBLIC_TOKEN_RISK_NOTICE)
+                if notice.get('state') == 'ACTIONABLE':
+                    # Only this exact informational notice is acknowledged on
+                    # the isolated public chart. Other dialogs receive no input.
+                    await impl.mouse.click(*verified_point(notice['point']))
+                    while monotonic() < deadline:
+                        if (await impl.eval_on_selector_all('html', PUBLIC_TOKEN_RISK_NOTICE)).get('state') == 'ABSENT':
+                            break
+                        await asyncio.sleep(0.05)
+                    else:
+                        raise NativeChartRPCUnavailable('BINANCE_PUBLIC_TOKEN_RISK_NOTICE_STILL_VISIBLE')
+                elif notice.get('state') != 'ABSENT':
+                    raise NativeChartRPCUnavailable('BINANCE_PUBLIC_CHART_DIALOG_UNVERIFIED')
+
                 state=await impl.eval_on_selector_all('html', VOLUME_ONLY)
                 _need(type(state) is dict and state.get('ma_rows') in (0,1)
                       and state.get('volume_rows')==1)
                 if state['ma_rows']:
-                    def verified_point(point):
-                        _need(type(point) is list and len(point) == 2
-                              and all(type(value) in (int, float) and math.isfinite(value) for value in point)
-                              and 0 <= point[0] < website_viewport['width']
-                              and 0 <= point[1] < website_viewport['height'])
-                        return point
-
                     hover = None
                     clicks = 0
                     next_click = 0.0

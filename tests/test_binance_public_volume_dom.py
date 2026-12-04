@@ -14,6 +14,8 @@ from agent.native_chart_rpc import make_website_rpc
 
 FIXTURE=Path(__file__).parent/'fixtures/binance_volume_public_header_20261126.json'
 CHROMIUM=Path(os.environ.get('HARUN_TEST_CHROMIUM_EXECUTABLE','/usr/bin/chromium'))
+RISK_NOTICE = ('Risk Warning: The price of this token is subject to high volatility, '
+    'please be aware of the risk.')
 try:
     from playwright.sync_api import sync_playwright
     HAS_PLAYWRIGHT=True
@@ -171,6 +173,71 @@ class PublicVolumeDOMTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.rpc(self.page, 'configure_volume_only', time.monotonic() + 1)
         self.assertEqual(self.page.locator('#ma-row, #other-ma-row').count(), 2)
+
+    def show_token_risk_notice(self, *, text=RISK_NOTICE, dialogs=1, buttons=1, cover_button=False):
+        self.page.evaluate("""({text, dialogs, buttons, coverButton}) => {
+            const mask = document.createElement('div');
+            mask.className = 'bn-trans data-show bn-mask bn-modal';
+            mask.setAttribute('role', 'presentation');
+            Object.assign(mask.style, {position: 'fixed', inset: '0', zIndex: '40'});
+            window.riskNoticeClicks = 0;
+            window.trustedRiskNoticeClicks = 0;
+            for (let n = 0; n < dialogs; n++) {
+                const dialog = document.createElement('div');
+                dialog.className = 'bn-modal-wrap data-size-small';
+                dialog.setAttribute('role', 'dialog');
+                dialog.setAttribute('aria-label', 'modal');
+                dialog.style.left = `${700 + n * 340}px`;
+                const warning = document.createElement('div');
+                warning.textContent = text;
+                dialog.append(warning);
+                for (let i = 0; i < buttons; i++) {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.textContent = 'I Understand';
+                    button.style.width = '140px';
+                    button.addEventListener('click', event => {
+                        window.riskNoticeClicks++;
+                        if (event.isTrusted && button.contains(document.elementFromPoint(event.clientX, event.clientY))) {
+                            window.trustedRiskNoticeClicks++;
+                            mask.remove();
+                        }
+                    });
+                    dialog.append(button);
+                }
+                mask.append(dialog);
+            }
+            document.body.append(mask);
+            if (coverButton) {
+                const rect = mask.querySelector('button').getBoundingClientRect();
+                const cover = document.createElement('div');
+                Object.assign(cover.style, {position: 'fixed', left: `${rect.x}px`, top: `${rect.y}px`,
+                    width: `${rect.width}px`, height: `${rect.height}px`, zIndex: '41'});
+                document.body.append(cover);
+            }
+        }""", {'text': text, 'dialogs': dialogs, 'buttons': buttons, 'coverButton': cover_button})
+
+    def test_verified_public_token_risk_notice_dismisses_with_trusted_ui_click(self):
+        self.show_token_risk_notice()
+        self.assertEqual(self.page.get_by_role('dialog', name='modal').count(), 1)
+        self.assertTrue(self.rpc(self.page, 'configure_volume_only', time.monotonic() + 5))
+        self.assertEqual(self.page.evaluate('[riskNoticeClicks, trustedRiskNoticeClicks]'), [1, 1])
+        self.assertEqual(self.page.get_by_role('dialog', name='modal').count(), 0)
+        self.assertEqual(volume_only(self.observed())['policy'], 'CANDLES_AND_VOLUME_ONLY')
+        self.assertEqual(self.requests, ['https://www.binance.com/en/futures/WIFUSDT'])
+
+    def test_unverified_risk_notice_does_not_click_or_remove_overlay(self):
+        cases = ({'text': RISK_NOTICE.replace('high volatility', 'low volatility')},
+            {'dialogs': 2}, {'buttons': 2}, {'cover_button': True})
+        for case in cases:
+            with self.subTest(case=case):
+                self.page.reload()
+                self.show_token_risk_notice(**case)
+                with self.assertRaises((TimeoutError, ValueError)):
+                    self.rpc(self.page, 'configure_volume_only', time.monotonic() + 1)
+                self.assertEqual(self.page.evaluate('[riskNoticeClicks, trustedRiskNoticeClicks]'), [0, 0])
+                self.assertEqual(self.page.locator('.bn-mask.bn-modal').count(), 1)
+                self.assertEqual(self.page.locator('#ma-row').count(), 1)
 
     def test_volume_settings_reacquires_one_missed_gear_click(self):
         self.page.evaluate("""() => {
