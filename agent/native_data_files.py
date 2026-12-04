@@ -21,6 +21,10 @@ CSV_COLUMNS = ('open_time_utc_ms', 'open', 'high', 'low', 'close', 'volume', 'cl
 CONTEXT_SEPARATOR = '\n\nCONTEXT_JSON:\n'
 SCHEMA_SEPARATOR = '\n\nOUTPUT_JSON_SCHEMA:\n'
 MAX_PROMPT_BYTES = 384 * 1024
+SCREENING_ANALYSIS_HANDOFF = (
+    'Pilih koin final untuk dikirimi chart dan CSV, bukan untuk langsung membuka posisi. '
+    'Keputusan entry menunggu analisis lampiran. Catatan kondisi pasar jangan dijadikan '
+    'syarat untuk memilih koin yang akan dianalisis.')
 FINAL_JSON_REQUEST_ENDING = (
     'Setelah penjelasanmu, akhiri jawaban dengan satu JSON final sesuai format yang diminta.')
 
@@ -65,8 +69,12 @@ def final_json_prompt(payload, rendered):
     else:
         return rendered  # Historical evaluation keeps its distinct protocol.
     suffix = contract + '\n' + FINAL_JSON_REQUEST_ENDING
-    result = rendered if rendered.endswith(suffix) else rendered.rstrip() + '\n\n' + suffix
+    # A stored historical send can carry the older exact suffix. Preserve its
+    # bytes rather than appending another instruction or changing the receipt.
     marker = payload.get('marker')
+    initial_screening = fields == {'symbols'} and type(marker) is str and bool(marker) and marker in rendered
+    addendum = SCREENING_ANALYSIS_HANDOFF + '\n' if initial_screening else ''
+    result = rendered if rendered.endswith(suffix) else rendered.rstrip() + '\n\n' + addendum + suffix
     _need(len(result.encode('utf-8')) <= MAX_PROMPT_BYTES and web_prompt_allowed(result)
         and (type(marker) is not str or result.count(marker) == rendered.count(marker)))
     return result
