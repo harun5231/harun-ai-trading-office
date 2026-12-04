@@ -282,6 +282,9 @@ DUPLICATE_NOEXEC = 'SCREENING_REVIEWED_DUPLICATE_STALE_NOEXEC_V1'
 INELIGIBLE_NOEXEC = 'SCREENING_INELIGIBLE_SELECTION_NOEXEC_V1'
 EXCLUDED_NOEXEC = 'SCREENING_EXCLUDED_SELECTION_STALE_NOEXEC_V1'
 EXCLUDED_RETRY = 'SCREENING_EXCLUDED_REPLACEMENT_COOLDOWN'
+AMBIGUOUS_NOEXEC = 'SCREENING_AMBIGUOUS_CLARIFICATION_STALE_NOEXEC_V1'
+AMBIGUOUS_REASON = 'NEUROBRO_SCREENING_AMBIGUOUS'
+AMBIGUOUS_RETRY = 'SCREENING_AMBIGUOUS_REPLACEMENT_COOLDOWN'
 COMPLETED_STALE_NOEXEC = 'SCREENING_COMPLETED_STALE_NOEXEC_V1'
 PROVIDER_ERROR_NOEXEC = 'SCREENING_TERMINAL_PROVIDER_ERROR_NOEXEC_V1'
 PROVIDER_ERROR_KIND = 'NATIVE_SCREENING_TERMINAL_PROVIDER_ERROR_V1'
@@ -1396,14 +1399,8 @@ def _retire_provider_error(provider, envelope, payload, before, *, index, count,
     return 'NOEXEC'
 
 
-def _ended_screening_return(proof, payload, created, *, max_age, archived_price_refusal=False):
-    """Prove an actual native interpretation ended before another WEB Send.
-
-    This never resolves a model RPC. In particular its original UNKNOWN row is
-    left untouched. The pinned native hook changes phase before a followup
-    click, so these retained failures prove the current received turn cannot
-    have caused another uncertain Send. A CLARIFY alone is not this evidence.
-    """
+def _screening_end_custody(proof, payload, created):
+    """Verify the native failure receipt before assigning a disposition."""
     entry = proof.get('screening_ended_return')
     _require(type(entry) is dict and set(entry) == {'kind', 'name', 'sha256', 'bytes',
         'producer_source_sha256', 'hook_source_sha256', 'value'}
@@ -1426,6 +1423,19 @@ def _ended_screening_return(proof, payload, created, *, max_age, archived_price_
         and all(_finite(value[key]) for key in ('clock', 'deadline', 'at'))
         and 0 < value['clock'] < value['deadline']
         and created <= value['at'] <= proof['observed_at'])
+    return entry
+
+
+def _ended_screening_return(proof, payload, created, *, max_age, archived_price_refusal=False):
+    """Prove an actual native interpretation ended before another WEB Send.
+
+    This never resolves a model RPC. In particular its original UNKNOWN row is
+    left untouched. The pinned native hook changes phase before a followup
+    click, so these retained failures prove the current received turn cannot
+    have caused another uncertain Send. A CLARIFY alone is not this evidence.
+    """
+    entry = _screening_end_custody(proof, payload, created)
+    value = entry['value']
     rows = proof['rows']
     _require((value['phase'] == 'INITIAL') is (len(rows) == 2))
     chain = value['chain']
@@ -2240,13 +2250,102 @@ def _excluded_screening_source(envelope, payload, created, *, max_age, now, reta
     return selected
 
 
-def _excluded_retry_at(db, operation, current):
-    return current + _no_progress_screening_backoff(db, operation, kind=EXCLUDED_NOEXEC,
+def _screening_locator_timeout(proof, payload, created):
+    """Recognize the pinned initial native call ending at a Playwright locator."""
+    entry = _screening_end_custody(proof, payload, created)
+    ended = entry['value']
+    chain = ended['chain']
+    _require(ended['phase'] == 'INITIAL' and 'gate_failure' not in ended
+        and entry['hook_source_sha256'] == ANALYSIS_HOLD_ENDED_RETURN_HOOK
+        and type(chain) is list and len(chain) == 3)
+    for item, kind in zip(chain, ('OutcomeUnknown', 'TimeoutError', 'TimeoutError')):
+        _require(type(item) is dict and set(item) == {'class', 'reason', 'frames',
+            'message_sha256', 'message_characters'} and item['class'] == kind and item['reason'] is None
+            and type(item['message_sha256']) is str and re.fullmatch('[a-f0-9]{64}', item['message_sha256'])
+            and type(item['message_characters']) is int and 0 <= item['message_characters'] <= 65536
+            and type(item['frames']) is list and 1 <= len(item['frames']) <= 24)
+        _require(all(type(frame) is dict and set(frame) == {'file', 'function', 'line'}
+            and type(frame['file']) is str and type(frame['function']) is str
+            and type(frame['line']) is int and frame['line'] > 0 for frame in item['frames']))
+    outer = [(frame['file'], frame['function']) for frame in chain[0]['frames']]
+    _require(outer == [('/app/agent/native_browser_hook.py', '_ask'), ('/app/browser_runtime/dom.py', 'ask')])
+    playwright = r'/usr/(?:local/)?lib/python3\.\d+/(?:site|dist)-packages/playwright/'
+
+    def ends_with(frames, expected):
+        return len(frames) >= len(expected) and all(
+            re.fullmatch(playwright + r'_impl/' + re.escape(name), frame['file'])
+            and (function is None or frame['function'] == function)
+            for frame, (name, function) in zip(frames[-len(expected):], expected))
+
+    _require(ends_with(chain[1]['frames'], (('_locator.py', 'evaluate'), ('_locator.py', '_with_element'),
+        ('_locator.py', 'element_handle'), ('_frame.py', 'wait_for_selector'),
+        ('_connection.py', 'send'), ('_connection.py', 'wrap_api_call')))
+        and ends_with(chain[2]['frames'], (('_connection.py', 'wrap_api_call'), ('_connection.py', '_inner_send'))))
+    return entry
+
+
+def _ambiguous_screening_source(envelope, payload, created, *, max_age, now, retained=False):
+    """Prove a stale, non-actionable initial reply without asking Mini again."""
+    from agent.neurobro_reply import ReplyIncomplete, _json_tail, _TECHNICAL, parse_reply_for_payload
+    from .owner_source_protocol import NEW_OPERATION_SECONDS
+
+    proof = envelope.get('observation')
+    if type(proof) is not dict or type(proof.get('rows')) is not list or len(proof['rows']) != 2:
+        return None
+    reviews = proof.get('review_receipts')
+    if type(reviews) is not list or len(reviews) != 1 or proof.get('screening_ended_return') is None:
+        return None
+    _require(type(max_age) is int and 30 <= max_age <= 300 and _finite(created) and _finite(now))
+    day = datetime.fromtimestamp(now, ZoneInfo('Asia/Jakarta')).date().isoformat()
+    origin = payload['operation'][:10]
+    if day < origin or (day == origin and now - created <= max_age):
+        return None
+    rows = proof['rows']
+    reply = rows[1].get('text') if type(rows[1]) is dict else None
+    if type(reply) is not str or _TECHNICAL.search(reply):
+        return None
+    try:
+        summary = _json_tail(reply, preserve_keys=True)
+        if summary is None or summary[0] != {'SYMBOLS': []}:
+            return None
+        parse_reply_for_payload(reply, payload)
+    except ReplyIncomplete as error:
+        if str(error) != AMBIGUOUS_REASON:
+            return None
+    else:
+        return None
+    _received_screening_shape(envelope, payload, created, max_age=max_age, now=now, retained=retained)
+    key = _digest({name: payload[name] for name in ('operation', 'request_sha256')})
+    _require(envelope['capture_name'] == 'received-analysis-observation-' + key[:16] + '-'
+            + envelope['capture_sha256'] + '.json'
+        and proof.get('room_initial_state') == 'BOUND'
+        and proof['room_witness'].get('journal_url_matches') is True
+        and proof.get('screening_ended_return_error') is None)
+    matched = _screening_review(proof, payload, rows, with_request=True)
+    if matched is None or matched[1]['decision']['action'] != 'CLARIFY':
+        return None
+    request, result = matched
+    receipt = reviews[0]
+    review = receipt['value']
+    ended = _screening_locator_timeout(proof, payload, created)
+    # The initial call ended before this exact review. Coordinator recovery
+    # sees only the already-posted pair. Its separate review RPC cannot Send.
+    _require(result['needs_followup'] is True and type(request.get('conversation_context')) is dict
+        and receipt['name'] == 'screening-review-' + key + '-' + request['request_id'] + '.json'
+        and ended['value']['at'] < review['model_operation']['updated_at'] <= review['observed_at']
+        <= proof['observed_at'])
+    _require(proof['observed_at'] > created + NEW_OPERATION_SECONDS + UNKNOWN_DISPATCH_GRACE_SECONDS,
+        'SCREENING_UNKNOWN_DISPATCH_WINDOW')
+    return dict(review_sha256=receipt['sha256'], ended_return_sha256=ended['sha256'])
+
+
+def _unusable_screening_retry_at(db, operation, current, kind):
+    return current + _no_progress_screening_backoff(db, operation, kind=kind,
         terminal=RECEIVED_INELIGIBLE_TERMINAL)
 
 
-def _retire_excluded_screening(db, envelope, payload, before, selected, *, index, count, current,
-        max_age, permitted):
+def _retire_unusable_screening(db, envelope, payload, before, evidence, *, kind, index, count,
+        current, max_age, permitted):
     operation = payload['operation']; request_hash = payload['request_sha256']
     api, job, cycle = _ineligible_preimage(before, operation, request_hash)
     day = datetime.fromtimestamp(current, ZoneInfo('Asia/Jakarta')).date().isoformat()
@@ -2257,14 +2356,14 @@ def _retire_excluded_screening(db, envelope, payload, before, selected, *, index
         _require(permitted() is True and _snapshot(db, operation, cycle['id']) == before, 'RESEARCH_PAUSED')
         _screening_no_descendants(db, operation, cycle['id'], data['seen'])
         _require(_row(db, 'screening_response_recoveries', 'operation', operation) is None)
-        retirement = dict(kind=EXCLUDED_NOEXEC, canonical_result=False, selected_symbols=selected,
-            max_age=max_age, preimage_sha256=_sha(preimage), retry_not_before=_excluded_retry_at(db, operation, current))
+        retirement = dict(kind=kind, canonical_result=False, **evidence, max_age=max_age,
+            preimage_sha256=_sha(preimage), retry_not_before=_unusable_screening_retry_at(db, operation, current, kind))
         raw = _wire({**envelope, 'retirement': retirement})
         db.execute('INSERT INTO screening_response_recoveries VALUES(?,?,?,?,?,?,?,?)',
             (operation, request_hash, _sha(raw), raw, preimage, 'NOEXEC', current, current))
         _require(db.execute('UPDATE api_requests SET state=?,failure_code=? '
             'WHERE operation=? AND state=? AND body_hash=? AND attempts=1 AND output IS NULL',
-            (RECEIVED_INELIGIBLE_TERMINAL, RECEIVED_INELIGIBLE_REASON, operation,
+            (RECEIVED_INELIGIBLE_TERMINAL, AMBIGUOUS_REASON if kind == AMBIGUOUS_NOEXEC else RECEIVED_INELIGIBLE_REASON, operation,
                 api['state'], request_hash)).rowcount == 1)
         _require(db.execute("UPDATE robot_jobs SET state='REQUEST_REJECTED' WHERE operation=? AND state=?",
             (operation, job['state'])).rowcount == 1)
@@ -2278,23 +2377,28 @@ def _retire_excluded_screening(db, envelope, payload, before, selected, *, index
     return 'NOEXEC'
 
 
-def _sealed_excluded_screening(db, journal, body, request_hash):
+def _sealed_unusable_screening(db, journal, body, request_hash):
     envelope = json.loads(journal['proof']); before = json.loads(journal['preimage'])
     operation = body['operation']; retirement = envelope['retirement']
-    _require(set(retirement) == {'kind', 'canonical_result', 'selected_symbols', 'max_age',
-        'preimage_sha256', 'retry_not_before'}
-        and retirement['kind'] == EXCLUDED_NOEXEC and retirement['canonical_result'] is False
+    kind = retirement['kind']
+    fields = {'review_sha256', 'ended_return_sha256'} if kind == AMBIGUOUS_NOEXEC else {'selected_symbols'}
+    _require(set(retirement) == fields | {'kind', 'canonical_result', 'max_age', 'preimage_sha256', 'retry_not_before'}
+        and kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC) and retirement['canonical_result'] is False
         and retirement['preimage_sha256'] == _sha(journal['preimage'])
         and journal['phase'] == 'NOEXEC' and journal['request_sha256'] == request_hash
         and journal['proof_sha256'] == _sha(journal['proof'])
         and _finite(journal['created']) and journal['created'] == journal['updated']
-        and retirement['retry_not_before'] == _excluded_retry_at(db, operation, journal['created']))
+        and retirement['retry_not_before'] == _unusable_screening_retry_at(db, operation, journal['created'], kind))
     api, job, cycle = _ineligible_preimage(before, operation, request_hash)
-    selected = _excluded_screening_source(envelope, {**body, 'request_sha256': request_hash}, api['created'],
+    validate = _ambiguous_screening_source if kind == AMBIGUOUS_NOEXEC else _excluded_screening_source
+    evidence = validate(envelope, {**body, 'request_sha256': request_hash}, api['created'],
         max_age=retirement['max_age'], now=journal['created'], retained=True)
-    _require(selected is not None and selected == retirement['selected_symbols']
+    if kind == EXCLUDED_NOEXEC:
+        evidence = {'selected_symbols': evidence}
+    reason = AMBIGUOUS_REASON if kind == AMBIGUOUS_NOEXEC else RECEIVED_INELIGIBLE_REASON
+    _require(evidence is not None and evidence == {key: retirement[key] for key in fields}
         and _row(db, 'api_requests', 'operation', operation) == {**api,
-            'state': RECEIVED_INELIGIBLE_TERMINAL, 'failure_code': RECEIVED_INELIGIBLE_REASON}
+            'state': RECEIVED_INELIGIBLE_TERMINAL, 'failure_code': reason}
         and _row(db, 'robot_jobs', 'operation', operation) == {**job, 'state': 'REQUEST_REJECTED'}
         and _row(db, 'research_browser_requests', 'operation', operation) == before['research_browser_requests']
         and (current_cycle := _row(db, 'robot_cycles', 'id', cycle['id'])) is not None
@@ -2365,8 +2469,8 @@ def recover_received_screening(provider, envelope, *, catalog, max_age, now=None
                 _sealed_duplicate_screening(db, journal, body, request_hash)
             elif retirement_kind == INELIGIBLE_NOEXEC:
                 _sealed_ineligible_screening(db, journal, body, request_hash)
-            elif retirement_kind == EXCLUDED_NOEXEC:
-                _sealed_excluded_screening(db, journal, body, request_hash)
+            elif retirement_kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC):
+                _sealed_unusable_screening(db, journal, body, request_hash)
             elif retirement_kind == UNKNOWN_NOEXEC:
                 _require(envelope.get('request_sha256') == request_hash)
                 _sealed_unknown_screening(db, journal, body, request_hash, match)
@@ -2405,10 +2509,14 @@ def recover_received_screening(provider, envelope, *, catalog, max_age, now=None
         return _retire_provider_error(provider, envelope, payload, before, index=index,
             count=count, current=current, max_age=max_age, permitted=permitted)
     if journal is None and not accepted_hold and old_receipt is None:
+        ambiguous = _ambiguous_screening_source(envelope, payload, api['created'], max_age=max_age, now=current)
+        if ambiguous is not None:
+            return _retire_unusable_screening(db, envelope, payload, before, ambiguous, kind=AMBIGUOUS_NOEXEC,
+                index=index, count=count, current=current, max_age=max_age, permitted=permitted)
         selected = _excluded_screening_source(envelope, payload, api['created'], max_age=max_age, now=current)
         if selected is not None:
-            return _retire_excluded_screening(db, envelope, payload, before, selected, index=index, count=count,
-                current=current, max_age=max_age, permitted=permitted)
+            return _retire_unusable_screening(db, envelope, payload, before, {'selected_symbols': selected},
+                kind=EXCLUDED_NOEXEC, index=index, count=count, current=current, max_age=max_age, permitted=permitted)
     if journal is None and 'duplicate_screening_rows' in envelope.get('observation', {}):
         return _retire_duplicate_screening(provider, envelope, payload, before, index=index,
             count=count, current=current, catalog=catalog() if callable(catalog) else catalog,
@@ -2557,8 +2665,8 @@ def received_screening_replacement_due(db, cycle_id, data, *, _cycle=None):
             cycle = _row(db, 'robot_cycles', 'id', cycle_id) if _cycle is None else _cycle
             _require(data == expected_data and json.loads(cycle['data']) == data and cycle['state'] == 'ACTIVE')
             return due
-        if retirement_kind == EXCLUDED_NOEXEC:
-            before, retirement = _sealed_excluded_screening(db, journal, body, request_hash)
+        if retirement_kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC):
+            before, retirement = _sealed_unusable_screening(db, journal, body, request_hash)
             current = time.time()
             _require(_finite(current) and current >= journal['created'])
             day = datetime.fromtimestamp(current, ZoneInfo('Asia/Jakarta')).date().isoformat()
@@ -2938,12 +3046,13 @@ def _resume_unknown_cooldown(coordinator, today, account):
             return coordinator.store.report('WAITING', account, wait_reason=(
                 SCREENING_DATA_RETRY if coordinator.allowed(today) else coordinator.pause_reason()))
         return None
-    if kind == EXCLUDED_NOEXEC and row['operation'][:10] == today:
+    if kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC) and row['operation'][:10] == today:
         body, request_hash, _ = stored_screening_request(db, row['operation'])
-        _, retirement = _sealed_excluded_screening(db, journal, body, request_hash)
+        _, retirement = _sealed_unusable_screening(db, journal, body, request_hash)
         if time.time() < retirement['retry_not_before']:
+            reason = AMBIGUOUS_RETRY if kind == AMBIGUOUS_NOEXEC else EXCLUDED_RETRY
             return coordinator.store.report('WAITING', account, wait_reason=(
-                EXCLUDED_RETRY if coordinator.allowed(today) else coordinator.pause_reason()))
+                reason if coordinator.allowed(today) else coordinator.pause_reason()))
         return None
     if kind != UNKNOWN_NOEXEC:
         return None
