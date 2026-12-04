@@ -608,7 +608,70 @@ class DailyRoomTests(unittest.TestCase):
     room.native.CURRENT_CHAT_NAV='navigation'
     room.original_visible=lambda _:[navigation]
     DailyRoomHistory(room).open_sidebar()
-    self.assertEqual(navigation.click.call_count,0 if expanded=='true'else 1)
+    self.assertEqual(navigation.click.call_count,0 if expanded=='true'else 2)
+    self.assertFalse(navigation.press.called)
+    if expanded=='false':
+     self.assertIs(navigation.click.call_args_list[0].kwargs['trial'],True)
+     self.assertNotIn('trial',navigation.click.call_args_list[1].kwargs)
+
+ def test_pointer_timeout_uses_one_verified_keyboard_navigation(self):
+  from playwright.sync_api import TimeoutError
+  bridge,room,_,_=self.setup()
+  nav=Mock();nav.is_enabled.return_value=True
+  nav.get_attribute.return_value='false'
+  nav.click.side_effect=TimeoutError('pointer did not become actionable')
+  nav.evaluate.side_effect=[True,True]
+  room.native.CURRENT_CHAT_NAV='navigation'
+  room.original_visible=lambda _:[nav]
+  room.composer=Mock()
+  history=DailyRoomHistory(room);history.rows=Mock(return_value=[])
+  history.open_sidebar()
+  self.assertIs(nav.click.call_args.kwargs['trial'],True)
+  self.assertEqual(nav.click.call_count,1)
+  nav.focus.assert_called_once()
+  self.assertEqual(nav.press.call_count,1)
+  self.assertEqual(nav.press.call_args.args,('Enter',))
+  self.assertEqual(bridge.clicks,0)
+
+ def test_keyboard_fallback_refuses_modal_or_stolen_focus(self):
+  from playwright.sync_api import TimeoutError
+  for allowed in ([False],[True,False]):
+   with self.subTest(allowed=allowed):
+    bridge,room,_,_=self.setup()
+    nav=Mock();nav.is_enabled.return_value=True;nav.get_attribute.return_value='false'
+    nav.click.side_effect=TimeoutError('pointer obstructed')
+    nav.evaluate.side_effect=allowed
+    room.native.CURRENT_CHAT_NAV='navigation'
+    room.original_visible=lambda _:[nav]
+    room.composer=Mock()
+    history=DailyRoomHistory(room);history.rows=Mock(return_value=[])
+    with self.assertRaises(DailyRoomUnavailable):history.open_sidebar()
+    nav.press.assert_not_called()
+
+ def test_pointer_timeout_does_not_toggle_already_arriving_history(self):
+  from playwright.sync_api import TimeoutError
+  bridge,room,_,_=self.setup()
+  nav=Mock();nav.is_enabled.return_value=True;nav.get_attribute.return_value='false'
+  nav.click.side_effect=TimeoutError('pointer obstructed')
+  room.native.CURRENT_CHAT_NAV='navigation'
+  room.original_visible=lambda _:[nav]
+  history=DailyRoomHistory(room);history.rows=Mock(return_value=[{'index':7,'text':'Owned','label':'Today'}])
+  history.open_sidebar()
+  nav.focus.assert_not_called()
+  nav.press.assert_not_called()
+
+ def test_pointer_timeout_does_not_keyboard_through_lost_session(self):
+  from playwright.sync_api import TimeoutError
+  bridge,room,_,_=self.setup()
+  nav=Mock();nav.is_enabled.return_value=True;nav.get_attribute.return_value='false'
+  nav.click.side_effect=TimeoutError('pointer obstructed')
+  room.native.CURRENT_CHAT_NAV='navigation'
+  room.original_visible=lambda _:[nav]
+  history=DailyRoomHistory(room);history.rows=Mock(return_value=[])
+  with self.assertRaises(DailyRoomUnavailable):
+   history.open_sidebar(check_status=Mock(side_effect=['CONNECTED','CHALLENGE_REQUIRED']))
+  nav.focus.assert_not_called()
+  nav.press.assert_not_called()
 
  def test_not_found_retains_private_passive_history_diagnostic(self):
   bridge,room,_,_=self.setup();bridge.operation_deadline=80
