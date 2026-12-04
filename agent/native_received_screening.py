@@ -316,6 +316,105 @@ def _archived_approval_can_retire(prior, projected, reviews, *, now, record, liv
         and response.get('needs_followup') is False)
 
 
+def retained_mini_rejection(root, payload, record, cached, now, monotonic, *,
+        live_rows, live_url, reviews, receipt_files):
+    """Read an already sealed rejected reply without navigating or sending."""
+    import os
+    from . import native_received_analysis as observer
+    from .native_chart_followup import _directory, _private_file, pairs
+    from .native_daily_room import identities, read_prefix_snapshot
+    from .native_screening_recovery import NATIVE_DOM_SHA256
+    from .neurobro_reply import ReplyIncomplete, parse_reply_for_payload
+
+    if (reviews or receipt_files or live_url != record['url'] or not live_url.startswith('https://app.neurobro.ai/')
+            or len(record.get('anchors') or []) < 2):
+        return None
+    ended = read_ended_return(root, payload)
+    if ended is None:
+        return None
+    end = ended['value']; chain = end.get('chain')
+    if (end.get('phase') != 'INITIAL' or end.get('accepted_reply_sha256') is not None
+            or end.get('followup_intent_sha256') != [] or 'gate_failure' in end
+            or not isinstance(chain, list) or len(chain) != 2 or not isinstance(chain[-1], dict)
+            or chain[-1].get('class') != 'DialogueError' or chain[-1].get('reason') != 'DIALOGUE_MODEL_RESULT_INVALID'
+            or type(end.get('at')) not in (int, float) or not 300 < now-end['at'] < 25*3600):
+        return None
+    saved_room = read_prefix_snapshot(root, record['day'], record['room_id'], record['anchors'])
+    if not saved_room:
+        return None
+    anchor_pair = saved_room['value']['rows'][-2:]
+    prompt = cached['rendered_prompt']; marker = payload['marker']
+    if (anchor_pair[0].get('role') != 'user' or anchor_pair[0].get('text') != prompt
+            or anchor_pair[1].get('role') != 'assistant' or anchor_pair[1].get('complete') is not True
+            or prompt.count(marker) != 1):
+        return None
+    try:
+        parse_reply_for_payload(anchor_pair[1]['text'], payload)
+    except ReplyIncomplete as error:
+        if str(error) != 'NEUROBRO_JSON_SUMMARY_INVALID':
+            return None
+    else:
+        return None
+    current = [i for i, row in enumerate(live_rows)
+        if row.get('role') == 'user' and marker in row.get('text', '')]
+    if current:
+        if current != [len(live_rows) - 2] or live_rows[-2]['text'] != prompt:
+            return None
+        if not same_historical_prefix(anchor_pair,
+                [{key: item for key, item in row.items() if key != 'attachments'} for row in live_rows[-2:]], 2):
+            return None
+    op_key = observer.digest({name: payload[name] for name in ('operation','request_sha256')})[:16]
+    pattern = re.compile('received-analysis-observation-' + op_key + r'-([a-f0-9]{64})\.json')
+    deadline = monotonic()+2
+    folder = _directory(root)
+    try:
+        names=sorted((os.stat(name,dir_fd=folder,follow_symlinks=False).st_mtime_ns,name)
+            for name in os.listdir(folder) if pattern.fullmatch(name))
+        for _, name in dict.fromkeys(names[-96:][::-1]+names[:24]):
+            if monotonic() >= deadline:
+                return None
+            try:
+                raw = _private_file(folder,name,observer.MAX_CAPTURE)
+                digest = hashlib.sha256(raw).hexdigest()
+                if digest != pattern.fullmatch(name)[1]:
+                    continue
+                capture = json.loads(raw,object_pairs_hook=pairs)
+                scope = capture.get('operation_scope') or {}
+                rows = capture.get('rows') or []
+                observed, finished = capture.get('observed_at'), capture.get('finished_at')
+                if not (capture.get('operation') == payload['operation']
+                        and capture.get('request_sha256') == payload['request_sha256']
+                        and capture.get('payload_sha256') == observer.native_digest(payload)
+                        and capture.get('native_source_sha256') == NATIVE_DOM_SHA256
+                        and capture.get('room') == record and capture.get('page_url') == live_url
+                        and capture.get('room_initial_state') == 'BOUND'
+                        and capture.get('status') == 'CONNECTED' and capture.get('errors') == []
+                        and capture.get('stage') == 'OBSERVED_WITHOUT_COMPLETION'
+                        and capture.get('stable_snapshot_reads') == 4
+                        and capture.get('screening_ended_return') == ended
+                        and capture.get('rendered_prompt_receipt') == cached
+                        and capture.get('review_receipts') == [] and capture.get('receipt_files') == {}
+                        and scope.get('unmatched_intents') == []
+                        and type(observed) in (int,float) and type(finished) in (int,float)
+                        and end['at'] <= observed <= finished <= now
+                        and len(rows) >= 2 and scope.get('user_rows') == [len(rows)-2]
+                        and scope.get('reply_row') == len(rows)-1 and scope.get('reply_complete') is True
+                        and all(row.get('attachments',[]) == [] for row in rows[-2:])):
+                    continue
+                selected = [{key:item for key,item in row.items() if key!='attachments'} for row in rows[-2:]]
+                if identities(anchor_pair) != record['anchors'][-2:] or not same_historical_prefix(anchor_pair,selected,2):
+                    continue
+                result = observer._observation_result(capture,dict(capture_name=name,capture_sha256=digest,
+                    capture_bytes=len(raw)),generic=True)
+                result['retained_screening_mini_rejection'] = dict(anchor_pair=anchor_pair)
+                return result
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+    finally:
+        os.close(folder)
+    return None
+
+
 def retained_reviewed_observation(root, payload, record, cached, reviews, now, monotonic, *,
         live_rows, live_url, marker_seen, receipt_files):
     """Reuse an immutable current review or original proof of a refused turn."""
@@ -969,7 +1068,8 @@ def review_received(actor,delegated,value):
     source=json.loads(raw_source,object_pairs_hook=pairs)
     need(observer.digest(observer._project_operation(source))==value['source_observation_sha256'])
     current_result=observer.observe(actor,delegated,dict(action=OBSERVE,payload=payload))
-    need(current_result.get('retained_screening_end') is not True)
+    need(current_result.get('retained_screening_end') is not True
+        and current_result.get('retained_screening_mini_rejection') is None)
     directory=_directory(room.store.root)
     try:current=json.loads(_private_file(directory,current_result['capture_name'],observer.MAX_CAPTURE),object_pairs_hook=pairs)
     finally:os.close(directory)

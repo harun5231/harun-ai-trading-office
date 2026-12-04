@@ -286,6 +286,9 @@ ARCHIVED_APPROVAL_NOEXEC = 'SCREENING_ARCHIVED_APPROVAL_STALE_NOEXEC_V1'
 ARCHIVED_APPROVAL_REASON = 'SCREENING_ARCHIVED_APPROVAL_EXPIRED'
 ARCHIVED_APPROVAL_RETRY = 'SCREENING_ARCHIVED_APPROVAL_COOLDOWN'
 MALFORMED_NOEXEC = 'SCREENING_MALFORMED_REPLACEMENT_NOEXEC_V1'
+REJECTED_MINI_NOEXEC = 'SCREENING_REJECTED_MINI_MALFORMED_NOEXEC_V1'
+REJECTED_MINI_REASON = 'DIALOGUE_MODEL_RESULT_INVALID'
+REJECTED_MINI_RETRY = 'SCREENING_INVALID_MINI_REPLACEMENT_COOLDOWN'
 MALFORMED_REASON = 'NEUROBRO_JSON_SUMMARY_INVALID'
 MALFORMED_RETRY = 'SCREENING_MALFORMED_REPLACEMENT_COOLDOWN'
 UNREADABLE_CLARIFICATION_NOEXEC = 'SCREENING_UNREADABLE_CLARIFICATION_NOEXEC_V1'
@@ -785,7 +788,8 @@ def _retained_review_return(provider, envelope, payload, review, *, catalog, max
     return False
 
 
-def _received_screening_shape(envelope, payload, created, *, max_age, now, retained=False):
+def _received_screening_shape(envelope, payload, created, *, max_age, now, retained=False,
+        allow_checkpointed_malformed=False):
     """Shared positive custody, independent of whether text is actionable."""
     _require(type(envelope) is dict and envelope.get('kind') == RECEIVED_KIND
         and envelope.get('operation_completed') is False and envelope.get('operation') == payload['operation']
@@ -815,7 +819,35 @@ def _received_screening_shape(envelope, payload, created, *, max_age, now, retai
         and proof.get('file_tiles') == [] and proof.get('receipt_files') == {}
         and proof.get('prepared_materials', []) == [] and type(proof.get('review_receipts')) is list)
     users = list(range(0, len(rows), 2))
-    _require(scope.get('verified') is True and scope.get('unmatched_intents') == []
+    checkpointed = allow_checkpointed_malformed and scope.get('verified') is False
+    if checkpointed:
+        # A bounded exception for NOEXEC only: the private room journal had
+        # already checkpointed the exact final pair before a reloaded DOM
+        # prepended other turns. This is not positive reply or Send authority.
+        anchors = room.get('anchors')
+        extension = envelope.get('retained_screening_mini_rejection')
+        originals = rows
+        if extension is not None:
+            _require(type(extension) is dict and set(extension) == {'anchor_pair'})
+            originals = extension['anchor_pair']
+            _require(type(originals) is list and len(originals) == len(rows) == 2
+                and all(type(row) is dict for row in originals + rows)
+                and originals[0] == {k:v for k,v in rows[0].items() if k != 'attachments'}
+                and {k:v for k,v in originals[1].items() if k != 'id'}
+                    == {k:v for k,v in rows[1].items() if k not in ('id','attachments')}
+                and originals[1].get('role') == 'assistant' and originals[1].get('complete') is True
+                and all(type(row.get('id')) is str and re.fullmatch('[A-Za-z0-9_.:-]{1,160}', row['id'])
+                    for row in (originals[1],rows[1])))
+        _require(len(rows) == 2 and type(anchors) is list and len(anchors) >= 2
+            and all(type(a) is str and re.fullmatch('[a-f0-9]{64}', a) for a in anchors)
+            and all(type(r) is dict for r in rows)
+            and [_digest({key: item for key, item in row.items() if key != 'attachments'})
+                 for row in originals] == anchors[-2:]
+            and scope.get('reason') == 'SCREENING_TRANSCRIPT_UNVERIFIED'
+            and proof.get('room_initial_state') == 'BOUND'
+            and witness.get('journal_url_matches') is True
+            and witness.get('same_loaded_room_verified') is False)
+    _require((scope.get('verified') is True or checkpointed) and scope.get('unmatched_intents') == []
         and scope.get('initial_user') == 0 and scope.get('latest_user') == len(rows) - 2
         and scope.get('user_rows') == users and scope.get('reply_row') == len(rows) - 1
         and scope.get('reply_complete') is True and type(proof.get('stable_snapshot_reads')) is int
@@ -823,7 +855,8 @@ def _received_screening_shape(envelope, payload, created, *, max_age, now, retai
     _require(room.get('day') == payload['operation'][:10] and type(room.get('room_id')) is str
         and re.fullmatch('[a-f0-9]{32}', room['room_id']) and room.get('url') == proof.get('page_url')
         and type(room['url']) is str and room['url'].startswith('https://app.neurobro.ai/')
-        and witness.get('native_room_matches') is True and witness.get('same_loaded_room_verified') is True
+        and (checkpointed or witness.get('native_room_matches') is True
+            and witness.get('same_loaded_room_verified') is True)
         and witness.get('initial_screening_user_rows') == [0] and witness.get('followup_user_rows') == users[1:])
     cache = proof.get('rendered_prompt_receipt')
     _require(type(cache) is dict and cache.get('operation') == payload['operation']
@@ -2659,7 +2692,69 @@ def _unreadable_clarification_source(envelope, payload, created, *, max_age, now
     return dict(review_sha256s=hashes,ended_return_sha256=ended['sha256'])
 
 
+def _rejected_mini_malformed_source(envelope, payload, created, *, max_age, now, retained=False):
+    """Retire an expired malformed authored reply rejected before any follow-up."""
+    from agent.neurobro_reply import ReplyIncomplete, _TECHNICAL, parse_reply_for_payload
+    from .owner_source_protocol import NEW_OPERATION_SECONDS
+
+    proof = envelope.get('observation')
+    if type(proof) is not dict or not _finite(now) or not _finite(created):
+        return None
+    ended = proof.get('screening_ended_return')
+    if type(ended) is not dict or type(ended.get('value')) is not dict:
+        return None
+    result = ended['value']
+    chain = result.get('chain')
+    rows = proof.get('rows')
+    if (not NEW_OPERATION_SECONDS + UNKNOWN_DISPATCH_GRACE_SECONDS < now-created <= 25*3600
+            or type(rows) is not list or len(rows) != 2 or proof.get('review_receipts') != []
+            or type(chain) is not list or len(chain) != 2 or any(type(x) is not dict for x in chain)
+            or chain[-1].get('reason') != REJECTED_MINI_REASON or result.get('phase') != 'INITIAL'
+            or proof.get('room_initial_state') != 'BOUND'):
+        return None
+    reply = rows[1].get('text') if type(rows[1]) is dict else None
+    if type(reply) is not str or not reply.strip() or _TECHNICAL.search(reply):
+        return None
+    try:
+        parse_reply_for_payload(reply, payload)
+    except ReplyIncomplete as error:
+        if str(error) != MALFORMED_REASON:
+            return None
+    else:
+        return None
+    archived = envelope.get('retained_screening_mini_rejection') is not None
+    proof = _received_screening_shape(envelope, payload, created, max_age=max_age, now=now,
+        retained=retained or archived, allow_checkpointed_malformed=True)
+    key = _digest({name: payload[name] for name in ('operation', 'request_sha256')})
+    _require(envelope['capture_name'] == 'received-analysis-observation-' + key[:16] + '-'
+        + envelope['capture_sha256'] + '.json'
+        and proof['room_witness'].get('journal_url_matches') is True
+        and proof.get('screening_ended_return_error') is None and 'screening_terminal_error' not in proof
+        and (not proof.get('screening_history_search') or archived)
+        and not proof.get('screening_review_identity')
+        and result.get('accepted_reply_sha256') is None and result.get('followup_intent_sha256') == []
+        and 'gate_failure' not in result)
+    bound = _screening_end_custody(proof, payload, created)
+    outer, inner = chain
+    def stack(entry):
+        frames = entry.get('frames')
+        _require(type(frames) is list and 1 <= len(frames) <= 12
+            and all(type(item) is dict and set(item) == {'file', 'function', 'line'}
+                and type(item['line']) is int and item['line'] > 0 for item in frames))
+        return [(item['file'], item['function']) for item in frames]
+    hook, dom, client = '/app/agent/native_browser_hook.py', '/app/browser_runtime/dom.py', '/app/agent/dialogue_client.py'
+    _require(outer.get('class') == 'OutcomeUnknown' and outer.get('reason') is None
+        and inner.get('class') == 'DialogueError' and inner.get('message_sha256') == _sha(REJECTED_MINI_REASON)
+        and inner.get('message_characters') == len(REJECTED_MINI_REASON)
+        and stack(outer) == [(hook, '_ask'), (dom, 'ask')]
+        and stack(inner) == [(dom, 'ask'), (hook, 'delegated_answer'), (hook, 'review'),
+            (client, 'request'), (client, '_request')])
+    return {'ended_return_sha256': bound['sha256']}
+
+
 def _unusable_reason(kind):
+    if kind == REJECTED_MINI_NOEXEC:
+        return REJECTED_MINI_REASON
     if kind == UNREADABLE_CLARIFICATION_NOEXEC:
         return UNREADABLE_CLARIFICATION_REASON
     if kind == MALFORMED_NOEXEC:
@@ -2714,9 +2809,10 @@ def _sealed_unusable_screening(db, journal, body, request_hash):
     fields = {AMBIGUOUS_NOEXEC: {'review_sha256', 'ended_return_sha256'},
         ARCHIVED_APPROVAL_NOEXEC: {'review_sha256'}, EXCLUDED_NOEXEC: {'selected_symbols'},
         MALFORMED_NOEXEC: {'review_sha256s', 'ended_return_sha256'},
-        UNREADABLE_CLARIFICATION_NOEXEC: {'review_sha256s', 'ended_return_sha256'}}.get(kind, set())
+        UNREADABLE_CLARIFICATION_NOEXEC: {'review_sha256s', 'ended_return_sha256'},
+        REJECTED_MINI_NOEXEC: {'ended_return_sha256'}}.get(kind, set())
     _require(set(retirement) == fields | {'kind', 'canonical_result', 'max_age', 'preimage_sha256', 'retry_not_before'}
-        and kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC, UNREADABLE_CLARIFICATION_NOEXEC) and retirement['canonical_result'] is False
+        and kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC, UNREADABLE_CLARIFICATION_NOEXEC, REJECTED_MINI_NOEXEC) and retirement['canonical_result'] is False
         and retirement['preimage_sha256'] == _sha(journal['preimage'])
         and journal['phase'] == 'NOEXEC' and journal['request_sha256'] == request_hash
         and journal['proof_sha256'] == _sha(journal['proof'])
@@ -2725,7 +2821,8 @@ def _sealed_unusable_screening(db, journal, body, request_hash):
     api, job, cycle = _ineligible_preimage(before, operation, request_hash)
     validate = {AMBIGUOUS_NOEXEC: _ambiguous_screening_source, EXCLUDED_NOEXEC: _excluded_screening_source,
         ARCHIVED_APPROVAL_NOEXEC: _archived_approval_source, MALFORMED_NOEXEC: _malformed_replacement_source,
-        UNREADABLE_CLARIFICATION_NOEXEC: _unreadable_clarification_source}[kind]
+        UNREADABLE_CLARIFICATION_NOEXEC: _unreadable_clarification_source,
+        REJECTED_MINI_NOEXEC: _rejected_mini_malformed_source}[kind]
     evidence = validate(envelope, {**body, 'request_sha256': request_hash}, api['created'],
         max_age=retirement['max_age'], now=journal['created'], retained=True)
     if kind == EXCLUDED_NOEXEC:
@@ -2804,7 +2901,7 @@ def recover_received_screening(provider, envelope, *, catalog, max_age, now=None
                 _sealed_duplicate_screening(db, journal, body, request_hash)
             elif retirement_kind == INELIGIBLE_NOEXEC:
                 _sealed_ineligible_screening(db, journal, body, request_hash)
-            elif retirement_kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC, UNREADABLE_CLARIFICATION_NOEXEC):
+            elif retirement_kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC, UNREADABLE_CLARIFICATION_NOEXEC, REJECTED_MINI_NOEXEC):
                 _sealed_unusable_screening(db, journal, body, request_hash)
             elif retirement_kind == UNKNOWN_NOEXEC:
                 _require(envelope.get('request_sha256') == request_hash)
@@ -2850,6 +2947,12 @@ def recover_received_screening(provider, envelope, *, catalog, max_age, now=None
         return _retire_provider_error(provider, envelope, payload, before, index=index,
             count=count, current=current, max_age=max_age, permitted=permitted)
     if journal is None and not accepted_hold and old_receipt is None:
+        rejected_mini = _rejected_mini_malformed_source(envelope, payload, api['created'],
+            max_age=max_age, now=current)
+        if rejected_mini is not None:
+            return _retire_unusable_screening(db, envelope, payload, before, rejected_mini,
+                kind=REJECTED_MINI_NOEXEC, index=index, count=count, current=current,
+                max_age=max_age, permitted=permitted)
         unreadable = _unreadable_clarification_source(envelope, payload, api['created'], max_age=max_age, now=current)
         if unreadable is not None:
             return _retire_unusable_screening(db, envelope, payload, before, unreadable,
@@ -3020,7 +3123,7 @@ def received_screening_replacement_due(db, cycle_id, data, *, _cycle=None):
             cycle = _row(db, 'robot_cycles', 'id', cycle_id) if _cycle is None else _cycle
             _require(data == expected_data and json.loads(cycle['data']) == data and cycle['state'] == 'ACTIVE')
             return due
-        if retirement_kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC, UNREADABLE_CLARIFICATION_NOEXEC):
+        if retirement_kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC, UNREADABLE_CLARIFICATION_NOEXEC, REJECTED_MINI_NOEXEC):
             before, retirement = _sealed_unusable_screening(db, journal, body, request_hash)
             current = time.time()
             _require(_finite(current) and current >= journal['created'])
@@ -3401,13 +3504,14 @@ def _resume_unknown_cooldown(coordinator, today, account):
             return coordinator.store.report('WAITING', account, wait_reason=(
                 SCREENING_DATA_RETRY if coordinator.allowed(today) else coordinator.pause_reason()))
         return None
-    if kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC, UNREADABLE_CLARIFICATION_NOEXEC) and row['operation'][:10] == today:
+    if kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC, UNREADABLE_CLARIFICATION_NOEXEC, REJECTED_MINI_NOEXEC) and row['operation'][:10] == today:
         body, request_hash, _ = stored_screening_request(db, row['operation'])
         _, retirement = _sealed_unusable_screening(db, journal, body, request_hash)
         if time.time() < retirement['retry_not_before']:
             reason = {AMBIGUOUS_NOEXEC: AMBIGUOUS_RETRY, EXCLUDED_NOEXEC: EXCLUDED_RETRY,
                 ARCHIVED_APPROVAL_NOEXEC: ARCHIVED_APPROVAL_RETRY, MALFORMED_NOEXEC: MALFORMED_RETRY,
-                UNREADABLE_CLARIFICATION_NOEXEC: SCREENING_DATA_RETRY}[kind]
+                UNREADABLE_CLARIFICATION_NOEXEC: SCREENING_DATA_RETRY,
+                REJECTED_MINI_NOEXEC: REJECTED_MINI_RETRY}[kind]
             return coordinator.store.report('WAITING', account, wait_reason=(
                 reason if coordinator.allowed(today) else coordinator.pause_reason()))
         return None
@@ -3514,7 +3618,8 @@ def resume_uncertain_screening(coordinator, today, account, *, only_operation=No
             noexec_candidate = type(observation) is dict and ('screening_terminal_error' in observation
                 or type(history) is dict and history.get('outcome') in UNKNOWN_HISTORY_OUTCOMES
                 or envelope.get('retained_screening_end') is True
-                or envelope.get('retained_screening_approval') is True)
+                or envelope.get('retained_screening_approval') is True
+                or envelope.get('retained_screening_mini_rejection') is not None)
             scope_reason = observation.get('operation_scope', {}).get('reason') if type(observation) is dict else None
             if scope_reason in ('INITIAL_PROMPT_NOT_FOUND', 'SCREENING_REPLY_NOT_COMPLETE',
                     'SCREENING_HISTORY_ROOM_UNVERIFIED') and not noexec_candidate:
