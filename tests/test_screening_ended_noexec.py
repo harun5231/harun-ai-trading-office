@@ -679,6 +679,22 @@ class EndedScreeningTests(unittest.TestCase):
         self.resize_scope(); self.seal(); self.reload_ids(); self.pre_api = self.row('api_requests')
         self.assertEqual(self.recover(), 'NOEXEC'); self.assert_sealed()
 
+    def test_ended_return_recognizes_the_exact_neutral_followup_from_the_bound_clarify(self):
+        from agent.native_data_files import final_json_prompt
+        from agent.neurobro_reply import screening_clarification_question
+        proof = self.envelope['observation']; rows = proof['rows']; payload = self.case.payload
+        question = 'Jangan mengulang coin yang sudah dibahas. Apa pilihan final?'
+        review = review_entry(payload, rows[:2], question, fixture.NOW - 850)
+        review['value']['request']['conversation_context'] = dict(native_operation=self.operation,
+            native_request_sha256=self.case.request_hash, turns=rows[:2])
+        self.seal_entry(review)
+        proof['review_receipts'] = [review]
+        rows[2]['text'] = final_json_prompt(payload, screening_clarification_question(payload, question, live=True))
+        proof['screening_ended_return'] = failure(payload, proof['page_url'],
+            hook=native.SCREENING_FOLLOWUP_RETURN_FAILURE_HOOK)
+        self.seal(); self.pre_api = self.row('api_requests')
+        self.assertEqual(self.recover(), 'NOEXEC'); self.assert_sealed()
+
     def test_repeat_restart_and_later_cycle_progress_do_not_rewrite_the_seal(self):
         self.assertEqual(self.recover(), 'NOEXEC'); before = tuple(self.db.iterdump())
         resumed = sqlite3.connect(':memory:', isolation_level=None); resumed.row_factory = sqlite3.Row
@@ -843,7 +859,7 @@ class PassiveEndedCaptureTests(unittest.TestCase):
     def test_first_failure_reader_is_private_bounded_and_does_not_write(self):
         payload = dict(operation='2026-11-05:robot-v9:0:screening:2:2', request_sha256='a' * 64)
         record = failure(payload, 'https://app.neurobro.ai/chat/' + 'a'*32,
-            hook=native.SCREENING_SCOPE_RETURN_FAILURE_HOOK)
+            hook=native.SCREENING_FOLLOWUP_RETURN_FAILURE_HOOK)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder); name = record['name']; path = root/name
             self.assertIsNone(native.read_ended_return(root,payload))
@@ -884,7 +900,8 @@ class PassiveEndedCaptureTests(unittest.TestCase):
             (native.RETURN_FAILURE_PRODUCER, native.SCREENING_ATTEMPT_RETURN_FAILURE_HOOK),
             (native.RETURN_FAILURE_PRODUCER, native.ANALYSIS_COMPOSE_RETURN_FAILURE_HOOK),
             (native.RETURN_FAILURE_PRODUCER, native.ANALYSIS_HOLD_RETURN_FAILURE_HOOK),
-            (native.RETURN_FAILURE_PRODUCER, native.SCREENING_SCOPE_RETURN_FAILURE_HOOK))))
+            (native.RETURN_FAILURE_PRODUCER, native.SCREENING_SCOPE_RETURN_FAILURE_HOOK),
+            (native.RETURN_FAILURE_PRODUCER, native.SCREENING_FOLLOWUP_RETURN_FAILURE_HOOK))))
         source = Path(native.__file__).resolve().parent
         producer_bytes = (source/'native_turn_batch.py').read_bytes()
         hook_bytes = (source/'native_browser_hook.py').read_bytes(); original_sha256 = hashlib.sha256

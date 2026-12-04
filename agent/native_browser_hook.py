@@ -706,6 +706,12 @@ class DelegatedDOMBridge:
                         if question_was_answered(payload,observed_turns,context=active_context,
                                 rendered_question=rendered,intents=state['followup_intents']):
                             return rendered
+                        if phase == 'SCREENING':
+                            historical = final_json_prompt(payload, rendered)
+                            if question_was_answered(payload, observed_turns, context=active_context,
+                                    rendered_question=historical, intents=state['followup_intents']):
+                                return historical
+                            rendered = screening_clarification_question(payload, rendered, live=True)
                         return final_json_prompt(dict(payload,context=active_context),rendered)
                     refuse_reviewed_no_progress(self.daily_room.store.root,payload,observed_turns,
                         context=active_context,intents=state['followup_intents'],render_question=render_prior,
@@ -795,7 +801,7 @@ class DelegatedDOMBridge:
                     count=limits.get('minItems',(payload.get('context')or{}).get('requested_count'))
                     capacity=('satu coin'if count==1 else'dua coin'if count==2 else'coin sesuai kapasitas yang diminta')
                     if parse_error=='NEUROBRO_SCREENING_EXCLUDED_SYMBOL':
-                        screening_question=screening_excluded_followup(payload,response['decision']['symbols'],count)
+                        screening_question=screening_excluded_followup(payload,response['decision']['symbols'],count,live=True)
                     else:
                         screening_question=('Kapasitas saat ini meminta '+capacity+'. Pertahankan pilihan yang sudah jelas '
                             'dan lengkapi jumlah coin yang belum terpenuhi, lalu nyatakan pilihan final. '
@@ -878,7 +884,7 @@ class DelegatedDOMBridge:
                 # sending an old budget/sizing request or inventing any level.
                 from .dialogue_service import DialogueError, validate_web_question
                 if phase == 'SCREENING':
-                    question = screening_clarification_question(payload, question)
+                    question = screening_clarification_question(payload, question, live=True)
                 try:
                     question=validate_web_question(question, request)
                 except DialogueError:

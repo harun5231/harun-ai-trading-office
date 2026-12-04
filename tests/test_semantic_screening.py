@@ -349,6 +349,9 @@ class SemanticScreeningHookTests(unittest.TestCase):
   self.assertNotIn('HOLD',[r['text']for r in case.bridge.messages])
 
  def test_excluded_actual_choice_gets_one_replacement_question_then_updated_natural_selection(self):
+  from agent.native_data_files import final_json_prompt
+  from agent.neurobro_reply import screening_excluded_followup
+  from worker.screening_response_recovery import _matches_rendered_screening_followup
   rows=json.loads((Path(__file__).parent/'fixtures/neurobro_screening_semantic_20261110.json').read_text())['replies']
   first=next(r['reply']for r in rows if r['characters']==1413)
   updated=next(r['reply']for r in rows if r['characters']==831)
@@ -358,10 +361,56 @@ class SemanticScreeningHookTests(unittest.TestCase):
   result=case.hook.ask(payload,lambda:True,deadline=80)
   self.assertEqual(result['output'],{'symbols':['FILUSDT','ATOMUSDT']});self.assertEqual(result['assistant_text'],updated)
   self.assertEqual(case.bridge.clicks,2);self.assertEqual(case.reasoner.request.call_count,2)
-  question=case.bridge.messages[2]['text']
-  self.assertIn('LTCUSDT sudah dikecualikan',question);self.assertIn('pengganti',question)
-  self.assertNotIn('bentuk COIN:',question)
+  messages=case.bridge._turns();question=messages[2]['text']
+  self.assertIn('Mohon nyatakan pilihan final',question);self.assertNotIn('LTCUSDT',question)
+  request=case.reasoner.request.call_args_list[0].args[0]
+  symbols=['FILUSDT','LTCUSDT'];prior=(request,receipt(request,symbols))
+  historical=final_json_prompt(payload,screening_excluded_followup(payload,symbols,2))
+  self.assertIn('LTCUSDT sudah dikecualikan',historical)
+  for candidate in (question,historical):
+   self.assertTrue(_matches_rendered_screening_followup(payload,messages[:2],candidate,2,prior))
   self.assertEqual(case.reasoner.request.call_args.args[0]['conversation_context']['turns'],case.bridge._turns())
+
+ def test_initial_mini_cannot_send_a_source_attributed_historical_exclusion(self):
+  from agent.native_analysis_receipt import read_reviews
+  from agent.native_data_files import final_json_prompt
+  from agent.native_received_screening import _rendered_review_followups
+  from worker.screening_response_recovery import _matches_rendered_screening_followup
+  first='LTCUSDT adalah coin yang tadi dibahas. Saya belum menetapkan pilihan baru.'
+  question='Jangan mengulang coin LTCUSDT, apa pilihan akhir?'
+  case,payload=self.setup_hook(first)
+  day='2026-11-05';room_id='a'*32;operation=day+':robot-v9:0:screening:0:2'
+  prompt,schema=screening_contract(2)
+  body=dict(operation=operation,marker='HARUN_'+hashlib.sha256(operation.encode()).hexdigest()[:32],
+   provider='NEUROBRO_WEB',contract_version='neurobro-browser-decision-v2',prompt=prompt,output_schema=schema,context=None)
+  payload.clear();payload.update(body,request_sha256=digest(body))
+  case.hook.daily_room.day=day;case.hook.daily_room.room_id=room_id
+  case.hook.daily_room.conversation_id='neurobro:'+day+':'+room_id
+  case.bridge.final='COIN: FILUSDT, ATOMUSDT'
+  case.reasoner.supports_screening_receipt_lookup=True;completed={}
+  def model(request):
+   response=(receipt(request,[],action='CLARIFY',question=question) if request['reply']==first
+    else receipt(request,['FILUSDT','ATOMUSDT']))
+   memo={key:value for key,value in request.items() if key not in ('deadline_epoch','conversation_context')}
+   completed[request['request_id']]={'result':response,'operation':{'operation_id':'delegated-model:'+request['request_id'],
+    'kind':'DELEGATED_MODEL_DIALOGUE','request_hash':digest(memo),'state':'DONE',
+    'result':json.dumps(response,sort_keys=True,separators=(',',':')),'updated_at':1793864323.0}}
+   return response
+  case.reasoner.request.side_effect=model
+  case.reasoner.completed_screening=Mock(side_effect=lambda request:copy.deepcopy(completed.get(request['request_id'])))
+  self.assertEqual(case.hook.ask(payload,lambda:True,deadline=80)['output'],{'symbols':['FILUSDT','ATOMUSDT']})
+  self.assertEqual(case.bridge.clicks,2)
+  rows=case.bridge._turns();sent=rows[2]['text'];historical=final_json_prompt(payload,question)
+  self.assertNotIn('LTCUSDT',rows[0]['text']);self.assertNotIn('LTCUSDT',sent)
+  self.assertIn('Mohon nyatakan pilihan final untuk dua coin',sent)
+  review=next(entry['value'] for entry in read_reviews(case.hook.daily_room.store.root,payload)
+   if entry['value']['request']['reply']==first)
+  self.assertEqual(review['response']['decision']['question'],question)
+  self.assertEqual(_rendered_review_followups(review,rows[:2],payload,dict(day=day,room_id=room_id)),{sent,historical})
+  prior=(review['request'],review['response'])
+  for candidate in (sent,historical):
+   self.assertTrue(_matches_rendered_screening_followup(payload,rows[:2],candidate,2,prior))
+   self.assertFalse(_matches_rendered_screening_followup(payload,rows[:2],candidate+' LTCUSDT',2,prior))
 
  def test_mini_cannot_add_exclusions_to_a_new_screening_draft(self):
   case,payload=self.setup_hook('COIN: FILUSDT, LTCUSDT')
