@@ -1435,7 +1435,7 @@ def _screening_end_custody(proof, payload, created):
     return entry
 
 
-def _ended_screening_return(proof, payload, created, *, max_age, archived_price_refusal=False):
+def _ended_screening_return(proof, payload, created, *, max_age, archived_price_refusal=False, excluded_symbols=None):
     """Prove an actual native interpretation ended before another WEB Send.
 
     This never resolves a model RPC. In particular its original UNKNOWN row is
@@ -1449,7 +1449,7 @@ def _ended_screening_return(proof, payload, created, *, max_age, archived_price_
     _require((value['phase'] == 'INITIAL') is (len(rows) == 2))
     chain = value['chain']
     _require(type(chain) is list)
-    if len(chain) == 4:
+    if len(chain) == 4 and excluded_symbols is None:
         _validate_ended_human_gate_timeout(proof, entry)
         return value
     _require(len(chain) == 2)
@@ -1477,6 +1477,37 @@ def _ended_screening_return(proof, payload, created, *, max_age, archived_price_
         and outer == [('native_browser_hook.py', '_ask'), ('dom.py', 'ask')])
     prefix = [('dom.py', 'ask'), ('native_browser_hook.py', 'delegated_answer'),
         ('native_browser_hook.py', 'review')]
+    if excluded_symbols is not None:
+        # The native repeat-question guard fires before another WEB Send. The
+        # authored final and all exact Mini reviews remain in the NOEXEC seal.
+        reason = 'NEUROBRO_CLARIFICATION_NO_PROGRESS'
+        _require(entry['hook_source_sha256'] == SCREENING_FOLLOWUP_ENDED_RETURN_HOOK
+            and value['phase'] == 'FOLLOWUP_SENT' and 'gate_failure' not in value
+            and chain[1]['class'] == 'ReplyIncomplete' and chain[1]['reason'] == reason
+            and chain[1]['message_sha256'] == _sha(reason) and chain[1]['message_characters'] == len(reason)
+            and inner == prefix and len(proof['review_receipts']) == len(rows) // 2)
+        count = payload['context']['requested_count']
+        previous_review_at = created
+        for end in range(2, len(rows) + 1, 2):
+            final = end == len(rows)
+            matched = _screening_review(proof, payload, rows[:end], with_request=True, prior=not final)
+            _require(matched is not None)
+            request, review = matched
+            receipts = [item['value'] for item in proof['review_receipts']
+                if item['value'].get('request_id') == request['request_id']]
+            _require(len(receipts) == 1)
+            receipt = receipts[0]
+            _require(receipt['model_operation']['operation_id'] == 'delegated-model:' + request['request_id']
+                and previous_review_at <= receipt['model_operation']['updated_at'] <= receipt['observed_at'] <= value['at'])
+            previous_review_at = receipt['observed_at']
+            if final:
+                decision = review['decision']
+                _require(decision['action'] == 'SCREENING' and set(decision['symbols']) == set(excluded_symbols)
+                    and len(decision['symbols']) == count and any(_matches_rendered_screening_followup(
+                        payload, rows, row['text'], count, matched) for row in rows[2::2]))
+            else:
+                _require(_matches_rendered_screening_followup(payload, rows[:end], rows[end]['text'], count, matched))
+        return value
     technical = chain[1]['class'] == 'ReplyIncomplete'
     if technical:
         reason = 'NEUROBRO_INPUT_UNREADABLE'
@@ -2304,35 +2335,34 @@ def _sealed_ineligible_screening(db, journal, body, request_hash):
 
 def _excluded_screening_source(envelope, payload, created, *, max_age, now, retained=False):
     """Identify obsolete, fully excluded authored selections without Mini."""
-    from agent.neurobro_reply import (ReplyIncomplete, _public_json_tail, _screening_explicit_alias_conflict,
-        _screening_public_summary, _TECHNICAL, screening_market_hold)
+    from agent.neurobro_reply import fully_excluded_screening_selection
 
     context = payload['context']
     proof = envelope.get('observation')
     if context is None or type(proof) is not dict:
         return None
     rows = proof.get('rows')
-    if type(rows) is not list or len(rows) != 2 or proof.get('review_receipts') != []:
+    if type(rows) is not list or len(rows) < 2 or len(rows) % 2:
+        return None
+    reviewed_followup = len(rows) > 2
+    if not reviewed_followup and proof.get('review_receipts') != []:
         return None
     _require(type(max_age) is int and 30 <= max_age <= 300 and _finite(created) and _finite(now))
     day = datetime.fromtimestamp(now, ZoneInfo('Asia/Jakarta')).date().isoformat()
     origin = payload['operation'][:10]
-    if day < origin or (day == origin and now - created <= max_age):
+    if day < origin:
         return None
-    reply = rows[1].get('text') if type(rows[1]) is dict else None
-    if type(reply) is not str or _TECHNICAL.search(reply):
+    reply = rows[-1].get('text') if type(rows[-1]) is dict else None
+    selected = fully_excluded_screening_selection(reply, context)
+    if selected is None:
         return None
-    try:
-        summary = _public_json_tail(reply, 'SCREENING')
-        if summary is None:
+    if reviewed_followup:
+        ended = proof.get('screening_ended_return')
+        value = ended.get('value') if type(ended) is dict else None
+        chain = value.get('chain') if type(value) is dict else None
+        if not (type(chain) is list and len(chain) == 2 and type(chain[1]) is dict
+                and chain[1].get('reason') == 'NEUROBRO_CLARIFICATION_NO_PROGRESS'):
             return None
-        selected = _screening_public_summary(*summary)['symbols']
-        _screening_explicit_alias_conflict(summary[1], selected)
-    except ReplyIncomplete:
-        return None
-    if (len(selected) != context['requested_count'] or not set(selected) <= set(context['excluded_symbols'])
-            or screening_market_hold(reply, selected)):
-        return None
     _received_screening_shape(envelope, payload, created, max_age=max_age, now=now, retained=retained)
     key = _digest({name: payload[name] for name in ('operation', 'request_sha256')})[:16]
     _require(envelope['capture_name'] == 'received-analysis-observation-' + key + '-'
@@ -2341,13 +2371,16 @@ def _excluded_screening_source(envelope, payload, created, *, max_age, now, reta
         and proof['room_witness'].get('journal_url_matches') is True
         and proof.get('screening_ended_return_error') is None)
     ended = proof.get('screening_ended_return')
-    if ended is not None:
+    if reviewed_followup:
+        _ended_screening_return(proof, payload, created, max_age=max_age, excluded_symbols=selected)
+    elif ended is not None:
         _require(type(ended) is dict and type(ended.get('value')) is dict)
         failure = ended['value']
         _require(failure.get('operation') == payload['operation']
             and failure.get('request_sha256') == payload['request_sha256']
             and failure.get('phase') == 'INITIAL' and failure.get('accepted_reply_sha256') is None
             and failure.get('followup_intent_sha256') == [])
+    _require(day != origin or now - created > max_age, 'SCREENING_EXCLUDED_RESPONSE_AWAITING_EXPIRY')
     return selected
 
 
@@ -3295,7 +3328,7 @@ def resume_uncertain_screening(coordinator, today, account, *, only_operation=No
             'NEUROBRO_BUSY', 'NEUROBRO_UNAVAILABLE', 'NEUROBRO_BROWSER_NOT_CONFIGURED', 'RESEARCH_PAUSED',
             'SCREENING_REPLY_NOT_COMPLETE', 'SCREENING_MINI_APPROVAL_NOT_RETAINED', 'NEUROBRO_INPUT_UNREADABLE',
             'SCREENING_ENDED_RESPONSE_AWAITING_EXPIRY',
-            'SCREENING_DUPLICATE_RESPONSE_AWAITING_EXPIRY',
+            'SCREENING_DUPLICATE_RESPONSE_AWAITING_EXPIRY', 'SCREENING_EXCLUDED_RESPONSE_AWAITING_EXPIRY',
             'SCREENING_RESPONSE_OBSERVATION_PENDING', 'SCREENING_REVIEW_OUTCOME_UNKNOWN', 'SCREENING_REVIEW_INCOMPLETE',
             'SCREENING_HISTORY_SEARCH_PENDING', 'SCREENING_HISTORY_ROOM_UNVERIFIED', 'SCREENING_UNKNOWN_DISPATCH_WINDOW'}
         return coordinator.store.report('WAITING', account,

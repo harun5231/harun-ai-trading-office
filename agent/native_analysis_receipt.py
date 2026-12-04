@@ -114,6 +114,11 @@ def _screening_semantic_turns(request, payload):
         for index, row in enumerate(rows)]
 
 
+def _screening_attempt_name(payload, turn_pair):
+    return 'screening-review-attempt-' + digest({key: payload[key]
+        for key in ('operation', 'request_sha256')}) + '-' + str(turn_pair) + '.json'
+
+
 def bind_screening_review_attempt(root, payload, request, room_url):
     """Bind the native interpretation before asking Mini for its exact receipt.
 
@@ -123,8 +128,7 @@ def bind_screening_review_attempt(root, payload, request, room_url):
     """
     rows = _screening_semantic_turns(request, payload)
     origin_name, origin = _screening_origin(payload, rows[0]['text'])
-    name = 'screening-review-attempt-' + digest({key: payload[key]
-        for key in ('operation', 'request_sha256')}) + '-' + str(len(rows) // 2) + '.json'
+    name = _screening_attempt_name(payload, len(rows) // 2)
     candidate = dict(schema_version=1, origin=origin, room_url=room_url, request=request)
     retained = _screening_file(root, name)
     if retained is not None:
@@ -287,7 +291,23 @@ def refuse_reviewed_no_progress(root,payload,turns,*,context,intents,render_ques
     from .dialogue_service import (DialogueError,validate_result,validate_conversation_context,
         validate_web_question)
     phase,_,_=_phase_kind(payload)
-    for entry in read_reviews(root,payload):
+    reviews = read_reviews(root, payload)
+    if (phase == 'SCREENING' and not reviews and not intents and len(turns) == 2
+            and turns[0].get('role') == 'user' and turns[1].get('role') == 'assistant'
+            and turns[1].get('complete') is True and type(context) is dict
+            and context == payload.get('context') and 'public_excluded_symbols' in context):
+        from .neurobro_reply import (ReplyIncomplete, fully_excluded_screening_selection,
+            screening_public_exclusions_valid)
+        selected = fully_excluded_screening_selection(turns[1].get('text'), context)
+        if (selected and screening_public_exclusions_valid(context)
+                and set(selected).isdisjoint(context['public_excluded_symbols'])):
+            name, origin = _screening_origin(payload, turns[0]['text'])
+            if (_screening_file(root, name) == origin
+                    and _screening_file(root, _screening_attempt_name(payload, 1)) is None):
+                # The bound first answer already chose only historical symbols.
+                # Expiry/replacement uses the saved answer, with no Mini or second Send.
+                raise ReplyIncomplete('NEUROBRO_SCREENING_EXCLUDED_SYMBOL')
+    for entry in reviews:
         value=entry['value'];request=value.get('request',{});response=value.get('response',{})
         if not(value.get('phase')==phase and value.get('context_sha256')==digest(context)
                 and (conversation_id is None or value.get('conversation_id')==conversation_id)

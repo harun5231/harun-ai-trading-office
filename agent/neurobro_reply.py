@@ -973,6 +973,27 @@ def _screening_named_choices(block, *, details=False):
     return (selected, reasons) if details else selected
 
 
+def fully_excluded_screening_selection(reply, context):
+    """Read a definitive final whose every choice is already locally excluded."""
+    if (type(reply) is not str or screening_input_unreadable(reply) or type(context) is not dict
+            or type(context.get('requested_count')) is not int
+            or type(context.get('excluded_symbols')) is not list
+            or not all(type(item) is str for item in context['excluded_symbols'])):
+        return None
+    try:
+        summary = _public_json_tail(reply, 'SCREENING')
+        if summary is None:
+            return None
+        selected = _screening_public_summary(*summary)['symbols']
+        _screening_explicit_alias_conflict(summary[1], selected)
+    except ReplyIncomplete:
+        return None
+    if (len(selected) == context['requested_count'] and set(selected) <= set(context['excluded_symbols'])
+            and not screening_market_hold(reply, selected)):
+        return selected
+    return None
+
+
 def screening_market_hold(reply, selected):
     """Only explicit final per-coin HOLD rows make every selected coin held."""
     try:
