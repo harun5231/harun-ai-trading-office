@@ -161,6 +161,146 @@ class EndedScreeningTests(unittest.TestCase):
         raw = recovery._wire(entry['value'], ascii=True)
         entry.update(sha256=recovery._sha(raw), bytes=len(raw.encode()))
 
+    def human_gate_timeout_initial(self, *, reply='Data yang ada belum cukup untuk menyaring kandidat saat ini.',
+            approval=False, at=fixture.NOW - 20):
+        c = self.case
+        c.data['seen'] = ['AVAXUSDT', 'INJUSDT']
+        c.context['excluded_symbols'] = ['AVAXUSDT', 'HYPEUSDT', 'INJUSDT']
+        c.body, serialized, c.request_hash = c.source.request_body(self.operation,
+            c.body['prompt'], c.body['output_schema'], c.context)
+        c.payload = {**c.body, 'request_sha256': c.request_hash}
+        self.db.execute('UPDATE api_requests SET body_hash=?', (c.request_hash,))
+        self.db.execute('UPDATE research_browser_requests SET request_sha256=?,request_body=?',
+            (c.request_hash, serialized))
+        self.db.execute('UPDATE robot_cycles SET data=?', (json.dumps(c.data),))
+        self.envelope = c.fixture(operation=self.operation, reply=reply, approval=approval,
+            symbols=['ATOMUSDT', 'ONDOUSDT'])
+        proof = self.envelope['observation']
+        proof['room_initial_state'] = 'BOUND'
+        proof['room_witness']['journal_url_matches'] = True
+        dom = '/app/browser_runtime/dom.py'
+        hook = '/app/agent/native_browser_hook.py'
+        human_gate = '/app/agent/native_human_gate_status.py'
+        playwright = '/usr/local/lib/python3.11/site-packages/playwright/_impl/'
+        reason = 'HUMAN_GATE_UI_READ_TIMEOUT'
+
+        def error(kind, reason, message, frames):
+            return {'class': kind, 'reason': reason, 'message_sha256': recovery._sha(message),
+                'message_characters': len(message), 'frames': [dict(file=file, function=function, line=line)
+                    for file, function, line in frames]}
+
+        outer = error('OutcomeUnknown', None, '', [(hook, '_ask', 1074), (dom, 'ask', 544)])
+        read = error('HumanGateObservationUnavailable', reason, reason, [(dom, 'ask', 513), (dom, 'status', 232),
+            (human_gate, 'visible_human_gate', 188), (human_gate, 'unavailable', 159)])
+        message = 'Locator.evaluate: Timeout exceeded while waiting for the standard HTML root'
+        timeout = error('TimeoutError', None, message, [(playwright + file, function, line)
+            for file, function, line in (('_locator.py', 'evaluate', 188), ('_locator.py', '_with_element', 112),
+                ('_locator.py', 'element_handle', 316), ('_frame.py', 'wait_for_selector', 369),
+                ('_connection.py', 'send', 69), ('_connection.py', 'wrap_api_call', 558))])
+        sdk_timeout = error('TimeoutError', None, message, [(playwright + '_connection.py', 'wrap_api_call', 556),
+            (playwright + '_connection.py', '_inner_send', 132)])
+        observation_error = dict(reason=reason, retryable=True, exception_class='TimeoutError',
+            message_sha256=timeout['message_sha256'], message_characters=timeout['message_characters'])
+        read['ui_observation'] = dict(reason=reason, attempts=3, elapsed_ms=1500,
+            errors=[dict(observation_error) for _ in range(3)])
+        ended = failure(c.payload, proof['page_url'], phase='INITIAL', at=at,
+            hook=native.ANALYSIS_HOLD_RETURN_FAILURE_HOOK)
+        ended['value'].pop('gate_failure')
+        ended['value']['chain'] = [outer, read, timeout, sdk_timeout]
+        self.seal_entry(ended)
+        proof['screening_ended_return'] = ended
+        self.seal()
+
+    def test_expired_post_send_status_timeout_preserves_the_unknown_and_authored_reply(self):
+        self.human_gate_timeout_initial()
+        self.pre_api = self.row('api_requests')
+        finances = self.finances()
+        request = self.row('research_browser_requests')
+        self.assertEqual(self.recover(), 'NOEXEC')
+        self.assert_sealed()
+        journal = self.row('screening_response_recoveries')
+        archived = json.loads(journal['proof'])
+        self.assertEqual(json.loads(journal['preimage'])['api_requests'], self.pre_api)
+        self.assertEqual(self.pre_api['failure_code'], 'NEUROBRO_BROWSER_OUTCOME_UNKNOWN')
+        self.assertEqual(archived['retirement']['disposition'], 'TECHNICAL_REPLY_RECEIVED')
+        self.assertEqual(archived['observation']['review_receipts'], [])
+        self.assertEqual(archived['observation']['screening_ended_return'],
+            self.envelope['observation']['screening_ended_return'])
+        self.assertEqual(self.row('research_browser_requests'), request)
+        self.assertEqual(self.finances(), finances)
+        sealed = tuple(self.db.iterdump())
+        self.assertEqual(self.recover(), 'NOEXEC')
+        self.assertEqual(tuple(self.db.iterdump()), sealed)
+
+    def test_post_send_status_timeout_rejects_unbound_or_uncertain_evidence(self):
+        self.human_gate_timeout_initial()
+        before = tuple(self.db.iterdump())
+        for mutation in ('phase', 'source', 'status_frame', 'login', 'challenge', 'unbound_room',
+                'intent', 'accepted', 'ambiguous_ui', 'altered_timeout_detail'):
+            with self.subTest(mutation=mutation):
+                envelope = copy.deepcopy(self.envelope)
+                proof = envelope['observation']
+                ended = proof['screening_ended_return']
+                value = ended['value']
+                ui = value['chain'][1]['ui_observation']
+                if mutation == 'phase':
+                    value['phase'] = 'FOLLOWUP_SENT'
+                elif mutation == 'source':
+                    ended['hook_source_sha256'] = native.RETURN_FAILURE_HOOK
+                elif mutation == 'status_frame':
+                    value['chain'][1]['frames'][1]['function'] = 'send_followup'
+                elif mutation in ('login', 'challenge'):
+                    proof['status'] = 'LOGIN_REQUIRED' if mutation == 'login' else 'CHALLENGE_REQUIRED'
+                elif mutation == 'unbound_room':
+                    proof['room_witness']['journal_url_matches'] = False
+                elif mutation == 'intent':
+                    value['followup_intent_sha256'] = ['a' * 64]
+                elif mutation == 'accepted':
+                    value['accepted_reply_sha256'] = 'a' * 64
+                elif mutation == 'ambiguous_ui':
+                    ui['reason'] = 'HUMAN_GATE_UI_CONTEXT_UNAVAILABLE'
+                else:
+                    ui['errors'][-1]['message_sha256'] = 'b' * 64
+                self.seal_entry(ended)
+                with self.assertRaises(Review):
+                    self.recover(self.seal(envelope))
+                self.assertEqual(tuple(self.db.iterdump()), before)
+        self.db.execute('INSERT INTO order_intents VALUES(?,?,?,?,?)',
+            ('unexpected-timeout-order', self.operation, 'ATOMUSDT', 'ENTRY_PENDING', 'existing accepted payload'))
+        before = tuple(self.db.iterdump())
+        with self.assertRaises(Review):
+            self.recover()
+        self.assertEqual(tuple(self.db.iterdump()), before)
+
+    def test_fresh_post_send_status_timeout_leaves_ordinary_positive_review_available(self):
+        self.db.execute('UPDATE api_requests SET created=?', (fixture.NOW - 90,))
+        reply = 'Daftar PICKS:\nATOMUSDT\nONDOUSDT\n\n{"SYMBOLS":["ATOMUSDT","ONDOUSDT"]}'
+        self.human_gate_timeout_initial(reply=reply)
+        before = tuple(self.db.iterdump())
+        with self.assertRaisesRegex(Review, 'SCREENING_MINI_APPROVAL_NOT_RETAINED'):
+            self.recover()
+        self.assertEqual(tuple(self.db.iterdump()), before)
+        self.human_gate_timeout_initial(reply=reply, approval=True)
+        c = self.case
+        c.provider._record_browser_response = c.native.NeuroBrowser._record_browser_response.__get__(c.provider)
+        self.assertEqual(self.recover(), 'RESUME_CACHED')
+        self.assertEqual(json.loads(self.row('api_requests')['output']), {'symbols': ['ATOMUSDT', 'ONDOUSDT']})
+        self.assertEqual(self.row('research_browser_responses')['assistant_text'], reply)
+
+    def test_post_send_status_timeout_rollover_retires_without_replacement_from_old_day(self):
+        current = datetime(2026, 11, 5, 17, 0, 5, tzinfo=timezone.utc).timestamp()
+        self.db.execute('UPDATE api_requests SET created=?', (current - 60,))
+        self.human_gate_timeout_initial(at=current - 35)
+        self.envelope['observation'].update(observed_at=current - 10, finished_at=current - 5)
+        self.seal()
+        finances = self.finances()
+        self.assertEqual(self.case.recover(self.envelope, now=current), 'NOEXEC')
+        cycle = self.row('robot_cycles')
+        self.assertEqual((cycle['day'], cycle['state']), (fixture.DAY, 'COMPLETE'))
+        self.assertNotIn('replacement_due', json.loads(cycle['data']))
+        self.assertEqual(self.finances(), finances)
+        self.assertIsNone(self.row('research_browser_responses'))
+
     def test_initial_technical_rejection_retires_without_selection_or_replay(self):
         self.technical_initial()
         self.envelope['observation']['rows'][1]['id'] = 'assistant-rehydrated'

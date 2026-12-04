@@ -47,6 +47,19 @@ _TECHNICAL = re.compile(
     r'\b(?:screenshot|gambar|csv|lampiran)\b[^.!?\n]{0,60}'
     r'\b(?:salah|berbeda|bukan)\b)', re.I)
 
+_SCREENING_ENTRY_CAVEAT = re.compile(
+    r'\bdata(?:\s+(?:pasar|yang\s+(?:ada|tersedia)|saat\s+ini)){0,2}'
+    r'\s+(?:belum|tidak)\s+cukup(?=\s+untuk\s+(?:'
+    r'(?:menetapkan|menentukan|memberi(?:kan)?|memastikan)\s+(?:arah\s+(?:entry|LONG\s+atau\s+SHORT)'
+    r'|(?:level|sinyal)\s+entry)\b|'
+    r'menyebut\s+(?:(?:salah\s+satunya|keduanya)\s+)?(?:punya|memiliki)\s+peluang\s+profit\s+tinggi\b))',
+    re.I)
+
+
+def screening_input_unreadable(text):
+    """Distinguish limitations on entry advice from unreadable screening input."""
+    return bool(text.strip()) and _TECHNICAL.search(_SCREENING_ENTRY_CAVEAT.sub(' ', clean(text))) is not None
+
 
 def symbol(value):
     return re.sub(r'[/ -]', '', value).upper()
@@ -251,9 +264,10 @@ def _json_tail(reply, *, preserve_keys=False):
     return None
 
 
-def _explanation_scope(prefix):
+def _explanation_scope(prefix, *, screening=False):
     text = clean(prefix) if prefix.strip() else ''
-    if _TECHNICAL.search(text):
+    unreadable = screening_input_unreadable(text) if screening else _TECHNICAL.search(text) is not None
+    if unreadable:
         raise ReplyIncomplete('NEUROBRO_INPUT_UNREADABLE')
     finals = list(_FINAL.finditer(text))
     return text[finals[-1].start():] if finals else text
@@ -283,7 +297,7 @@ def _public_json_tail(reply, phase):
     elif phase == 'PENDING_REVIEW':
         if not {'COIN', 'KEPUTUSAN'} <= set(value):
             raise ReplyIncomplete('NEUROBRO_JSON_PHASE_MISMATCH')
-    _explanation_scope(prefix)  # Material complaints cannot disappear in JSON.
+    _explanation_scope(prefix, screening=phase == 'SCREENING')  # Keep actual material complaints.
     return value, prefix
 
 
@@ -688,7 +702,7 @@ def _screening_public_summary(value, prefix, *, semantic_symbols=None):
         selected.append(matches[0])
     if not 1 <= len(selected) <= 2 or len(selected) != len(set(selected)):
         raise ReplyIncomplete('NEUROBRO_SCREENING_AMBIGUOUS')
-    scope = _explanation_scope(prefix)
+    scope = _explanation_scope(prefix, screening=True)
     # Compare explicit prior decisions using the same whole-token quote
     # presentation. This validation-only view never changes source bytes or
     # supplies attribution/selection authority to the deterministic parser.
@@ -963,7 +977,7 @@ def screening_market_hold(reply, selected):
     """Only explicit final per-coin HOLD rows make every selected coin held."""
     try:
         text = clean(reply)
-        if _TECHNICAL.search(text) or parse_screening_reply(text)['symbols'] != selected:
+        if screening_input_unreadable(text) or parse_screening_reply(text)['symbols'] != selected:
             return False
         headings = sorted([*re.finditer(r'^[ \t]*(?:(?:COIN|KOIN)(?:[ \t]+YANG[ \t]+DIPILIH)?|PILIHAN COIN|COIN PILIHAN)'
             r'(?:[ \t]*\([12]\))?[ \t]*[:=][ \t]*$', text, re.I | re.M), *_SCREENING_PICK.finditer(text)],

@@ -39,6 +39,25 @@ def bound(reply,symbols,*,count=2):
  return payload,request,receipt(request,symbols),turns
 
 class SemanticScreeningTests(unittest.TestCase):
+ def test_entry_caution_preserves_an_agreed_shortlist_without_weakening_material_checks(self):
+  from agent.neurobro_reply import parse_analysis_reply
+  sentence = ('Data yang ada belum cukup untuk menyebut salah satunya punya peluang profit tinggi '
+   'atau memberi arah entry.')
+  reply = ('Pilih $DOGEUSDT dan $XRPUSDT sebagai kandidat pantauan.\n' + sentence + '\n'
+   'Coin dipilih: $DOGEUSDT - relatif lebih tahan; $XRPUSDT - likuiditas futures tinggi.\n'
+   '{"SYMBOLS":["DOGE_USDT","XRP_USDT"]}')
+  symbols = ['DOGEUSDT', 'XRPUSDT']
+  self.assertEqual(screening_interpretation(reply,*bound(reply,symbols)),{'symbols':symbols})
+  with self.assertRaisesRegex(ReplyIncomplete,'JSON_SUMMARY_INVALID'):
+   parse_screening_reply(reply)
+  for material in ('Chart 15M belum terbaca.', 'CSV yang diberikan tidak lengkap.', 'Data belum cukup.'):
+   unreadable = reply.replace(sentence,sentence+' '+material)
+   with self.subTest(material=material),self.assertRaisesRegex(ReplyIncomplete,'INPUT_UNREADABLE'):
+    screening_interpretation(unreadable,*bound(unreadable,symbols))
+  with self.assertRaisesRegex(ReplyIncomplete,'INPUT_UNREADABLE'):
+   parse_analysis_reply(sentence+'\n{"COIN":"DOGEUSDT","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}',
+    'DOGEUSDT')
+
  def test_actual_nov14_bare_json_uses_original_mini_reading_without_screening_prices(self):
   row=json.loads((Path(__file__).parent/'fixtures/neurobro_screening_alias_20261114.json').read_text())
   reply=row['reply'];symbols=row['mini_decision']['symbols'];args=bound(reply,symbols);before=copy.deepcopy(args)
