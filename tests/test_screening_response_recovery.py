@@ -133,6 +133,34 @@ class ScreeningResponseRecoveryTests(unittest.TestCase):
         return recover_screening_response(self.provider, self.proof, self.done,
             catalog=self.catalog, max_age=180, now=NOW, **kwargs)
 
+    def test_replacement_scope_admits_exact_legacy_and_new_payloads_only(self):
+        from agent.native_received_screening import OBSERVE, validate
+        from worker.screening_response_recovery import stored_screening_request
+        operation = DAY + ':robot-v9:0:screening:1:2'
+        prompt, schema = screening_contract(2)
+        original = dict(requested_count=2, excluded_symbols=['BTCUSDT','FILUSDT'],
+            replacement_instruction='Choose different Binance USD-M USDT perpetual coins that are not in excluded_symbols.')
+        for public, valid in [(None,True),([],True),(['BTCUSDT'],True),(['NOTEXCLUDEDUSDT'],False),
+                (['FILUSDT','BTCUSDT'],False),(['BTCUSDT','BTCUSDT'],False)]:
+            with self.subTest(public=public):
+                context = dict(original)
+                if public is not None:
+                    context['public_excluded_symbols'] = public
+                body, raw, wire = self.source.request_body(operation,prompt,schema,context)
+                payload = {**body,'request_sha256':wire}
+                self.db.execute('INSERT OR REPLACE INTO api_requests VALUES(?,?,?,?,?,?,?,?)',
+                    (operation,None,wire,'NEEDS_REVIEW',self.created,1,None,'NEUROBRO_BROWSER_OUTCOME_UNKNOWN'))
+                self.db.execute('INSERT OR REPLACE INTO research_browser_requests VALUES(?,?,?,?,?,?)',
+                    (operation,self.source.BROWSER_PROVIDER,self.source.BROWSER_CONTRACT,wire,body['marker'],raw))
+                if valid:
+                    self.assertEqual(validate(dict(action=OBSERVE,payload=payload)),payload)
+                    self.assertEqual(stored_screening_request(self.db,operation)[:2],(body,wire))
+                else:
+                    with self.assertRaises(ValueError):
+                        validate(dict(action=OBSERVE,payload=payload))
+                    with self.assertRaises(Review):
+                        stored_screening_request(self.db,operation)
+
     def test_real_native_recorder_and_source_proof_complete_only_received_research(self):
         before = self.snapshot(); retained = []
         def persist(value):
@@ -196,7 +224,7 @@ class ScreeningResponseRecoveryTests(unittest.TestCase):
         robot.pause_reason = lambda: 'UNAVAILABLE'
         robot.provider_pause_reason = lambda error, day: 'UNAVAILABLE'
         data = json.loads(self.row('robot_cycles')['data'])
-        robot.screen(DAY + ':robot-v9:0', data, 2, {}, DAY, False)
+        robot.screen(DAY + ':robot-v9:0', data, 2, {'running_symbols':[]}, DAY, False)
         self.assertEqual([row[0] for row in observed], [DAY + ':robot-v9:0:screening:1:2'])
         self.assertNotEqual(observed[0][0], OP)
         self.assertEqual(self.row('api_requests')['attempts'], 1)

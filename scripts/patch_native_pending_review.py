@@ -22,7 +22,8 @@ SOURCE_PINS = {
 }
 # This is the reviewed successor's existing pending route. It is verified as
 # already installed, never passed through the historical six-file migration.
-CURRENT_HOOK_SOURCE_SHA256 = 'e460ec40ff4a5e0e0fd1d9de14116c1f2ba294a5f1f691c7a275677675656e49'
+PREVIOUS_HOOK_SOURCE_SHA256 = 'e460ec40ff4a5e0e0fd1d9de14116c1f2ba294a5f1f691c7a275677675656e49'
+CURRENT_HOOK_SOURCE_SHA256 = 'a0753ea7d05824a802a2705c2d9ffe3b6ee39cc119f8019ebb42d0746e331d2b'
 MAX_SOURCE = 262144
 PROTOCOL = b"__import__('agent.native_pending_protocol', fromlist=('%s',)).%s"
 
@@ -91,7 +92,7 @@ def verify_current_pending_hook(raw):
     need(type(raw) is bytes and 0 < len(raw) <= MAX_SOURCE,
          'NATIVE_PENDING_SOURCE_SIZE_UNVERIFIED')
     observed = hashlib.sha256(raw).hexdigest()
-    need(observed == CURRENT_HOOK_SOURCE_SHA256,
+    need(observed in (CURRENT_HOOK_SOURCE_SHA256, PREVIOUS_HOOK_SOURCE_SHA256),
          'NATIVE_PENDING_CURRENT_HOOK_PIN_MISMATCH')
     tree = syntax(raw)
     phase = one([node for node in tree.body

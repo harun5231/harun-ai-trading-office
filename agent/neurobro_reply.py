@@ -47,6 +47,19 @@ _TECHNICAL = re.compile(
     r'\b(?:screenshot|gambar|csv|lampiran)\b[^.!?\n]{0,60}'
     r'\b(?:salah|berbeda|bukan)\b)', re.I)
 
+_SCREENING_ENTRY_CAVEAT = re.compile(
+    r'\bdata(?:\s+(?:pasar|yang\s+(?:ada|tersedia)|saat\s+ini)){0,2}'
+    r'\s+(?:belum|tidak)\s+cukup(?=\s+untuk\s+(?:'
+    r'(?:menetapkan|menentukan|memberi(?:kan)?|memastikan)\s+(?:arah\s+(?:entry|LONG\s+atau\s+SHORT)'
+    r'|(?:level|sinyal)\s+entry)\b|'
+    r'menyebut\s+(?:(?:salah\s+satunya|keduanya)\s+)?(?:punya|memiliki)\s+peluang\s+profit\s+tinggi\b))',
+    re.I)
+
+
+def screening_input_unreadable(text):
+    """Distinguish limitations on entry advice from unreadable screening input."""
+    return bool(text.strip()) and _TECHNICAL.search(_SCREENING_ENTRY_CAVEAT.sub(' ', clean(text))) is not None
+
 
 def symbol(value):
     return re.sub(r'[/ -]', '', value).upper()
@@ -251,9 +264,10 @@ def _json_tail(reply, *, preserve_keys=False):
     return None
 
 
-def _explanation_scope(prefix):
+def _explanation_scope(prefix, *, screening=False):
     text = clean(prefix) if prefix.strip() else ''
-    if _TECHNICAL.search(text):
+    unreadable = screening_input_unreadable(text) if screening else _TECHNICAL.search(text) is not None
+    if unreadable:
         raise ReplyIncomplete('NEUROBRO_INPUT_UNREADABLE')
     finals = list(_FINAL.finditer(text))
     return text[finals[-1].start():] if finals else text
@@ -283,7 +297,7 @@ def _public_json_tail(reply, phase):
     elif phase == 'PENDING_REVIEW':
         if not {'COIN', 'KEPUTUSAN'} <= set(value):
             raise ReplyIncomplete('NEUROBRO_JSON_PHASE_MISMATCH')
-    _explanation_scope(prefix)  # Material complaints cannot disappear in JSON.
+    _explanation_scope(prefix, screening=phase == 'SCREENING')  # Keep actual material complaints.
     return value, prefix
 
 
@@ -688,7 +702,7 @@ def _screening_public_summary(value, prefix, *, semantic_symbols=None):
         selected.append(matches[0])
     if not 1 <= len(selected) <= 2 or len(selected) != len(set(selected)):
         raise ReplyIncomplete('NEUROBRO_SCREENING_AMBIGUOUS')
-    scope = _explanation_scope(prefix)
+    scope = _explanation_scope(prefix, screening=True)
     # Compare explicit prior decisions using the same whole-token quote
     # presentation. This validation-only view never changes source bytes or
     # supplies attribution/selection authority to the deterministic parser.
@@ -963,7 +977,7 @@ def screening_market_hold(reply, selected):
     """Only explicit final per-coin HOLD rows make every selected coin held."""
     try:
         text = clean(reply)
-        if _TECHNICAL.search(text) or parse_screening_reply(text)['symbols'] != selected:
+        if screening_input_unreadable(text) or parse_screening_reply(text)['symbols'] != selected:
             return False
         headings = sorted([*re.finditer(r'^[ \t]*(?:(?:COIN|KOIN)(?:[ \t]+YANG[ \t]+DIPILIH)?|PILIHAN COIN|COIN PILIHAN)'
             r'(?:[ \t]*\([12]\))?[ \t]*[:=][ \t]*$', text, re.I | re.M), *_SCREENING_PICK.finditer(text)],
@@ -1126,3 +1140,69 @@ def parse_reply_for_payload(reply, payload):
                 raise ReplyIncomplete('NEUROBRO_LEVEL_PRECISION_UNSUPPORTED')
             output[key] = candidate
     return output
+
+
+def screening_public_exclusions_valid(context):
+    if 'public_excluded_symbols' not in context:
+        return True
+    public = context['public_excluded_symbols']
+    return (type(public) is list
+        and all(type(symbol) is str and re.fullmatch(r'[A-Z0-9]{2,18}USDT', symbol) for symbol in public)
+        and public == sorted(set(public))
+        and set(public) <= set(context['excluded_symbols']))
+
+
+def _screening_neutral_followup(count):
+    capacity = 'satu coin' if count == 1 else 'dua coin'
+    return ('Mohon nyatakan pilihan final untuk ' + capacity
+        + ' dalam bentuk COIN: simbol USDT Perpetual.')
+
+
+_SCREENING_REPEAT_DIRECTIVE = re.compile(
+    r"\b(?:jangan|dilarang|do not|don['’]t|never)\s+"
+    r'(?:ulang(?:i)?|mengulang(?:i)?|repeat|reselect|'
+    r'(?:pilih|memilih|analisis|menganalisis|bahas|membahas|sertakan)\s+(?:ulang|kembali|lagi))\b'
+    r'|\b(?:hindari|kecualikan|lewati|abaikan|avoid|exclude|skip|omit|'
+    r'jangan\s+(?:pilih|memilih|sertakan|gunakan))\b[^.?!;\n]{0,120}\b'
+    r'(?:(?:sudah|telah|pernah)\s+(?:dibahas|dianalisis|dipilih|disebut|direkomendasikan)|'
+    r'(?:coin|koin|simbol|token|pilihan|daftar)\s+(?:lama|sebelumnya|tadi)|'
+    r'(?:previously|already)\s+(?:discussed|analy[sz]ed|picked|chosen|selected)|[A-Z0-9]{2,18}USDT)\b',
+    re.IGNORECASE)
+
+
+def screening_clarification_question(payload, question):
+    """Keep a new Mini clarification from publishing an unverified coin exclusion."""
+    context = payload.get('context') or {}
+    if 'public_excluded_symbols' in context and _SCREENING_REPEAT_DIRECTIVE.search(question):
+        return _screening_neutral_followup(context['requested_count'])
+    return question
+
+
+def screening_excluded_followup(payload, symbols, count):
+    """Describe public exposure only and retain the exact legacy posting grammar."""
+    context = payload.get('context') or {}
+    capacity = 'satu coin' if count == 1 else 'dua coin'
+    if 'public_excluded_symbols' in context:
+        if not screening_public_exclusions_valid(context):
+            raise ReplyIncomplete('NEUROBRO_SCHEMA_UNVERIFIED')
+        public = [symbol for symbol in symbols if symbol in context['public_excluded_symbols']]
+        if not public:
+            return _screening_neutral_followup(count)
+        explanation = 'Koin ' + ', '.join(public) + ' memiliki posisi atau limit entry aktif. '
+    else:
+        invalid = [symbol for symbol in symbols if symbol in context.get('excluded_symbols', [])]
+        explanation = 'Koin ' + ', '.join(invalid) + ' sudah dikecualikan dari siklus ini. '
+    return (explanation + 'Pilih pengganti, pertahankan kandidat yang masih sah, lalu nyatakan pilihan final '
+        'untuk ' + capacity + '. Jangan berikan level setup sebelum chart coin tersebut dikirim.')
+
+
+def screening_json_contract(count, *, public_scope):
+    # Do not seed a real coin recommendation in the example.
+    symbols = ['SIMBOL_USDT', 'SIMBOLLAIN_USDT'][:count or 1]
+    instruction = (f'Isi SYMBOLS dengan tepat {count} coin' if count is not None
+        else 'Isi SYMBOLS sesuai jumlah coin yang diminta')
+    selection_rule = (' dari pilihan final. Cantumkan tiap simbol satu kali dan jangan sertakan coin pembanding. '
+        if public_scope else ', tanpa duplikasi, coin pembanding, atau coin yang dikecualikan. ')
+    return (instruction + selection_rule
+        + 'Ganti contoh dengan simbol Binance yang sebenarnya, tanpa pemisah atau nomor urut tambahan. '
+        + 'Format: ' + json.dumps({'SYMBOLS': symbols}, separators=(',', ':')) + '.')

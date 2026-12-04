@@ -13,6 +13,7 @@ import re
 
 from .llm import validated_market_context, web_prompt_allowed
 from .native_market_context import convert_native_market_context
+from .neurobro_reply import screening_json_contract, screening_public_exclusions_valid
 
 
 TIMEFRAMES = ('15m', '1h')
@@ -47,14 +48,7 @@ def final_json_prompt(payload, rendered):
                 and minimum in (1, 2) and (count is None or count == minimum))
             count = minimum
         _need(count is None or type(count) is int and count in (1, 2))
-        # Illustrate the exchange's spelling without adding list indices to
-        # the placeholders or seeding a real coin recommendation.
-        symbols = ['SIMBOL_USDT', 'SIMBOLLAIN_USDT'][:count or 1]
-        instruction = ('Isi SYMBOLS dengan tepat ' + str(count) + ' coin'
-            if count is not None else 'Isi SYMBOLS sesuai jumlah coin yang diminta')
-        contract = (instruction + ', tanpa duplikasi, coin pembanding, atau coin yang dikecualikan. '
-            'Ganti contoh dengan simbol Binance yang sebenarnya, tanpa pemisah atau nomor urut tambahan. '
-            'Format: ' + json.dumps({'SYMBOLS': symbols}, separators=(',', ':')) + '.')
+        contract = screening_json_contract(count, public_scope='public_excluded_symbols' in context)
     elif fields == {'symbol', 'order_ref', 'decision'} or {'symbol', 'side'} <= fields:
         symbol = context.get('symbol')
         _need(symbol is None or type(symbol) is str and re.fullmatch(r'[A-Z0-9]{2,24}USDT', symbol))
@@ -193,12 +187,17 @@ def render_screening_prompt(payload, formatted_original):
     details = ''
     if context is not None:
         _need(type(context) is dict and set(context) <= {
-            'requested_count', 'excluded_symbols', 'replacement_instruction'})
+            'requested_count', 'excluded_symbols', 'replacement_instruction', 'public_excluded_symbols'})
         count, excluded = context.get('requested_count'), context.get('excluded_symbols')
         _need(type(count) is int and count in (1, 2) and type(excluded) is list
               and all(type(symbol) is str and re.fullmatch(r'[A-Z0-9]{2,24}USDT', symbol) for symbol in excluded))
+        _need(screening_public_exclusions_valid(context))
         details = f'\n\nKapasitas saat ini {count} coin. '
-        if excluded:
+        if 'public_excluded_symbols' in context:
+            public = context['public_excluded_symbols']
+            if public:
+                details += 'Hindari coin dengan posisi atau limit entry aktif: ' + ', '.join(public) + '.'
+        elif excluded:
             details += 'Pilih coin pengganti; jangan mengulang coin berikut dalam siklus ini: ' + ', '.join(excluded) + '.'
     result = payload['prompt'] + details + '\n\n' + compact_summary(payload)
     _need(len(result.encode('utf-8')) <= MAX_PROMPT_BYTES and web_prompt_allowed(result))

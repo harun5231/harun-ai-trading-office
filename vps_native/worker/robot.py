@@ -11,7 +11,8 @@ from pathlib import Path
 from datetime import datetime,timezone
 from zoneinfo import ZoneInfo
 from .core import D,Review,day,now,risk_check,preflight,RISK_MODEL,NORMALIZED_REWARD_RISK_POLICY,DYNAMIC_RISK_MODEL,DYNAMIC_REWARD_RISK_POLICY,validated_risk_target
-from .account_state import (account_state,screening_contract,MANUAL_ONLY_SYMBOLS,MAX_REPLACEMENTS)
+from .account_state import (account_state,screening_contract,screening_replacement_context,
+    MANUAL_ONLY_SYMBOLS,MAX_REPLACEMENTS)
 from .robot_store import RobotStore
 from .order_gateway import OrderGateway,GatewayUnavailable,NOT_CONNECTED,build_intent,require_implementation
 from .neuroapi import SETUP_SCHEMA,SETUP_SCHEMA_V4,ResearchPaused,selections,setup
@@ -845,8 +846,6 @@ class Coordinator:
         day_exclusions=screening_day_exclusions(self,today)
         catalog=self.market.catalog();prompt,schema=screening_contract(count)
         if not initial:prompt=REPLACEMENT_SCREENING.format(count=count)
-        elif day_exclusions:
-            prompt+='\n\nHindari coin dengan keputusan HOLD atau BATALKAN terkonfirmasi pada hari WIB ini: '+', '.join(sorted(day_exclusions))+'. Pilih coin lain sesuai kapasitas yang diminta.'
         index=data['screen']+1;operation=cycle+':screening:'+str(index)+':'+str(count)
         # A paid response received before a crash is drained without rebuilding
         # its historical request body or sending another provider request.
@@ -863,9 +862,8 @@ class Coordinator:
             self.unclaim_unsent_research(operation)
             return self.store.report('WAITING',account,wait_reason=self.pause_reason())
         try:
-            context=None if initial else dict(requested_count=count,
-                excluded_symbols=sorted(set(data['seen'])|day_exclusions|self.exposed_symbols(account)|MANUAL_ONLY_SYMBOLS),
-                replacement_instruction='Choose different Binance USD-M USDT perpetual coins that are not in excluded_symbols.')
+            context=None if initial else screening_replacement_context(count,
+                set(data['seen'])|day_exclusions|self.exposed_symbols(account)|MANUAL_ONLY_SYMBOLS,account)
             value=(self.completed_value(cached,lambda v:selections(v,catalog,count)) if cached else
                 self.neuro.ask(operation,prompt,schema,lambda v:selections(v,catalog,count),context,catalog=catalog,
                     continue_if=lambda:self.allowed(today)))

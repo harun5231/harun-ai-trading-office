@@ -39,6 +39,25 @@ def bound(reply,symbols,*,count=2):
  return payload,request,receipt(request,symbols),turns
 
 class SemanticScreeningTests(unittest.TestCase):
+ def test_entry_caution_preserves_an_agreed_shortlist_without_weakening_material_checks(self):
+  from agent.neurobro_reply import parse_analysis_reply
+  sentence = ('Data yang ada belum cukup untuk menyebut salah satunya punya peluang profit tinggi '
+   'atau memberi arah entry.')
+  reply = ('Pilih $DOGEUSDT dan $XRPUSDT sebagai kandidat pantauan.\n' + sentence + '\n'
+   'Coin dipilih: $DOGEUSDT - relatif lebih tahan; $XRPUSDT - likuiditas futures tinggi.\n'
+   '{"SYMBOLS":["DOGE_USDT","XRP_USDT"]}')
+  symbols = ['DOGEUSDT', 'XRPUSDT']
+  self.assertEqual(screening_interpretation(reply,*bound(reply,symbols)),{'symbols':symbols})
+  with self.assertRaisesRegex(ReplyIncomplete,'JSON_SUMMARY_INVALID'):
+   parse_screening_reply(reply)
+  for material in ('Chart 15M belum terbaca.', 'CSV yang diberikan tidak lengkap.', 'Data belum cukup.'):
+   unreadable = reply.replace(sentence,sentence+' '+material)
+   with self.subTest(material=material),self.assertRaisesRegex(ReplyIncomplete,'INPUT_UNREADABLE'):
+    screening_interpretation(unreadable,*bound(unreadable,symbols))
+  with self.assertRaisesRegex(ReplyIncomplete,'INPUT_UNREADABLE'):
+   parse_analysis_reply(sentence+'\n{"COIN":"DOGEUSDT","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}',
+    'DOGEUSDT')
+
  def test_actual_nov14_bare_json_uses_original_mini_reading_without_screening_prices(self):
   row=json.loads((Path(__file__).parent/'fixtures/neurobro_screening_alias_20261114.json').read_text())
   reply=row['reply'];symbols=row['mini_decision']['symbols'];args=bound(reply,symbols);before=copy.deepcopy(args)
@@ -343,6 +362,65 @@ class SemanticScreeningHookTests(unittest.TestCase):
   self.assertIn('LTCUSDT sudah dikecualikan',question);self.assertIn('pengganti',question)
   self.assertNotIn('bentuk COIN:',question)
   self.assertEqual(case.reasoner.request.call_args.args[0]['conversation_context']['turns'],case.bridge._turns())
+
+ def test_mini_cannot_add_exclusions_to_a_new_screening_draft(self):
+  case,payload=self.setup_hook('COIN: FILUSDT, LTCUSDT')
+  payload['context'].update(excluded_symbols=['LTCUSDT'],public_excluded_symbols=[])
+  case.reasoner.compose.side_effect=lambda request:receipt(request,[],action='PROMPT',
+   question='Pilih coin dan jangan mengulang LTCUSDT.')
+  with self.assertRaises(fixtures.NotSubmitted):case.hook.ask(payload,lambda:True,deadline=80)
+  self.assertEqual(case.bridge.clicks,0)
+
+ def test_new_screening_followup_names_only_public_exclusions(self):
+  from worker.screening_response_recovery import _matches_rendered_screening_followup
+  first='COIN: FILUSDT, LTCUSDT';updated='COIN: FILUSDT, ATOMUSDT'
+  for public in ([],['LTCUSDT']):
+   with self.subTest(public=public):
+    case,payload=self.setup_hook(first);case.bridge.final=updated
+    payload['context'].update(excluded_symbols=['LTCUSDT'],public_excluded_symbols=public)
+    case.reasoner.request.side_effect=lambda request:receipt(request,
+     ['FILUSDT','LTCUSDT']if request['reply']==first else['FILUSDT','ATOMUSDT'])
+    result=case.hook.ask(payload,lambda:True,deadline=80)
+    self.assertEqual(result['output'],{'symbols':['FILUSDT','ATOMUSDT']})
+    self.assertEqual(case.bridge.clicks,2)
+    messages=case.bridge._turns();question=messages[2]['text']
+    self.assertNotIn('jangan mengulang',messages[0]['text'])
+    self.assertNotIn('LTCUSDT',messages[0]['text'])
+    self.assertEqual('LTCUSDT' in question,bool(public))
+    self.assertEqual('posisi atau limit entry aktif' in question,bool(public))
+    self.assertNotIn('coin yang dikecualikan',question)
+    request=case.reasoner.request.call_args_list[0].args[0]
+    prior=(request,receipt(request,['FILUSDT','LTCUSDT']))
+    self.assertTrue(_matches_rendered_screening_followup(payload,messages[:2],question,2,prior))
+    self.assertFalse(_matches_rendered_screening_followup(payload,messages[:2],question+'\nLTCUSDT',2,prior))
+
+ def test_new_mini_clarification_removes_cross_turn_exclusion_directives_only(self):
+  from agent.native_data_files import final_json_prompt
+  from worker.screening_response_recovery import _matches_rendered_screening_followup
+  first='LTCUSDT masih perlu dibandingkan. Belum ada pilihan akhir.'
+  final='COIN: FILUSDT, ATOMUSDT'
+  for question, neutral in (
+   ('Pesannya “jangan mengulang coin”. Mana pilihan akhirnya?',True),
+   ('Hindari coin yang sudah dibahas dan nyatakan pilihan akhir.',True),
+   ('Kecualikan LTCUSDT dan pilih alternatif.',True),
+   ('Coin mana yang menjadi pilihan akhir?',False),
+  ):
+   with self.subTest(question=question):
+    case,payload=self.setup_hook(first);case.bridge.final=final
+    payload['context'].update(excluded_symbols=['LTCUSDT'],public_excluded_symbols=[])
+    case.reasoner.request.side_effect=lambda request: (receipt(request,[],action='CLARIFY',question=question)
+     if request['reply']==first else receipt(request,['FILUSDT','ATOMUSDT']))
+    result=case.hook.ask(payload,lambda:True,deadline=80)
+    self.assertEqual(result['output'],{'symbols':['FILUSDT','ATOMUSDT']})
+    self.assertEqual(case.bridge.clicks,2)
+    messages=case.bridge._turns();sent=messages[2]['text']
+    self.assertEqual(question in sent,not neutral)
+    self.assertEqual('Mohon nyatakan pilihan final' in sent,neutral)
+    request=case.reasoner.request.call_args_list[0].args[0]
+    prior=(request,receipt(request,[],action='CLARIFY',question=question))
+    self.assertTrue(_matches_rendered_screening_followup(payload,messages[:2],sent,2,prior))
+    legacy=copy.deepcopy(payload);legacy['context'].pop('public_excluded_symbols')
+    self.assertTrue(_matches_rendered_screening_followup(legacy,messages[:2],final_json_prompt(legacy,question),2,prior))
 
  def test_missing_coin_count_gets_capacity_feedback_instead_of_reformatting(self):
   first='Pilihan final saya FILUSDT.';updated='Pilihan final saya FILUSDT dan ATOMUSDT.'

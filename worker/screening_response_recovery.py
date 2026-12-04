@@ -323,7 +323,10 @@ TERMINAL_PROVIDER_ERROR_HOOK = '1d516829b20a27229be3a991953b60fb2b78bfe97fa53c4f
 SCREENING_ATTEMPT_HOOK = 'e99f8b1aa3668bc9798f899dee29e7143d57d844f9a69849e4d9a91ad204487d'
 ANALYSIS_COMPOSE_ENDED_RETURN_HOOK = '917e3a71f8df653c27a2f414c1f2a1a9b2aa672f242a8b58af26f010a4deb1b8'
 ANALYSIS_HOLD_ENDED_RETURN_HOOK = 'e460ec40ff4a5e0e0fd1d9de14116c1f2ba294a5f1f691c7a275677675656e49'
-ANALYSIS_ENDED_RETURN_HOOKS = frozenset((ANALYSIS_COMPOSE_ENDED_RETURN_HOOK, ANALYSIS_HOLD_ENDED_RETURN_HOOK))
+HUMAN_GATE_READ_TIMEOUT = 'HUMAN_GATE_UI_READ_TIMEOUT'
+SCREENING_SCOPE_ENDED_RETURN_HOOK = 'a0753ea7d05824a802a2705c2d9ffe3b6ee39cc119f8019ebb42d0746e331d2b'
+ANALYSIS_ENDED_RETURN_HOOKS = frozenset((ANALYSIS_COMPOSE_ENDED_RETURN_HOOK, ANALYSIS_HOLD_ENDED_RETURN_HOOK,
+    SCREENING_SCOPE_ENDED_RETURN_HOOK))
 ENDED_RETURN_SOURCES = frozenset(((ENDED_RETURN_PRODUCER, ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, PREVIOUS_ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, CONTEXT_ENDED_RETURN_HOOK),
@@ -332,7 +335,8 @@ ENDED_RETURN_SOURCES = frozenset(((ENDED_RETURN_PRODUCER, ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, TERMINAL_PROVIDER_ERROR_HOOK),
     (ENDED_RETURN_PRODUCER, SCREENING_ATTEMPT_HOOK),
     (ENDED_RETURN_PRODUCER, ANALYSIS_COMPOSE_ENDED_RETURN_HOOK),
-    (ENDED_RETURN_PRODUCER, ANALYSIS_HOLD_ENDED_RETURN_HOOK)))
+    (ENDED_RETURN_PRODUCER, ANALYSIS_HOLD_ENDED_RETURN_HOOK),
+    (ENDED_RETURN_PRODUCER, SCREENING_SCOPE_ENDED_RETURN_HOOK)))
 RECEIVED_NATIVE_SOURCE = '30ea13cd51706b1db65620cdfb5f8db6dec1c9b3b8a20c9b7ca1d6c9db07f72e'
 RECEIVED_SCHEMA = '''CREATE TABLE IF NOT EXISTS screening_response_recoveries(
  operation TEXT PRIMARY KEY,request_sha256 TEXT NOT NULL,proof_sha256 TEXT NOT NULL,
@@ -371,6 +375,7 @@ def stored_screening_request(db, operation):
     from .research_provider import request_body, BROWSER_PROVIDER, BROWSER_CONTRACT
     from .neuroapi import screening_count, SYMBOL_PATTERN
     from .http_client import unique
+    from agent.neurobro_reply import screening_public_exclusions_valid
     _require(type(operation) is str)
     match = re.fullmatch(r'(\d{4}-\d{2}-\d{2}):robot-v9:(0|[1-9]\d{0,11}):screening:(0|[1-9]\d{0,11}):([12])', operation)
     _require(match is not None)
@@ -391,12 +396,14 @@ def stored_screening_request(db, operation):
     if index == 0:
         _require(context is None)
     else:
-        _require(type(context) is dict and set(context) == {'requested_count', 'excluded_symbols', 'replacement_instruction'}
+        _require(type(context) is dict and set(context) - {'public_excluded_symbols'} == {
+            'requested_count', 'excluded_symbols', 'replacement_instruction'}
             and type(context['requested_count']) is int and context['requested_count'] == count
             and type(context['excluded_symbols']) is list
             and all(type(symbol) is str and re.fullmatch(SYMBOL_PATTERN, symbol) for symbol in context['excluded_symbols'])
             and context['excluded_symbols'] == sorted(set(context['excluded_symbols']))
-            and type(context['replacement_instruction']) is str and bool(context['replacement_instruction'].strip()))
+            and type(context['replacement_instruction']) is str and bool(context['replacement_instruction'].strip())
+            and screening_public_exclusions_valid(context))
     return body, request_hash, match
 
 
@@ -637,8 +644,8 @@ def screening_interpretation_proof_output(proof, payload, text, *, created, rece
         and review['needs_followup'] is False and entry['value']['observed_at'] == proof['observed_at']
         and entry['name'] == 'screening-review-' + _digest({key: payload[key]
             for key in ('operation', 'request_sha256')}) + '-' + request['request_id'] + '.json')
-    from agent.neurobro_reply import screening_interpretation, _TECHNICAL
-    _require(_TECHNICAL.search(text) is None, 'NEUROBRO_INPUT_UNREADABLE')
+    from agent.neurobro_reply import screening_interpretation, screening_input_unreadable
+    _require(not screening_input_unreadable(text), 'NEUROBRO_INPUT_UNREADABLE')
     try:
         return screening_interpretation(text, payload, request, review, rows)
     except ValueError:
@@ -1439,7 +1446,11 @@ def _ended_screening_return(proof, payload, created, *, max_age, archived_price_
     rows = proof['rows']
     _require((value['phase'] == 'INITIAL') is (len(rows) == 2))
     chain = value['chain']
-    _require(type(chain) is list and len(chain) == 2)
+    _require(type(chain) is list)
+    if len(chain) == 4:
+        _validate_ended_human_gate_timeout(proof, entry)
+        return value
+    _require(len(chain) == 2)
     def frames(error):
         _require(type(error) is dict and set(error) == {'class', 'reason', 'frames',
             'message_sha256', 'message_characters'} and type(error['frames']) is list
@@ -1560,6 +1571,65 @@ def _ended_screening_return(proof, payload, created, *, max_age, archived_price_
     return value
 
 
+def _validate_ended_human_gate_timeout(proof, entry):
+    """Recognize the native post-Send status read that ended before review."""
+    ended = entry['value']
+    _require(entry['hook_source_sha256'] in (ANALYSIS_HOLD_ENDED_RETURN_HOOK, SCREENING_SCOPE_ENDED_RETURN_HOOK)
+        and ended['phase'] == 'INITIAL' and 'gate_failure' not in ended
+        and proof.get('room_initial_state') == 'BOUND'
+        and proof['room_witness'].get('journal_url_matches') is True
+        and proof.get('screening_review_identity') is None and proof['review_receipts'] == [])
+    chain = ended['chain']
+    fields = {'class', 'reason', 'frames', 'message_sha256', 'message_characters'}
+    for item, kind, reason in zip(chain,
+            ('OutcomeUnknown', 'HumanGateObservationUnavailable', 'TimeoutError', 'TimeoutError'),
+            (None, HUMAN_GATE_READ_TIMEOUT, None, None)):
+        expected_fields = fields | {'ui_observation'} if reason == HUMAN_GATE_READ_TIMEOUT else fields
+        _require(type(item) is dict and set(item) == expected_fields and item['class'] == kind and item['reason'] == reason
+            and type(item['message_sha256']) is str and re.fullmatch('[a-f0-9]{64}', item['message_sha256'])
+            and type(item['message_characters']) is int and 0 <= item['message_characters'] <= 65536
+            and type(item['frames']) is list and 1 <= len(item['frames']) <= 24
+            and all(type(frame) is dict and set(frame) == {'file', 'function', 'line'}
+                and type(frame['file']) is str and type(frame['function']) is str
+                and type(frame['line']) is int and frame['line'] > 0 for frame in item['frames']))
+    def calls(item):
+        return [(frame['file'], frame['function']) for frame in item['frames']]
+    status_failure = chain[1]
+    ui = status_failure['ui_observation']
+    _require(type(ui) is dict and set(ui) == {'reason', 'attempts', 'elapsed_ms', 'errors'}
+        and ui['reason'] == HUMAN_GATE_READ_TIMEOUT and type(ui['attempts']) is int and ui['attempts'] == 3
+        and type(ui['elapsed_ms']) is int and 0 <= ui['elapsed_ms'] <= 10000
+        and type(ui['errors']) is list and len(ui['errors']) == ui['attempts'])
+    for error in ui['errors']:
+        _require(type(error) is dict and set(error) == {'reason', 'retryable', 'exception_class',
+            'message_sha256', 'message_characters'} and error['retryable'] is True
+            and error['reason'] in (HUMAN_GATE_READ_TIMEOUT, 'HUMAN_GATE_UI_OBSERVATION_UNVERIFIED',
+                                    'HUMAN_GATE_UI_CONTEXT_UNAVAILABLE')
+            and type(error['exception_class']) is str and re.fullmatch('[A-Za-z_][A-Za-z0-9_]{0,99}', error['exception_class'])
+            and type(error['message_sha256']) is str and re.fullmatch('[a-f0-9]{64}', error['message_sha256'])
+            and type(error['message_characters']) is int and 0 <= error['message_characters'] <= 65536)
+    _require(ui['errors'][-1] == dict(reason=HUMAN_GATE_READ_TIMEOUT, retryable=True,
+        exception_class=chain[2]['class'], message_sha256=chain[2]['message_sha256'],
+        message_characters=chain[2]['message_characters']))
+    _require(status_failure['message_sha256'] == _sha(HUMAN_GATE_READ_TIMEOUT)
+        and status_failure['message_characters'] == len(HUMAN_GATE_READ_TIMEOUT)
+        and calls(chain[0]) == [('/app/agent/native_browser_hook.py', '_ask'),
+            ('/app/browser_runtime/dom.py', 'ask')]
+        and calls(status_failure) == [('/app/browser_runtime/dom.py', 'ask'),
+            ('/app/browser_runtime/dom.py', 'status'),
+            ('/app/agent/native_human_gate_status.py', 'visible_human_gate'),
+            ('/app/agent/native_human_gate_status.py', 'unavailable')]
+        and [frame['line'] for frame in status_failure['frames']] == [513, 232, 188, 159])
+    playwright = r'/usr/(?:local/)?lib/python3\.\d+/(?:site|dist)-packages/playwright/_impl/'
+    for item, expected in zip(chain[2:], ((('_locator.py', 'evaluate'), ('_locator.py', '_with_element'),
+            ('_locator.py', 'element_handle'), ('_frame.py', 'wait_for_selector'), ('_connection.py', 'send'),
+            ('_connection.py', 'wrap_api_call')), (('_connection.py', 'wrap_api_call'),
+            ('_connection.py', '_inner_send')))):
+        frames = calls(item)
+        _require(len(frames) == len(expected) and all(re.fullmatch(playwright + re.escape(module), file)
+            and actual == function for (file, actual), (module, function) in zip(frames, expected)))
+
+
 def _ended_screening_review_identity(proof, payload, created, *, max_age):
     """Use exact old native rows only as provenance for an existing review."""
     identity = proof.get('screening_review_identity')
@@ -1639,23 +1709,36 @@ def _validate_ended_screening(envelope, payload, created, *, max_age, now, retai
 def _ended_screening_disposition(proof, ended, *, archived_price_refusal):
     if archived_price_refusal:
         return 'REPLY_RECEIVED'
-    from agent.neurobro_reply import _TECHNICAL
+    from agent.neurobro_reply import _TECHNICAL, screening_input_unreadable
 
     site_unavailable = ended.get('gate_failure', {}).get('reason') == 'SITE_STATUS'
-    return ('TECHNICAL_REPLY_RECEIVED' if not site_unavailable and _TECHNICAL.search(proof['rows'][-1]['text'])
+    text = proof['rows'][-1]['text']
+    unreadable = (screening_input_unreadable(text) if ended['chain'][1]['reason'] == HUMAN_GATE_READ_TIMEOUT
+        else _TECHNICAL.search(text) is not None)
+    return ('TECHNICAL_REPLY_RECEIVED' if not site_unavailable and unreadable
         else 'REPLY_RECEIVED')
 
 
-def _ended_screening_cycle_data(cycle, index, count, *, archived_price_refusal):
+def _ended_screening_cycle_data(cycle, index, count, *, close_cycle):
     data = json.loads(cycle['data'])
     data['screen'] = index
     if index:
         data['replacements'] += 1
-    if archived_price_refusal:
+    if close_cycle:
         data.pop('replacement_due', None)
     else:
         data['replacement_due'] = count
     return data
+
+
+def _ended_screening_retry_at(db, operation, current, ended, disposition, *, archived_price_refusal):
+    reason = ended['chain'][1]['reason']
+    if reason == SCREENING_DATA_REFUSAL and not archived_price_refusal:
+        return _screening_data_retry_not_before(db, operation, current)
+    if (reason == HUMAN_GATE_READ_TIMEOUT and disposition == 'TECHNICAL_REPLY_RECEIVED'
+            and datetime.fromtimestamp(current, ZoneInfo('Asia/Jakarta')).date().isoformat() == operation[:10]):
+        return _screening_data_retry_not_before(db, operation, current, failed_at=ended['at'])
+    return None
 
 
 def _retire_ended_screening(provider, envelope, payload, before, *, index, count, current,
@@ -1679,19 +1762,24 @@ def _retire_ended_screening(provider, envelope, payload, before, *, index, count
         failure_sha256=proof['screening_ended_return']['sha256'], max_age=max_age,
         preimage_sha256=_sha(_wire(before)))
     data_refusal = ended['chain'][1]['reason'] == SCREENING_DATA_REFUSAL and not archived_price_refusal
+    status_timeout = ended['chain'][1]['reason'] == HUMAN_GATE_READ_TIMEOUT
     site_unavailable = ended.get('gate_failure', {}).get('reason') == 'SITE_STATUS'
-    data = _ended_screening_cycle_data(cycle, index, count, archived_price_refusal=archived_price_refusal)
-    cycle_state = 'COMPLETE' if archived_price_refusal else 'ACTIVE'
+    close_cycle = archived_price_refusal or (status_timeout
+        and datetime.fromtimestamp(current, ZoneInfo('Asia/Jakarta')).date().isoformat() != cycle['day'])
+    data = _ended_screening_cycle_data(cycle, index, count, close_cycle=close_cycle)
+    cycle_state = 'COMPLETE' if close_cycle else 'ACTIVE'
     db.execute('BEGIN IMMEDIATE')
     try:
         _require(permitted() is True and _snapshot(db, operation, cycle['id']) == before, 'RESEARCH_PAUSED')
         _require(not db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?', (operation,)).fetchone())
-        if (ended['chain'][1]['class'] == 'ReplyIncomplete' or data_refusal
+        if (ended['chain'][1]['class'] == 'ReplyIncomplete' or data_refusal or status_timeout
                 or site_unavailable or archived_price_refusal):
             _screening_no_descendants(db, operation, cycle['id'], data['seen'],
-                earlier_accepted_before=api['created'] if site_unavailable else None)
-        if data_refusal:
-            sealed['retirement']['retry_not_before'] = _screening_data_retry_not_before(db, operation, current)
+                earlier_accepted_before=api['created'] if site_unavailable or status_timeout else None)
+        retry = _ended_screening_retry_at(db, operation, current, ended, sealed['retirement']['disposition'],
+            archived_price_refusal=archived_price_refusal)
+        if retry is not None:
+            sealed['retirement']['retry_not_before'] = retry
         raw = _wire(sealed)
         _require(db.execute('SELECT 1 FROM screening_response_recoveries WHERE operation=?', (operation,)).fetchone() is None)
         db.execute('INSERT INTO screening_response_recoveries VALUES(?,?,?,?,?,?,?,?)',
@@ -1733,20 +1821,21 @@ def _sealed_ended_screening(db, journal, body, request_hash):
     proof, ended, stale, archived_price_refusal = _validate_ended_screening(envelope,
         {**body, 'request_sha256': request_hash},
         api['created'], max_age=retirement['max_age'], now=journal['created'], retained=True)
-    if archived_price_refusal:
+    status_timeout = ended['chain'][1]['reason'] == HUMAN_GATE_READ_TIMEOUT
+    if archived_price_refusal or (status_timeout
+            and datetime.fromtimestamp(journal['created'], ZoneInfo('Asia/Jakarta')).date().isoformat() != cycle['day']):
         index, count = map(int, operation.rsplit(':', 2)[1:])
-        data = _ended_screening_cycle_data(cycle, index, count, archived_price_refusal=True)
+        data = _ended_screening_cycle_data(cycle, index, count, close_cycle=True)
         _require(_row(db, 'robot_cycles', 'id', cycle['id']) == {**cycle,
             'state': 'COMPLETE', 'data': json.dumps(data)})
-        _screening_no_descendants(db, operation, cycle['id'], data['seen'])
-    if ended['chain'][1]['reason'] == SCREENING_DATA_REFUSAL and not archived_price_refusal:
-        _require(retirement.get('retry_not_before') == _screening_data_retry_not_before(
-            db, operation, journal['created']))
-    else:
-        _require('retry_not_before' not in retirement)
+        _screening_no_descendants(db, operation, cycle['id'], data['seen'],
+            earlier_accepted_before=api['created'] if status_timeout else None)
+    disposition = _ended_screening_disposition(proof, ended, archived_price_refusal=archived_price_refusal)
+    retry = _ended_screening_retry_at(db, operation, journal['created'], ended, disposition,
+        archived_price_refusal=archived_price_refusal)
+    _require(('retry_not_before' not in retirement) if retry is None else retirement.get('retry_not_before') == retry)
     _require(stale and retirement['failure_sha256'] == proof['screening_ended_return']['sha256']
-        and retirement['disposition'] == _ended_screening_disposition(
-            proof, ended, archived_price_refusal=archived_price_refusal)
+        and retirement['disposition'] == disposition
         and _row(db, 'api_requests', 'operation', operation) == {**api,
             'state': RECEIVED_TERMINAL, 'output': None, 'failure_code': RECEIVED_REASON}
         and _row(db, 'robot_jobs', 'operation', operation) == {**job, 'state': 'COMPLETE'}
@@ -1755,11 +1844,11 @@ def _sealed_ended_screening(db, journal, body, request_hash):
     return before, envelope
 
 
-def _screening_data_retry_not_before(db, operation, current):
+def _screening_data_retry_not_before(db, operation, current, *, failed_at=None):
     # Allow one retry after a new 15m market-data window. Consecutive no-data
     # replies wait through the next WIB reset to avoid spending site quota on
     # the same failed request. A real decision breaks that streak.
-    retry = current + PROVIDER_ERROR_BACKOFF[-1]
+    retry = (current if failed_at is None else failed_at) + PROVIDER_ERROR_BACKOFF[-1]
     previous = db.execute('''SELECT r.* FROM robot_jobs j
         LEFT JOIN screening_response_recoveries r ON r.operation=j.operation
         WHERE j.kind='SCREENING' AND j.rowid < (SELECT rowid FROM robot_jobs WHERE operation=?)
@@ -1963,7 +2052,8 @@ def _sealed_duplicate_screening(db, journal, body, request_hash):
 
 def _matches_rendered_screening_followup(payload, rows, text, count, prior):
     """Check the exact historical public footer without a browser renderer."""
-    from agent.neurobro_reply import ReplyIncomplete, parse_reply_for_payload, screening_interpretation
+    from agent.neurobro_reply import (ReplyIncomplete, parse_reply_for_payload, screening_interpretation,
+        screening_excluded_followup, screening_json_contract, screening_clarification_question)
 
     request, review = prior
     if 'conversation_context' not in request:
@@ -1976,11 +2066,7 @@ def _matches_rendered_screening_followup(payload, rows, text, count, prior):
             screening_interpretation(answer, payload, request, review, request['conversation_context']['turns'])
         except ReplyIncomplete as error:
             if str(error) == 'NEUROBRO_SCREENING_EXCLUDED_SYMBOL':
-                excluded = (payload['context'] or {}).get('excluded_symbols', [])
-                invalid = [symbol for symbol in decision['symbols'] if symbol in excluded]
-                question = ('Koin ' + ', '.join(invalid) + ' sudah dikecualikan dari siklus ini. '
-                    'Pilih pengganti, pertahankan kandidat yang masih sah, lalu nyatakan pilihan final '
-                    'untuk ' + capacity + '. Jangan berikan level setup sebelum chart coin tersebut dikirim.')
+                question = screening_excluded_followup(payload, decision['symbols'], count)
             elif str(error) == 'NEUROBRO_SCREENING_COUNT_MISMATCH':
                 question = ('Kapasitas saat ini meminta ' + capacity + '. Pertahankan pilihan yang sudah jelas '
                     'dan lengkapi jumlah coin yang belum terpenuhi, lalu nyatakan pilihan final. '
@@ -1990,7 +2076,7 @@ def _matches_rendered_screening_followup(payload, rows, text, count, prior):
         else:
             return False
     elif decision['action'] == 'CLARIFY':
-        question = decision['question']
+        question = screening_clarification_question(payload, decision['question'])
     else:
         try:
             parse_reply_for_payload(answer, payload)
@@ -1998,11 +2084,8 @@ def _matches_rendered_screening_followup(payload, rows, text, count, prior):
             question = _received_coin_summary(count)
         else:
             return False
-    contract = ('Isi SYMBOLS dengan tepat ' + str(count) + ' coin'
-        ', tanpa duplikasi, coin pembanding, atau coin yang dikecualikan. '
-        'Ganti contoh dengan simbol Binance yang sebenarnya, tanpa pemisah atau nomor urut tambahan. '
-        'Format: ' + json.dumps({'SYMBOLS': ['SIMBOL_USDT', 'SIMBOLLAIN_USDT'][:count]}, separators=(',', ':')) + '.\n'
-        'Setelah penjelasanmu, akhiri jawaban dengan satu JSON final sesuai format yang diminta.')
+    contract = (screening_json_contract(count, public_scope='public_excluded_symbols' in (payload['context'] or {}))
+        + '\nSetelah penjelasanmu, akhiri jawaban dengan satu JSON final sesuai format yang diminta.')
     expected = question if question.endswith(contract) else question.rstrip() + '\n\n' + contract
     return text == expected
 
@@ -2010,13 +2093,13 @@ def _matches_rendered_screening_followup(payload, rows, text, count, prior):
 def _screening_source(provider, envelope, payload, created, *, catalog, max_age, now,
         retained=False, require_approval=True):
     """Validate original source/decision custody without admitting market eligibility."""
-    from agent.neurobro_reply import _TECHNICAL
+    from agent.neurobro_reply import screening_input_unreadable
     from .neuroapi import screening_count
     proof = _received_screening_shape(envelope, payload, created,
         max_age=max_age, now=now, retained=retained)
     rows = proof['rows']; room = proof['room']; users = list(range(0, len(rows), 2))
     count = screening_count(payload['output_schema'])
-    _require(count in (1, 2) and _TECHNICAL.search(rows[-1]['text']) is None, 'NEUROBRO_INPUT_UNREADABLE')
+    _require(count in (1, 2) and not screening_input_unreadable(rows[-1]['text']), 'NEUROBRO_INPUT_UNREADABLE')
     output, review = _reviewed_screening_output(proof, payload, rows, require_approval=require_approval)
     if payload['context'] is not None:
         _require(not set(output['symbols']) & set(payload['context']['excluded_symbols']))
@@ -2256,7 +2339,7 @@ def _screening_locator_timeout(proof, payload, created):
     ended = entry['value']
     chain = ended['chain']
     _require(ended['phase'] == 'INITIAL' and 'gate_failure' not in ended
-        and entry['hook_source_sha256'] == ANALYSIS_HOLD_ENDED_RETURN_HOOK
+        and entry['hook_source_sha256'] in (ANALYSIS_HOLD_ENDED_RETURN_HOOK, SCREENING_SCOPE_ENDED_RETURN_HOOK)
         and type(chain) is list and len(chain) == 3)
     for item, kind in zip(chain, ('OutcomeUnknown', 'TimeoutError', 'TimeoutError')):
         _require(type(item) is dict and set(item) == {'class', 'reason', 'frames',
@@ -2533,7 +2616,7 @@ def recover_received_screening(provider, envelope, *, catalog, max_age, now=None
         proof = _received_screening_shape(envelope, payload, api['created'],
             max_age=max_age, now=current)
         try:
-            _ended_screening_return(proof, payload, api['created'], max_age=max_age)
+            ended_return = _ended_screening_return(proof, payload, api['created'], max_age=max_age)
         except Review as error:
             if str(error) != 'SCREENING_RESPONSE_RECOVERY_UNVERIFIED':
                 raise
@@ -2542,8 +2625,13 @@ def recover_received_screening(provider, envelope, *, catalog, max_age, now=None
             # source-bound Mini approval path; never infer NOT_SENT or replay.
             pass
         else:
-            return _retire_ended_screening(provider, envelope, payload, before, index=index,
-                count=count, current=current, max_age=max_age, permitted=permitted)
+            # A fresh complete reply after a transient status read can still
+            # follow the ordinary bound review. Expired replies cannot trade.
+            if (ended_return['chain'][1]['reason'] != HUMAN_GATE_READ_TIMEOUT
+                    or current - api['created'] > max_age
+                    or datetime.fromtimestamp(current, ZoneInfo('Asia/Jakarta')).date().isoformat() != cycle['day']):
+                return _retire_ended_screening(provider, envelope, payload, before, index=index,
+                    count=count, current=current, max_age=max_age, permitted=permitted)
     if callable(catalog):
         catalog = catalog()
     if journal is None and not accepted_hold and old_receipt is None:
