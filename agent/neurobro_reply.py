@@ -71,12 +71,29 @@ _SCREENING_MATERIAL_PURPOSE = re.compile(
     r'entry\b(?=[ \t]*(?:[.!?;\n)\]*_\x60]|[\u2013\u2014-][ \t]+keputusan\b|$))', re.I)
 
 
+
+# The final picks may appear between the requested materials and the trade
+# disclaimer. Recognize only explicit non-execution wording in that shape,
+# and preserve every other word so genuine material failures still match.
+_SCREENING_NONEXECUTION_DISCLAIMER = re.compile(
+    r'(?P<lead>\bchart[ \t]*(?:/|dan|\+)[ \t]*csv'
+    r'(?:[ \t]*,[ \t]*pilihan[ \t]+(?:saya[ \t]+)?'
+    r'[a-z0-9]{2,20}[ \t]+dan[ \t]+[a-z0-9]{2,20})?'
+    r'[ \t]*(?:[)\]*_\x60][ \t]*)*(?:[,;:\u2013\u2014-][ \t]*)?)'
+    r'bukan[ \t]+(?:rekomendasi[ \t]+)?untuk[ \t]+langsung[ \t]+'
+    r'(?:entry|membuka[ \t]+posisi)'
+    r'(?=[ \t]*(?:[.!?;\n)\]*_\x60]|[\u2013\u2014-][ \t]+keputusan\b|$))',
+    re.I)
+
+
 def screening_input_unreadable(text):
     """Distinguish limitations on entry advice from unreadable screening input."""
     if not text.strip():
         return False
     normalized = _SCREENING_ENTRY_CAVEAT.sub(' ', clean(text))
-    return _TECHNICAL.search(_SCREENING_MATERIAL_PURPOSE.sub(' ', normalized)) is not None
+    normalized = _SCREENING_MATERIAL_PURPOSE.sub(' ', normalized)
+    normalized = _SCREENING_NONEXECUTION_DISCLAIMER.sub(r'\g<lead> ', normalized)
+    return _TECHNICAL.search(normalized) is not None
 
 
 def symbol(value):
