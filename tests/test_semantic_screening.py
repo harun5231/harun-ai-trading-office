@@ -39,6 +39,36 @@ def bound(reply,symbols,*,count=2):
  return payload,request,receipt(request,symbols),turns
 
 class SemanticScreeningTests(unittest.TestCase):
+ def test_bound_screening_keeps_coin_identity_separate_from_conditional_directions(self):
+  coins=['AVAXUSDT','SOLUSDT']  # Mini's order need not match the final JSON order.
+  first='Pilih $SOLUSDT untuk long bersyarat dan $AVAXUSDT untuk short bersyarat - tunggu konfirmasi.'
+  middle='$AVAXUSDT - Short hanya jika volume meningkat.'
+  last='COIN dipilih: $SOLUSDT - momentum; $AVAXUSDT - likuid, short bersyarat.'
+  tail='{"SYMBOLS":["SOLUSDT","AVAXUSDT"]}'
+  def reply(first_line=first,middle_line=middle,last_line=last):
+   return '\n'.join((first_line,middle_line,last_line,tail))
+  r=reply()
+  self.assertEqual(screening_interpretation(r,*bound(r,coins)),{'symbols':coins})
+  with self.assertRaisesRegex(ReplyIncomplete,'SCREENING_AMBIGUOUS'):
+   parse_screening_reply(r)
+  for r in (reply(first+' Pilih hanya jika volume naik.'),
+   reply(first_line=first.replace(' dan ', ' atau ')),
+   reply(first_line=first.replace('$SOLUSDT', '$LINKUSDT')),
+   reply(middle_line='Pilihan alternatif: $ETHUSDT.'),
+   reply(middle_line='LONG jika breakout.'),
+   reply(middle_line='CSV tidak terbaca.'),
+   reply(last_line=last.replace('short bersyarat','long bersyarat')),
+   reply(last_line=last.replace('momentum','momentum jika volume naik')),
+   reply(last_line=last.replace('$SOLUSDT','$LINKUSDT')),
+   reply(last_line=last.replace('$AVAXUSDT','$SOLUSDT'))):
+   with self.subTest(reply=r),self.assertRaises(ReplyIncomplete):
+    screening_interpretation(r,*bound(r,coins))
+  r=reply()
+  args=bound(r,coins)
+  args[0]['context']['excluded_symbols']=['AVAXUSDT']
+  with self.assertRaisesRegex(ReplyIncomplete,'EXCLUDED_SYMBOL'):
+   screening_interpretation(r,*args)
+
  def test_entry_caution_preserves_an_agreed_shortlist_without_weakening_material_checks(self):
   from agent.neurobro_reply import parse_analysis_reply
   sentence = ('Data yang ada belum cukup untuk menyebut salah satunya punya peluang profit tinggi '
