@@ -672,6 +672,32 @@ def _screening_explicit_alias_conflict(scope, selected):
             compare(tokens)
 
 
+# This is an entry-timing note, not a conditional coin choice. Require an
+# independently stated shortlist by the analyst and the same sealed Mini set.
+_SCREENING_ENTRY_TIMING = re.compile(
+    r'(?i)(?:catatan[ \t]+entry|entry)[ \t]*:[ \t]*'
+    r'(?:tunggu[ \t]+)?(?:entry[ \t]+)?(?:hanya[ \t]+)?'
+    r'(?:jika|apabila|setelah)[ \t]+'
+    r'(?:ada[ \t]+)?(?:konfirmasi[ \t]+)?'
+    r'(?:breakout|retest|pullback|reclaim|volume)(?:[ \t]+(?:terkonfirmasi|valid|meningkat))?\.?'
+)
+
+
+def _screening_entry_timing_scope(scope, selected):
+    stronger, separator, note = scope.rpartition('\n')
+    if not separator or not _SCREENING_ENTRY_TIMING.fullmatch(note.strip()):
+        return scope
+    # Parse the independent selection without the final public JSON or entry
+    # note. A generic heading, comparison, or missing label cannot qualify.
+    if not _screening_strong_final(stronger):
+        return scope
+    try:
+        explicit = parse_screening_reply(stronger)['symbols']
+    except ReplyIncomplete:
+        return scope
+    return stronger if set(explicit) == set(selected) else scope
+
+
 def _screening_public_summary(value, prefix, *, semantic_symbols=None):
     """Validate an authored summary; aliases require the actual Mini reading.
 
@@ -729,6 +755,8 @@ def _screening_public_summary(value, prefix, *, semantic_symbols=None):
             _screening_explicit_alias_conflict(comparison_scope, selected)
         conditional_scope = (_screening_description_scope(comparison_scope, selected)
             if semantic_symbols == selected else comparison_scope)
+        if semantic_symbols is not None and set(semantic_symbols) == set(selected):
+            conditional_scope = _screening_entry_timing_scope(conditional_scope, selected)
         if _conditional_json_intro(conditional_scope, ('LONG', 'SHORT', 'HOLD')):
             raise ReplyIncomplete('NEUROBRO_SCREENING_AMBIGUOUS')
     return {'symbols': selected}
