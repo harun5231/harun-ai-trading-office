@@ -2350,7 +2350,7 @@ def _excluded_screening_source(envelope, payload, created, *, max_age, now, reta
     _require(type(max_age) is int and 30 <= max_age <= 300 and _finite(created) and _finite(now))
     day = datetime.fromtimestamp(now, ZoneInfo('Asia/Jakarta')).date().isoformat()
     origin = payload['operation'][:10]
-    if day < origin or (day == origin and now - created <= max_age):
+    if day < origin:
         return None
     reply = rows[-1].get('text') if type(rows[-1]) is dict else None
     selected = fully_excluded_screening_selection(reply, context)
@@ -2380,6 +2380,7 @@ def _excluded_screening_source(envelope, payload, created, *, max_age, now, reta
             and failure.get('request_sha256') == payload['request_sha256']
             and failure.get('phase') == 'INITIAL' and failure.get('accepted_reply_sha256') is None
             and failure.get('followup_intent_sha256') == [])
+    _require(day != origin or now - created > max_age, 'SCREENING_EXCLUDED_RESPONSE_AWAITING_EXPIRY')
     return selected
 
 
@@ -3327,7 +3328,7 @@ def resume_uncertain_screening(coordinator, today, account, *, only_operation=No
             'NEUROBRO_BUSY', 'NEUROBRO_UNAVAILABLE', 'NEUROBRO_BROWSER_NOT_CONFIGURED', 'RESEARCH_PAUSED',
             'SCREENING_REPLY_NOT_COMPLETE', 'SCREENING_MINI_APPROVAL_NOT_RETAINED', 'NEUROBRO_INPUT_UNREADABLE',
             'SCREENING_ENDED_RESPONSE_AWAITING_EXPIRY',
-            'SCREENING_DUPLICATE_RESPONSE_AWAITING_EXPIRY',
+            'SCREENING_DUPLICATE_RESPONSE_AWAITING_EXPIRY', 'SCREENING_EXCLUDED_RESPONSE_AWAITING_EXPIRY',
             'SCREENING_RESPONSE_OBSERVATION_PENDING', 'SCREENING_REVIEW_OUTCOME_UNKNOWN', 'SCREENING_REVIEW_INCOMPLETE',
             'SCREENING_HISTORY_SEARCH_PENDING', 'SCREENING_HISTORY_ROOM_UNVERIFIED', 'SCREENING_UNKNOWN_DISPATCH_WINDOW'}
         return coordinator.store.report('WAITING', account,

@@ -126,6 +126,20 @@ class ExcludedScreeningRecoveryTests(unittest.TestCase):
         proof['screening_ended_return'] = entry
         return case.seal(envelope)
 
+    def test_fresh_bound_exclusions_wait_without_a_second_mini_or_catalog_call(self):
+        case = self.case
+        case.db.execute('UPDATE api_requests SET created=? WHERE operation=?', (generic.NOW-90, self.operation))
+        case.provider.observe_received_screening = lambda operation: self.envelope
+        case.provider.review_received_screening = case.forbid
+        coordinator = SimpleNamespace(db=case.db, neuro=case.provider, allowed=lambda today: True,
+            market=SimpleNamespace(max_age=180,catalog=case.forbid),
+            store=SimpleNamespace(report=lambda state,account,wait_reason: (state,wait_reason)))
+        before = tuple(case.db.iterdump())
+        with patch.object(recovery.time, 'time', return_value=generic.NOW):
+            result = recovery.resume_uncertain_screening(coordinator,generic.DAY,{})
+        self.assertEqual(result, ('WAITING','SCREENING_EXCLUDED_RESPONSE_AWAITING_EXPIRY'))
+        self.assertEqual(tuple(case.db.iterdump()), before)
+
     def test_reviewed_no_progress_closes_once_after_assistant_display_ids_rotate(self):
         envelope = self.reviewed_exclusion()
         for row in envelope['observation']['rows'][1::2]:
