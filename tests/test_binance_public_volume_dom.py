@@ -119,6 +119,59 @@ class PublicVolumeDOMTests(unittest.TestCase):
         self.assertEqual(self.page.locator('#ma-row').count(),0)
         self.assertEqual(self.requests,['https://www.binance.com/en/futures/WIFUSDT'])
 
+    def cover_ma_row_region(self, region):
+        return self.page.evaluate("""region => {
+            const row = document.querySelector('#ma-row [key="@MA"]');
+            const label = row.querySelector('.default-label-box');
+            const rect = row.getBoundingClientRect();
+            const overlay = document.createElement('div');
+            const left = region === 'center' ? rect.x + rect.width / 2 - 30 : rect.right - 90;
+            Object.assign(overlay.style, {
+                position: 'fixed', left: `${left}px`, top: `${rect.y}px`, width: '80px',
+                height: `${rect.height}px`, zIndex: '5', background: '#224'
+            });
+            document.body.append(overlay);
+            const hitCenter = box => document.elementFromPoint(box.x + box.width / 2,
+                box.y + box.height / 2);
+            return {
+                rowCenterCovered: hitCenter(rect) === overlay,
+                labelReachable: label.contains(hitCenter(label.getBoundingClientRect()))
+            };
+        }""", region)
+
+    def test_visible_ma_can_be_removed_when_its_container_center_is_covered(self):
+        self.assertEqual(self.cover_ma_row_region('center'),
+            {'rowCenterCovered': True, 'labelReachable': True})
+        self.assertTrue(self.rpc(self.page, 'configure_volume_only', time.monotonic() + 3))
+        self.assertEqual(self.page.locator('#ma-row').count(), 0)
+        self.assertEqual(volume_only(self.observed())['policy'], 'CANDLES_AND_VOLUME_ONLY')
+
+    def test_covered_close_does_not_remove_ma_or_prove_volume_only(self):
+        self.assertEqual(self.cover_ma_row_region('close'),
+            {'rowCenterCovered': False, 'labelReachable': True})
+        self.page.locator('#ma-row .default-label-box').hover()
+        self.assertFalse(self.page.locator('#ma-row [tooltip="Close"]').evaluate("""button => {
+            const rect = button.getBoundingClientRect();
+            return button.contains(document.elementFromPoint(rect.x + rect.width / 2,
+                rect.y + rect.height / 2));
+        }"""))
+        with self.assertRaises((TimeoutError, ValueError)):
+            self.rpc(self.page, 'configure_volume_only', time.monotonic() + 1)
+        self.assertEqual(self.page.locator('#ma-row').count(), 1)
+        with self.assertRaises(WebsiteChartUnavailable):
+            volume_only(self.observed())
+
+    def test_duplicate_visible_ma_rows_are_refused_without_removing_either(self):
+        self.page.evaluate("""() => {
+            const row = document.querySelector('#ma-row');
+            const other = row.cloneNode(true);
+            other.id = 'other-ma-row';
+            row.after(other);
+        }""")
+        with self.assertRaises(ValueError):
+            self.rpc(self.page, 'configure_volume_only', time.monotonic() + 1)
+        self.assertEqual(self.page.locator('#ma-row, #other-ma-row').count(), 2)
+
     def test_volume_settings_reacquires_one_missed_gear_click(self):
         self.page.evaluate("""() => {
             const open = window.openVolumeSettings;

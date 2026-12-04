@@ -114,6 +114,27 @@ VOLUME_ONLY = r"""roots => {""" + PUBLIC_VOLUME_ROWS + r"""
  return {ma_rows:chart.querySelectorAll('.chart-title-indicator-container[key="@MA"]').length,
   volume_rows:publicVolumeRows(chart).length};
 }"""
+MA_CLOSE_CONTROL = r"""roots => {
+ const show=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return e.isConnected&&s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0;};
+ const charts=Array.from(document.querySelectorAll('.chart-widget-root')).filter(show);
+ if(charts.length!==1)return null;
+ const rows=charts[0].querySelectorAll('.chart-title-indicator-container[key="@MA"]');
+ if(!rows.length)return {present:false};
+ if(rows.length!==1||!show(rows[0]))return null;
+ const row=rows[0];
+ const hitPoint=(element,fractions)=>{
+  const r=element.getBoundingClientRect(),y=r.y+r.height/2;
+  for(const fraction of fractions){
+   const x=r.x+r.width*fraction,hit=document.elementFromPoint(x,y);
+   if(hit&&element.contains(hit))return [x,y];
+  }
+  return null;
+ };
+ const labels=Array.from(row.querySelectorAll('.default-label-box')).filter(show);
+ const hover=labels.map(e=>hitPoint(e,[0.5,0.15,0.85])).find(Boolean)||hitPoint(row,[0.5,0.15,0.85]);
+ const buttons=Array.from(row.querySelectorAll('.indicator-title-toolbox [tooltip="Close"]')).filter(show);
+ return {present:true,hover,close:buttons.length===1?hitPoint(buttons[0],[0.5]):null};
+}"""
 VOLUME_CONTROL = r"""roots => {""" + PUBLIC_VOLUME_ROWS + r"""
  const show=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return e.isConnected&&s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0;};
  const charts=Array.from(document.querySelectorAll('.chart-widget-root')).filter(show);
