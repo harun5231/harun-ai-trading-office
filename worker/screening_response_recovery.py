@@ -2574,7 +2574,7 @@ def _malformed_replacement_source(envelope, payload, created, *, max_age, now, r
             and len(picks) == count and len(set(picks)) == count
             and all(type(coin) is str and re.fullmatch('[A-Z0-9]{2,18}USDT', coin) for coin in picks))
         if not is_final:
-            _require(set(picks) <= excluded)
+            _require(bool(set(picks) & excluded))
         elif reason == 'NEUROBRO_CLARIFICATION_NO_PROGRESS':
             _require(bool(set(picks) & excluded))
         else:
