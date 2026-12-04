@@ -248,6 +248,21 @@ HISTORY_OLDER_UI_JS = r"""(messages, request) => {
 }"""
 
 
+# A control must be keyboard reachable on the rendered chat page. Do not
+# activate an inert/disabled control or go through a dialog or security UI.
+HISTORY_NAV_KEYBOARD_JS = r"""(button, requireFocus) => {
+ if(button.tagName!=='BUTTON'||button.getAttribute('data-analytics-id')!=='nav.chat'
+    ||button.disabled||button.getAttribute('aria-disabled')==='true'||button.tabIndex<0
+    ||button.closest('[inert],[aria-hidden="true"]')||!button.isConnected)return false;
+ const s=getComputedStyle(button),r=button.getBoundingClientRect();
+ if(s.display==='none'||s.visibility!=='visible'||Number(s.opacity)===0||r.width<=0||r.height<=0)return false;
+ const visible=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();
+  return s.display!=='none'&&s.visibility!=='hidden'&&Number(s.opacity)!==0&&r.width>0&&r.height>0;};
+ if(Array.from(document.querySelectorAll('dialog[open],[aria-modal="true"],[role="alertdialog"]')).some(visible))return false;
+ return !requireFocus||document.activeElement===button;
+}"""
+
+
 class DailyRoomHistory:
     def __init__(self, room):
         self.room = room
@@ -271,7 +286,38 @@ class DailyRoomHistory:
         need(len(navigation) == 1 and navigation[0].is_enabled())
         if navigation[0].get_attribute('aria-expanded') == 'true':
             return  # An already open sidebar may still be loading its rows.
-        navigation[0].click(timeout=room.bridge._timeout(5000))
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout
+        try:
+            # A trial click never fires the control. If pointer actionability
+            # times out, a normal keyboard activation cannot double-toggle it.
+            navigation[0].click(trial=True, timeout=room.bridge._timeout(1800))
+        except PlaywrightTimeout:
+            need((check_status or room.bridge.status)() == 'CONNECTED')
+            if self.rows():
+                return  # React finished opening/loading history during the trial.
+            navigation = room.original_visible(selector)
+            need(len(navigation) == 1 and navigation[0].is_enabled())
+            control = navigation[0]
+            if control.get_attribute('aria-expanded') == 'true':
+                return
+            if check_status is None:
+                room.composer()
+            else:
+                room.composer(check_status=check_status)
+            timeout = room.bridge._timeout(1500)
+            need(control.evaluate(HISTORY_NAV_KEYBOARD_JS, False, timeout=timeout) is True)
+            control.focus(timeout=room.bridge._timeout(1500))
+            need((check_status or room.bridge.status)() == 'CONNECTED')
+            need(control.evaluate(HISTORY_NAV_KEYBOARD_JS, True, timeout=room.bridge._timeout(1500)) is True)
+            if control.get_attribute('aria-expanded') == 'true' or self.rows():
+                return
+            # No forced click or injected events. The existing room identity /
+            # transcript checks remain the only authority for selecting it.
+            control.press('Enter', timeout=room.bridge._timeout(1500))
+            return
+        need((check_status or room.bridge.status)() == 'CONNECTED')
+        if navigation[0].get_attribute('aria-expanded') != 'true':
+            navigation[0].click(timeout=room.bridge._timeout(5000))
 
     def select(self, row, *, occurrence=0, check_status=None):
         room = self.room
