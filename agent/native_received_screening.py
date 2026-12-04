@@ -25,7 +25,9 @@ TERMINAL_ERROR_RETURN_FAILURE_HOOK='1d516829b20a27229be3a991953b60fb2b78bfe97fa5
 SCREENING_ATTEMPT_RETURN_FAILURE_HOOK='e99f8b1aa3668bc9798f899dee29e7143d57d844f9a69849e4d9a91ad204487d'
 ANALYSIS_COMPOSE_RETURN_FAILURE_HOOK='917e3a71f8df653c27a2f414c1f2a1a9b2aa672f242a8b58af26f010a4deb1b8'
 ANALYSIS_HOLD_RETURN_FAILURE_HOOK='e460ec40ff4a5e0e0fd1d9de14116c1f2ba294a5f1f691c7a275677675656e49'
-ANALYSIS_RETURN_FAILURE_HOOKS = frozenset((ANALYSIS_COMPOSE_RETURN_FAILURE_HOOK, ANALYSIS_HOLD_RETURN_FAILURE_HOOK))
+SCREENING_SCOPE_RETURN_FAILURE_HOOK='3b2b8cbad17d06417a90ea67684c19c5abbbc92605bff9b6b9914fa53da77011'
+ANALYSIS_RETURN_FAILURE_HOOKS = frozenset((ANALYSIS_COMPOSE_RETURN_FAILURE_HOOK, ANALYSIS_HOLD_RETURN_FAILURE_HOOK,
+    SCREENING_SCOPE_RETURN_FAILURE_HOOK))
 TECHNICAL_RETURN_HOOKS = frozenset((SCREENING_ATTEMPT_RETURN_FAILURE_HOOK,
     *ANALYSIS_RETURN_FAILURE_HOOKS))
 RETURN_FAILURE_SOURCES=frozenset(((RETURN_FAILURE_PRODUCER,RETURN_FAILURE_HOOK),
@@ -36,7 +38,8 @@ RETURN_FAILURE_SOURCES=frozenset(((RETURN_FAILURE_PRODUCER,RETURN_FAILURE_HOOK),
     (RETURN_FAILURE_PRODUCER,TERMINAL_ERROR_RETURN_FAILURE_HOOK),
     (RETURN_FAILURE_PRODUCER,SCREENING_ATTEMPT_RETURN_FAILURE_HOOK),
     (RETURN_FAILURE_PRODUCER,ANALYSIS_COMPOSE_RETURN_FAILURE_HOOK),
-    (RETURN_FAILURE_PRODUCER,ANALYSIS_HOLD_RETURN_FAILURE_HOOK)))
+    (RETURN_FAILURE_PRODUCER,ANALYSIS_HOLD_RETURN_FAILURE_HOOK),
+    (RETURN_FAILURE_PRODUCER,SCREENING_SCOPE_RETURN_FAILURE_HOOK)))
 REVIEW_IDENTITY_KIND='NATIVE_SCREENING_RECEIVED_REVIEW_IDENTITIES_V1'
 TERMINAL_ERROR_KIND='NATIVE_SCREENING_TERMINAL_PROVIDER_ERROR_V1'
 HISTORY_SEARCH_KIND='NATIVE_SCREENING_HISTORY_SEARCH_V1'
@@ -727,6 +730,7 @@ def review_identity_rows(root,payload,rows,witness,reviews,cached,record,page_ur
 
 
 def validate(value):
+    from .neurobro_reply import screening_public_exclusions_valid
     from .native_screening_recovery import canonical,digest,text_sha,_FIELDS
     fields={'action','payload'}
     need(type(value)is dict and value.get('action')in(OBSERVE,REVIEW))
@@ -747,12 +751,13 @@ def validate(value):
     context=payload['context']
     if int(match[3])==0:need(context is None)
     else:
-        need(type(context)is dict and set(context)=={'requested_count','excluded_symbols','replacement_instruction'}
+        need(type(context)is dict and set(context)-{'public_excluded_symbols'}=={'requested_count','excluded_symbols','replacement_instruction'}
             and type(context['requested_count'])is int and context['requested_count']==count
             and type(context['excluded_symbols'])is list
             and context['excluded_symbols']==sorted(set(context['excluded_symbols']))
             and all(type(symbol)is str and re.fullmatch('[A-Z0-9]{2,18}USDT',symbol)for symbol in context['excluded_symbols'])
-            and context['replacement_instruction']=='Choose different Binance USD-M USDT perpetual coins that are not in excluded_symbols.')
+            and context['replacement_instruction']=='Choose different Binance USD-M USDT perpetual coins that are not in excluded_symbols.'
+            and screening_public_exclusions_valid(context))
     need(payload['request_sha256']==digest({key:item for key,item in payload.items()if key!='request_sha256'})
         and len(canonical(payload))<=393216)
     if value['action']==REVIEW:
@@ -771,7 +776,8 @@ def _rendered_review_followup(value, rows, payload, room):
     from .native_data_files import final_json_prompt
     from .native_received_analysis import native_digest, text_sha
     from .native_screening_recovery import clarification
-    from .neurobro_reply import ReplyIncomplete, parse_reply_for_payload, screening_interpretation
+    from .neurobro_reply import (ReplyIncomplete, parse_reply_for_payload, screening_interpretation,
+        screening_excluded_followup)
 
     request, response, model = (value.get(key) for key in ('request', 'response', 'model_operation'))
     if not all(type(item) is dict for item in (request, response, model)):
@@ -821,11 +827,7 @@ def _rendered_review_followup(value, rows, payload, room):
                 screening_interpretation(reply, payload, request, response, sent_rows)
             except ReplyIncomplete as error:
                 if str(error) == 'NEUROBRO_SCREENING_EXCLUDED_SYMBOL':
-                    excluded = (payload.get('context') or {}).get('excluded_symbols', [])
-                    invalid = [symbol for symbol in decision['symbols'] if symbol in excluded]
-                    question = ('Koin ' + ', '.join(invalid) + ' sudah dikecualikan dari siklus ini. '
-                        'Pilih pengganti, pertahankan kandidat yang masih sah, lalu nyatakan pilihan final '
-                        'untuk ' + capacity + '. Jangan berikan level setup sebelum chart coin tersebut dikirim.')
+                    question = screening_excluded_followup(payload, decision['symbols'], count)
                 elif str(error) == 'NEUROBRO_SCREENING_COUNT_MISMATCH':
                     question = ('Kapasitas saat ini meminta ' + capacity + '. Pertahankan pilihan yang sudah jelas '
                         'dan lengkapi jumlah coin yang belum terpenuhi, lalu nyatakan pilihan final. '

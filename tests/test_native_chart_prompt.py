@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from test_agent_closed_candles_200 import NOW, native_context_200
 from agent.native_chart_prompt import install
-from agent.native_data_files import deliver_market_data_files
+from agent.native_data_files import deliver_market_data_files, final_json_prompt
 from agent.native_market_context import NativeContextUnavailable, convert_native_market_context
 
 
@@ -77,6 +77,24 @@ class NativeChartPromptTests(unittest.TestCase):
         self.assertIn('TRXUSDT', result)
         self.assertEqual(payload, before)
         self.assertIn('HYPEUSDT', hook(payload))
+
+    def test_new_screening_render_limits_exclusion_text_to_public_scope(self):
+        _, hook = self.hook()
+        for public in ([], ['TRXUSDT']):
+            with self.subTest(public=public):
+                payload = dict(self.payload(), prompt='pilihkan 2 coin pengganti yang bagus',
+                    output_schema={'required':['symbols']}, context={
+                        'requested_count':2, 'excluded_symbols':['HYPEUSDT','TRXUSDT'],
+                        'public_excluded_symbols':public})
+                original = copy.deepcopy(payload)
+                result = final_json_prompt(payload,hook(payload))
+                self.assertNotIn('HYPEUSDT',result)
+                self.assertNotIn('jangan mengulang coin',result)
+                self.assertNotIn('coin yang dikecualikan',result)
+                self.assertEqual('TRXUSDT' in result,bool(public))
+                self.assertEqual('posisi atau limit entry aktif' in result,bool(public))
+                self.assertIn('"SYMBOLS"',result)
+                self.assertEqual(payload,original)
 
     def test_non_screening_context_still_requires_actual_market_data(self):
         _, hook = self.hook()

@@ -85,6 +85,22 @@ class CoordinatorAccountReadRecoveryTests(unittest.TestCase):
                 self.assertEqual(Counter(client.calls)['CHECK'],1)
                 self.assertEqual(sum(call[0]=='CARRY' for call in store.calls),1)
 
+    def test_public_screening_limit_entries_have_positive_type_and_are_not_exits_or_algos(self):
+        regular = dict(reduceOnly=False, closePosition=False, positionSide='BOTH', side='BUY', status='NEW')
+        client = Client(reads={PATHS[0]: [[
+            dict(regular,symbol='BTCUSDT',type='LIMIT'),
+            dict(regular,symbol='ETHUSDT',type='STOP'),
+            dict(regular,symbol='SUIUSDT'),
+            dict(regular,symbol='ADAUSDT',type='LIMIT',reduceOnly=True),
+            dict(regular,symbol='DOTUSDT',type='LIMIT',closePosition=True),
+        ]], PATHS[1]: [[dict(regular,symbol='ATOMUSDT',type='LIMIT',algoStatus='NEW')]]})
+        store = Store()
+        account = account_state(client,store,DAY)
+        self.assertEqual(client.calls,['CHECK','SYNC',*PATHS])
+        self.assertEqual(account['limit_entry_symbols'],['BTCUSDT'])
+        self.assertEqual(account['open_entry_symbols'],['ATOMUSDT','BTCUSDT','ETHUSDT','SUIUSDT'])
+        self.assertEqual(store.calls[-1][-1],account['open_entry_symbols'])
+
     def test_explicit_time_sync_recovers_one_clock_error_before_any_get_or_carry(self):
         client=Client(syncs=[BinanceCheckError('BINANCE_CLOCK_ERROR')]);store=Store()
         value=account_state(client,store,DAY)

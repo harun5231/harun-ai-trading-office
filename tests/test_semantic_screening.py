@@ -363,6 +363,37 @@ class SemanticScreeningHookTests(unittest.TestCase):
   self.assertNotIn('bentuk COIN:',question)
   self.assertEqual(case.reasoner.request.call_args.args[0]['conversation_context']['turns'],case.bridge._turns())
 
+ def test_mini_cannot_add_exclusions_to_a_new_screening_draft(self):
+  case,payload=self.setup_hook('COIN: FILUSDT, LTCUSDT')
+  payload['context'].update(excluded_symbols=['LTCUSDT'],public_excluded_symbols=[])
+  case.reasoner.compose.side_effect=lambda request:receipt(request,[],action='PROMPT',
+   question='Pilih coin dan jangan mengulang LTCUSDT.')
+  with self.assertRaises(fixtures.NotSubmitted):case.hook.ask(payload,lambda:True,deadline=80)
+  self.assertEqual(case.bridge.clicks,0)
+
+ def test_new_screening_followup_names_only_public_exclusions(self):
+  from worker.screening_response_recovery import _matches_rendered_screening_followup
+  first='COIN: FILUSDT, LTCUSDT';updated='COIN: FILUSDT, ATOMUSDT'
+  for public in ([],['LTCUSDT']):
+   with self.subTest(public=public):
+    case,payload=self.setup_hook(first);case.bridge.final=updated
+    payload['context'].update(excluded_symbols=['LTCUSDT'],public_excluded_symbols=public)
+    case.reasoner.request.side_effect=lambda request:receipt(request,
+     ['FILUSDT','LTCUSDT']if request['reply']==first else['FILUSDT','ATOMUSDT'])
+    result=case.hook.ask(payload,lambda:True,deadline=80)
+    self.assertEqual(result['output'],{'symbols':['FILUSDT','ATOMUSDT']})
+    self.assertEqual(case.bridge.clicks,2)
+    messages=case.bridge._turns();question=messages[2]['text']
+    self.assertNotIn('jangan mengulang',messages[0]['text'])
+    self.assertNotIn('LTCUSDT',messages[0]['text'])
+    self.assertEqual('LTCUSDT' in question,bool(public))
+    self.assertEqual('posisi atau limit entry aktif' in question,bool(public))
+    self.assertNotIn('coin yang dikecualikan',question)
+    request=case.reasoner.request.call_args_list[0].args[0]
+    prior=(request,receipt(request,['FILUSDT','LTCUSDT']))
+    self.assertTrue(_matches_rendered_screening_followup(payload,messages[:2],question,2,prior))
+    self.assertFalse(_matches_rendered_screening_followup(payload,messages[:2],question+'\nLTCUSDT',2,prior))
+
  def test_missing_coin_count_gets_capacity_feedback_instead_of_reformatting(self):
   first='Pilihan final saya FILUSDT.';updated='Pilihan final saya FILUSDT dan ATOMUSDT.'
   case,payload=self.setup_hook(first);case.bridge.final=updated

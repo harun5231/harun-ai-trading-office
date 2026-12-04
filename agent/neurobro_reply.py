@@ -1140,3 +1140,44 @@ def parse_reply_for_payload(reply, payload):
                 raise ReplyIncomplete('NEUROBRO_LEVEL_PRECISION_UNSUPPORTED')
             output[key] = candidate
     return output
+
+
+def screening_public_exclusions_valid(context):
+    if 'public_excluded_symbols' not in context:
+        return True
+    public = context['public_excluded_symbols']
+    return (type(public) is list
+        and all(type(symbol) is str and re.fullmatch(r'[A-Z0-9]{2,18}USDT', symbol) for symbol in public)
+        and public == sorted(set(public))
+        and set(public) <= set(context['excluded_symbols']))
+
+
+def screening_excluded_followup(payload, symbols, count):
+    """Describe public exposure only and retain the exact legacy posting grammar."""
+    context = payload.get('context') or {}
+    capacity = 'satu coin' if count == 1 else 'dua coin'
+    if 'public_excluded_symbols' in context:
+        if not screening_public_exclusions_valid(context):
+            raise ReplyIncomplete('NEUROBRO_SCHEMA_UNVERIFIED')
+        public = [symbol for symbol in symbols if symbol in context['public_excluded_symbols']]
+        if not public:
+            return ('Mohon nyatakan pilihan final untuk ' + capacity
+                + ' dalam bentuk COIN: simbol USDT Perpetual.')
+        explanation = 'Koin ' + ', '.join(public) + ' memiliki posisi atau limit entry aktif. '
+    else:
+        invalid = [symbol for symbol in symbols if symbol in context.get('excluded_symbols', [])]
+        explanation = 'Koin ' + ', '.join(invalid) + ' sudah dikecualikan dari siklus ini. '
+    return (explanation + 'Pilih pengganti, pertahankan kandidat yang masih sah, lalu nyatakan pilihan final '
+        'untuk ' + capacity + '. Jangan berikan level setup sebelum chart coin tersebut dikirim.')
+
+
+def screening_json_contract(count, *, public_scope):
+    # Do not seed a real coin recommendation in the example.
+    symbols = ['SIMBOL_USDT', 'SIMBOLLAIN_USDT'][:count or 1]
+    instruction = (f'Isi SYMBOLS dengan tepat {count} coin' if count is not None
+        else 'Isi SYMBOLS sesuai jumlah coin yang diminta')
+    selection_rule = (' dari pilihan final. Cantumkan tiap simbol satu kali dan jangan sertakan coin pembanding. '
+        if public_scope else ', tanpa duplikasi, coin pembanding, atau coin yang dikecualikan. ')
+    return (instruction + selection_rule
+        + 'Ganti contoh dengan simbol Binance yang sebenarnya, tanpa pemisah atau nomor urut tambahan. '
+        + 'Format: ' + json.dumps({'SYMBOLS': symbols}, separators=(',', ':')) + '.')

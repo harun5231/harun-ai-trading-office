@@ -73,6 +73,12 @@ def screening_contract(count):
     if count==2:return SCREENING,SCREEN_SCHEMA
     raise Review('INVALID_SCREENING_COUNT')
 
+def screening_replacement_context(count, exclusions, account):
+    active = set(account.get('running_symbols') or ()) | set(account.get('limit_entry_symbols') or ())
+    return dict(requested_count=count, excluded_symbols=sorted(exclusions),
+        replacement_instruction='Choose different Binance USD-M USDT perpetual coins that are not in excluded_symbols.',
+        public_excluded_symbols=sorted(active & exclusions))
+
 def slots(running,entries=0,*,pending=0,unrepresented=0,carry=0):
     # Midnight carry and today's first fills both consume the daily allowance.
     # Carry remains charged after closure; physical occupancy is independent.
@@ -119,7 +125,10 @@ def account_state(client,store,today):
         # Read potential entries first: a fill between these GETs appears in the
         # final positions snapshot and the union still reserves that symbol once.
         phase='OPEN_ORDERS'
-        pending=set(open_entry_symbols(_read(client,'/fapi/v1/openOrders')))
+        regular_orders=_read(client,'/fapi/v1/openOrders')
+        pending=set(open_entry_symbols(regular_orders))
+        limit_entry_symbols=sorted({row['symbol'] for row in regular_orders if row.get('type')=='LIMIT'
+            and not row['reduceOnly'] and not row['closePosition']})
         phase='OPEN_ALGO_ORDERS'
         pending_symbols=sorted(pending|set(open_entry_symbols(_read(client,'/fapi/v1/openAlgoOrders'),algo=True)))
         phase='ACCOUNT'
@@ -147,7 +156,7 @@ def account_state(client,store,today):
     # Until the gateway supplies current ownership evidence, every existing
     # exposure is externally managed and must remain protected from robot use.
     return dict(running_positions=len(running),running_symbols=sorted(running),manual_exposure=sorted(running),
-        open_entry_symbols=pending_symbols,bot_entries_today=entries,
+        open_entry_symbols=pending_symbols,limit_entry_symbols=limit_entry_symbols,bot_entries_today=entries,
         available_slots=store.available_slots(len(running),sorted(running),today,pending_symbols=pending_symbols),
         usdt_wallet_balance=config.get('usdt_wallet_balance'),
         usdt_available_balance=config.get('usdt_available_balance'),account_checked_at=now(),account_failure_code=None,

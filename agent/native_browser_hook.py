@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from .native_file_upload import NativeDataFileDelivery, enabled as data_file_mode
 from .native_data_files import final_json_prompt
 from .neurobro_reply import (ReplyIncomplete, parse_reply_for_payload,
-                            screening_interpretation, author_market_hold)
+                            screening_interpretation, author_market_hold, screening_excluded_followup)
 from .llm import web_prompt_allowed
 
 
@@ -794,11 +794,7 @@ class DelegatedDOMBridge:
                     count=limits.get('minItems',(payload.get('context')or{}).get('requested_count'))
                     capacity=('satu coin'if count==1 else'dua coin'if count==2 else'coin sesuai kapasitas yang diminta')
                     if parse_error=='NEUROBRO_SCREENING_EXCLUDED_SYMBOL':
-                        excluded=(payload.get('context')or{}).get('excluded_symbols',[])
-                        invalid=[s for s in response['decision']['symbols']if s in excluded]
-                        screening_question=('Koin '+', '.join(invalid)+' sudah dikecualikan dari siklus ini. '
-                            'Pilih pengganti, pertahankan kandidat yang masih sah, lalu nyatakan pilihan final '
-                            'untuk '+capacity+'. Jangan berikan level setup sebelum chart coin tersebut dikirim.')
+                        screening_question=screening_excluded_followup(payload,response['decision']['symbols'],count)
                     else:
                         screening_question=('Kapasitas saat ini meminta '+capacity+'. Pertahankan pilihan yang sudah jelas '
                             'dan lengkapi jumlah coin yang belum terpenuhi, lalu nyatakan pilihan final. '

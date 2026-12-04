@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from worker.core import D, Review
-from worker.account_state import screening_contract, MANUAL_ONLY_SYMBOLS
+from worker.account_state import screening_contract, screening_replacement_context, MANUAL_ONLY_SYMBOLS
 from worker.neuroapi import selections
 from worker.prompts import REPLACEMENT_SCREENING
 from worker.research_guard import ResearchReadPaused
@@ -35,7 +35,8 @@ def coordinator_class():
         json=json,hashlib=hashlib,re=re,math=math,time=time,D=D,Review=Review,
         ResearchReadPaused=ResearchReadPaused,parse_assistant_text=parse,response_output_text=encode,
         BROWSER_PROVIDER=PROVIDER,BROWSER_CONTRACT=CONTRACT,
-        screening_contract=screening_contract,REPLACEMENT_SCREENING=REPLACEMENT_SCREENING,
+        screening_contract=screening_contract,screening_replacement_context=screening_replacement_context,
+        REPLACEMENT_SCREENING=REPLACEMENT_SCREENING,
         MANUAL_ONLY_SYMBOLS=MANUAL_ONLY_SYMBOLS,selections=selections,day=lambda:DAY,
         account_state=lambda account,store,today:account,
         source_evidence=lambda db,operation:{'fixture':True})
