@@ -1215,6 +1215,20 @@ def parse_reply_for_payload(reply, payload):
     return output
 
 
+def screening_research_pool_valid(context):
+    """Optional catalog snapshot is guidance for research, never order approval."""
+    if 'research_pool' not in context:
+        return True
+    pool = context['research_pool']
+    count = context.get('requested_count')
+    excluded = context.get('excluded_symbols')
+    return (type(count) is int and count in (1, 2) and type(excluded) is list
+        and all(type(item) is str for item in excluded)
+        and type(pool) is list and count <= len(pool) <= 1024
+        and all(type(item) is str and re.fullmatch(r'[A-Z0-9]{2,18}USDT', item) for item in pool)
+        and pool == sorted(set(pool)) and not set(pool).intersection(excluded))
+
+
 def screening_public_exclusions_valid(context):
     if 'public_excluded_symbols' not in context:
         return True

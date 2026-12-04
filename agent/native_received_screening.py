@@ -779,7 +779,7 @@ def review_identity_rows(root,payload,rows,witness,reviews,cached,record,page_ur
 
 
 def validate(value):
-    from .neurobro_reply import screening_public_exclusions_valid
+    from .neurobro_reply import screening_public_exclusions_valid, screening_research_pool_valid
     from .native_screening_recovery import canonical,digest,text_sha,_FIELDS
     fields={'action','payload'}
     need(type(value)is dict and value.get('action')in(OBSERVE,REVIEW))
@@ -800,13 +800,13 @@ def validate(value):
     context=payload['context']
     if int(match[3])==0:need(context is None)
     else:
-        need(type(context)is dict and set(context)-{'public_excluded_symbols'}=={'requested_count','excluded_symbols','replacement_instruction'}
+        need(type(context)is dict and set(context)-{'public_excluded_symbols', 'research_pool'}=={'requested_count','excluded_symbols','replacement_instruction'}
             and type(context['requested_count'])is int and context['requested_count']==count
             and type(context['excluded_symbols'])is list
             and context['excluded_symbols']==sorted(set(context['excluded_symbols']))
             and all(type(symbol)is str and re.fullmatch('[A-Z0-9]{2,18}USDT',symbol)for symbol in context['excluded_symbols'])
             and context['replacement_instruction']=='Choose different Binance USD-M USDT perpetual coins that are not in excluded_symbols.'
-            and screening_public_exclusions_valid(context))
+            and screening_public_exclusions_valid(context) and screening_research_pool_valid(context))
     need(payload['request_sha256']==digest({key:item for key,item in payload.items()if key!='request_sha256'})
         and len(canonical(payload))<=393216)
     if value['action']==REVIEW:

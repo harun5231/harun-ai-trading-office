@@ -13,7 +13,8 @@ import re
 
 from .llm import validated_market_context, web_prompt_allowed
 from .native_market_context import convert_native_market_context
-from .neurobro_reply import screening_json_contract, screening_public_exclusions_valid
+from .neurobro_reply import (screening_json_contract, screening_public_exclusions_valid,
+    screening_research_pool_valid)
 
 
 TIMEFRAMES = ('15m', '1h')
@@ -195,11 +196,11 @@ def render_screening_prompt(payload, formatted_original):
     details = ''
     if context is not None:
         _need(type(context) is dict and set(context) <= {
-            'requested_count', 'excluded_symbols', 'replacement_instruction', 'public_excluded_symbols'})
+            'requested_count', 'excluded_symbols', 'replacement_instruction', 'public_excluded_symbols', 'research_pool'})
         count, excluded = context.get('requested_count'), context.get('excluded_symbols')
         _need(type(count) is int and count in (1, 2) and type(excluded) is list
               and all(type(symbol) is str and re.fullmatch(r'[A-Z0-9]{2,24}USDT', symbol) for symbol in excluded))
-        _need(screening_public_exclusions_valid(context))
+        _need(screening_public_exclusions_valid(context) and screening_research_pool_valid(context))
         details = f'\n\nKapasitas saat ini {count} coin. '
         if 'public_excluded_symbols' in context:
             public = context['public_excluded_symbols']
@@ -207,6 +208,10 @@ def render_screening_prompt(payload, formatted_original):
                 details += 'Hindari coin dengan posisi atau limit entry aktif: ' + ', '.join(public) + '.'
         elif excluded:
             details += 'Pilih coin pengganti; jangan mengulang coin berikut dalam siklus ini: ' + ', '.join(excluded) + '.'
+        if 'research_pool' in context:
+            details += ('\nPilih untuk analisis dari daftar Binance Futures USDT Perpetual yang tersedia ini. '
+                'Daftar bukan rekomendasi entry; tentukan pilihan dari data pasar: '
+                + ', '.join(context['research_pool']) + '.')
     result = payload['prompt'] + details + '\n\n' + compact_summary(payload)
     _need(len(result.encode('utf-8')) <= MAX_PROMPT_BYTES and web_prompt_allowed(result))
     return result

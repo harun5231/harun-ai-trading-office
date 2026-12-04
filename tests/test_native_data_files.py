@@ -68,6 +68,30 @@ class NativeDataFileTests(unittest.TestCase):
             self.assertEqual(fresh.count('Isi SYMBOLS'), 1)
             self.assertTrue(fresh.endswith(suffix))
 
+    def test_replacement_catalog_shows_eligible_choices_not_private_exclusions(self):
+        from agent.native_data_files import CONTEXT_SEPARATOR, SCHEMA_SEPARATOR, render_screening_prompt
+        from worker.account_state import screening_replacement_context
+        from agent.neurobro_reply import screening_research_pool_valid
+        excluded={'ETHUSDT','SOLUSDT','XRPUSDT'}
+        account={'running_symbols':['ETHUSDT'],'limit_entry_symbols':['XRPUSDT']}
+        all_coins={'AVAXUSDT':{},'SUIUSDT':{},'SOLUSDT':{},'ETHUSDT':{},'XRPUSDT':{},'FAKEBTC':{}}
+        context=screening_replacement_context(2,excluded,account,research_catalog=all_coins)
+        self.assertEqual(context['research_pool'],['AVAXUSDT','SUIUSDT'])
+        self.assertTrue(screening_research_pool_valid(context))
+        self.assertFalse(screening_research_pool_valid({**context,'research_pool':['AVAXUSDT','SOLUSDT']}))
+        original=screening_replacement_context(2,excluded,account)
+        self.assertNotIn('research_pool',original)
+        payload={'prompt':'Pilih dua koin pengganti.', 'marker':'HARUN_'+'b'*32,
+            'output_schema':{'required':['symbols']},'context':context}
+        core=payload['prompt']+CONTEXT_SEPARATOR+'{}'+SCHEMA_SEPARATOR+payload['marker']
+        rendered=final_json_prompt(payload,render_screening_prompt(payload,core))
+        self.assertIn('AVAXUSDT, SUIUSDT',rendered)
+        self.assertIn('ETHUSDT, XRPUSDT',rendered)
+        self.assertNotIn('SOLUSDT',rendered)
+        self.assertNotIn('FAKEBTC',rendered)
+        self.assertNotIn('jangan mengulang',rendered)
+        self.assertTrue(rendered.endswith(FINAL_JSON_REQUEST_ENDING))
+
     def context(self):
         value = native_context_200()
         for frame in value['timeframes'].values():

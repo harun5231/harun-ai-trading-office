@@ -380,7 +380,7 @@ def stored_screening_request(db, operation):
     from .research_provider import request_body, BROWSER_PROVIDER, BROWSER_CONTRACT
     from .neuroapi import screening_count, SYMBOL_PATTERN
     from .http_client import unique
-    from agent.neurobro_reply import screening_public_exclusions_valid
+    from agent.neurobro_reply import screening_public_exclusions_valid, screening_research_pool_valid
     _require(type(operation) is str)
     match = re.fullmatch(r'(\d{4}-\d{2}-\d{2}):robot-v9:(0|[1-9]\d{0,11}):screening:(0|[1-9]\d{0,11}):([12])', operation)
     _require(match is not None)
@@ -401,14 +401,14 @@ def stored_screening_request(db, operation):
     if index == 0:
         _require(context is None)
     else:
-        _require(type(context) is dict and set(context) - {'public_excluded_symbols'} == {
+        _require(type(context) is dict and set(context) - {'public_excluded_symbols', 'research_pool'} == {
             'requested_count', 'excluded_symbols', 'replacement_instruction'}
             and type(context['requested_count']) is int and context['requested_count'] == count
             and type(context['excluded_symbols']) is list
             and all(type(symbol) is str and re.fullmatch(SYMBOL_PATTERN, symbol) for symbol in context['excluded_symbols'])
             and context['excluded_symbols'] == sorted(set(context['excluded_symbols']))
             and type(context['replacement_instruction']) is str and bool(context['replacement_instruction'].strip())
-            and screening_public_exclusions_valid(context))
+            and screening_public_exclusions_valid(context) and screening_research_pool_valid(context))
     return body, request_hash, match
 
 
