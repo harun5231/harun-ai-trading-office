@@ -14,6 +14,9 @@ class ScreeningCsvPurposeTest(unittest.TestCase):
             "Pilihan untuk analisis chart/CSV tambahan, bukan saran entry.",
             "Pilihan untuk analisis chart/CSV) bukan sinyal entry.",
             "Pilihan untuk analisis chart/CSV — bukan langsung entry.",
+            "Pilihan final tetap ZEC dan LINK untuk chart dan CSV - bukan untuk langsung entry.",
+            "Untuk dikirim ke analisis chart dan CSV, pilihan saya ASTER dan SUI - bukan rekomendasi untuk langsung membuka posisi.",
+            "Analisis chart/CSV — bukan untuk langsung membuka posisi.",
             "Dua ini kupilih untuk analisis chart/CSV lo, bukan sinyal entry - keputusan menunggu lampiran.",
         ):
             with self.subTest(text=text):
@@ -24,6 +27,12 @@ class ScreeningCsvPurposeTest(unittest.TestCase):
         for text in (
             "Untuk analisis chart/CSV lanjutan, bukan sinyal entry. CSV belum terbaca.",
             "CSV yang dikirim bukan file yang diminta.",
+            "Untuk analisis chart dan CSV, pilihan saya ASTER dan SUI - bukan file yang sesuai.",
+            "Chart dan CSV - bukan untuk langsung entry. CSV belum terbaca.",
+            "Lampiran CSV salah; chart dan CSV - bukan untuk langsung entry.",
+            "Chart dan CSV - bukan untuk langsung entry karena CSV tidak lengkap.",
+            "Chart dan CSV tidak tersedia, bukan untuk langsung entry.",
+            "Chart dan CSV - bukan untuk langsung entry. File CSV yang berbeda.",
             "Belum ada CSV. Untuk analisis chart/CSV, bukan sinyal entry.",
             "Untuk analisis chart/CSV yang salah, bukan sinyal entry.",
             "Untuk analisis chart/CSV, bukan sinyal entry karena CSV yang salah.",
