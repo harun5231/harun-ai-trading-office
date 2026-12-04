@@ -181,7 +181,7 @@ class EndedScreeningTests(unittest.TestCase):
         dom = '/app/browser_runtime/dom.py'
         hook = '/app/agent/native_browser_hook.py'
         human_gate = '/app/agent/native_human_gate_status.py'
-        playwright = '/usr/local/lib/python3.11/site-packages/playwright/_impl/'
+        playwright = '/usr/local/lib/python3.11/site-packages/playwright/'
         reason = 'HUMAN_GATE_UI_READ_TIMEOUT'
 
         def error(kind, reason, message, frames):
@@ -193,12 +193,14 @@ class EndedScreeningTests(unittest.TestCase):
         read = error('HumanGateObservationUnavailable', reason, reason, [(dom, 'ask', 513), (dom, 'status', 232),
             (human_gate, 'visible_human_gate', 188), (human_gate, 'unavailable', 159)])
         message = 'Locator.evaluate: Timeout exceeded while waiting for the standard HTML root'
-        timeout = error('TimeoutError', None, message, [(playwright + file, function, line)
-            for file, function, line in (('_locator.py', 'evaluate', 188), ('_locator.py', '_with_element', 112),
-                ('_locator.py', 'element_handle', 316), ('_frame.py', 'wait_for_selector', 369),
-                ('_connection.py', 'send', 69), ('_connection.py', 'wrap_api_call', 558))])
-        sdk_timeout = error('TimeoutError', None, message, [(playwright + '_connection.py', 'wrap_api_call', 556),
-            (playwright + '_connection.py', '_inner_send', 132)])
+        timeout = error('TimeoutError', None, message, [(human_gate, 'visible_human_gate', 178)]
+            + [(playwright + file, function, line) for file, function, line in (
+                ('sync_api/_generated.py', 'evaluate', 15743), ('_impl/_sync_base.py', '_sync', 115),
+                ('_impl/_locator.py', 'evaluate', 188), ('_impl/_locator.py', '_with_element', 112),
+                ('_impl/_locator.py', 'element_handle', 316), ('_impl/_frame.py', 'wait_for_selector', 369),
+                ('_impl/_connection.py', 'send', 69), ('_impl/_connection.py', 'wrap_api_call', 558))])
+        sdk_timeout = error('TimeoutError', None, message, [(playwright + '_impl/_connection.py', 'wrap_api_call', 556),
+            (playwright + '_impl/_connection.py', '_inner_send', 132)])
         observation_error = dict(reason=reason, retryable=True, exception_class='TimeoutError',
             message_sha256=timeout['message_sha256'], message_characters=timeout['message_characters'])
         read['ui_observation'] = dict(reason=reason, attempts=3, elapsed_ms=1500,
@@ -235,7 +237,7 @@ class EndedScreeningTests(unittest.TestCase):
     def test_post_send_status_timeout_rejects_unbound_or_uncertain_evidence(self):
         self.human_gate_timeout_initial()
         before = tuple(self.db.iterdump())
-        for mutation in ('phase', 'source', 'status_frame', 'login', 'challenge', 'unbound_room',
+        for mutation in ('phase', 'source', 'status_frame', 'locator_frame', 'sdk_path', 'login', 'challenge', 'unbound_room',
                 'intent', 'accepted', 'ambiguous_ui', 'altered_timeout_detail'):
             with self.subTest(mutation=mutation):
                 envelope = copy.deepcopy(self.envelope)
@@ -249,6 +251,10 @@ class EndedScreeningTests(unittest.TestCase):
                     ended['hook_source_sha256'] = native.RETURN_FAILURE_HOOK
                 elif mutation == 'status_frame':
                     value['chain'][1]['frames'][1]['function'] = 'send_followup'
+                elif mutation == 'locator_frame':
+                    value['chain'][2]['frames'][0]['function'] = 'send'
+                elif mutation == 'sdk_path':
+                    value['chain'][2]['frames'][1]['file'] = '/tmp/playwright/sync_api/_generated.py'
                 elif mutation in ('login', 'challenge'):
                     proof['status'] = 'LOGIN_REQUIRED' if mutation == 'login' else 'CHALLENGE_REQUIRED'
                 elif mutation == 'unbound_room':
