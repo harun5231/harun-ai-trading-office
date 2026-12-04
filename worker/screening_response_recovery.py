@@ -2507,7 +2507,7 @@ def _archived_approval_source(envelope, payload, created, *, max_age, now, retai
 
 def _malformed_replacement_source(envelope, payload, created, *, max_age, now, retained=False):
     """Retire an expired, source-bound malformed replacement without accepting a coin."""
-    from agent.neurobro_reply import ReplyIncomplete, _json_tail, _TECHNICAL
+    from agent.neurobro_reply import ReplyIncomplete, parse_reply_for_payload, _TECHNICAL
     from .owner_source_protocol import NEW_OPERATION_SECONDS
 
     context = payload.get('context')
@@ -2523,7 +2523,7 @@ def _malformed_replacement_source(envelope, payload, created, *, max_age, now, r
     if type(reply) is not str or _TECHNICAL.search(reply):
         return None
     try:
-        _json_tail(reply, preserve_keys=True)
+        parse_reply_for_payload(reply, payload)
     except ReplyIncomplete as error:
         if str(error) != MALFORMED_REASON:
             return None
