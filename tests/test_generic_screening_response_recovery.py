@@ -235,6 +235,21 @@ class GenericScreeningResponseRecoveryTests(unittest.TestCase):
             self.assertEqual(recovery.received_screening_replacement_due(self.db,CYCLE,data),1)
         self.assertEqual(self.recover(e),'NOEXEC')
 
+    def test_archived_rejected_mini_checks_assistant_id_rotation_but_not_text_changes(self):
+        e=self.rejected_mini_malformed()
+        proof=e['observation']
+        proof.update(observed_at=NOW-300,finished_at=NOW-299)
+        originals=[{k:v for k,v in r.items() if k!='attachments'} for r in proof['rows']]
+        e['retained_screening_mini_rejection']={'anchor_pair':copy.deepcopy(originals)}
+        proof['rows'][-1]['id']='rotated-presentation-id'
+        tampered=copy.deepcopy(e)
+        tampered['retained_screening_mini_rejection']['anchor_pair'][-1]['text']+=' Changed.'
+        with self.assertRaises(Review):
+            self.recover(self.seal(tampered))
+        self.assertEqual(self.row('api_requests')['state'],'NEEDS_REVIEW')
+        self.assertEqual(self.recover(self.seal(e)),'NOEXEC')
+        self.assertIsNone(self.row('research_browser_responses'))
+
     def test_rejected_mini_cannot_retire_unbound_fresh_complete_or_pending_replies(self):
         for fixture,mutate in (
             ({},lambda e:e['observation']['room']['anchors'].append('b'*64)),

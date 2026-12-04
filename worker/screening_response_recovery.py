@@ -825,11 +825,24 @@ def _received_screening_shape(envelope, payload, created, *, max_age, now, retai
         # already checkpointed the exact final pair before a reloaded DOM
         # prepended other turns. This is not positive reply or Send authority.
         anchors = room.get('anchors')
+        extension = envelope.get('retained_screening_mini_rejection')
+        originals = rows
+        if extension is not None:
+            _require(type(extension) is dict and set(extension) == {'anchor_pair'})
+            originals = extension['anchor_pair']
+            _require(type(originals) is list and len(originals) == len(rows) == 2
+                and all(type(row) is dict for row in originals + rows)
+                and originals[0] == {k:v for k,v in rows[0].items() if k != 'attachments'}
+                and {k:v for k,v in originals[1].items() if k != 'id'}
+                    == {k:v for k,v in rows[1].items() if k not in ('id','attachments')}
+                and originals[1].get('role') == 'assistant' and originals[1].get('complete') is True
+                and all(type(row.get('id')) is str and re.fullmatch('[A-Za-z0-9_.:-]{1,160}', row['id'])
+                    for row in (originals[1],rows[1])))
         _require(len(rows) == 2 and type(anchors) is list and len(anchors) >= 2
             and all(type(a) is str and re.fullmatch('[a-f0-9]{64}', a) for a in anchors)
             and all(type(r) is dict for r in rows)
             and [_digest({key: item for key, item in row.items() if key != 'attachments'})
-                 for row in rows] == anchors[-2:]
+                 for row in originals] == anchors[-2:]
             and scope.get('reason') == 'SCREENING_TRANSCRIPT_UNVERIFIED'
             and proof.get('room_initial_state') == 'BOUND'
             and witness.get('journal_url_matches') is True
@@ -2681,7 +2694,7 @@ def _unreadable_clarification_source(envelope, payload, created, *, max_age, now
 
 def _rejected_mini_malformed_source(envelope, payload, created, *, max_age, now, retained=False):
     """Retire an expired malformed authored reply rejected before any follow-up."""
-    from agent.neurobro_reply import ReplyIncomplete, _TECHNICAL, _json_tail, parse_reply_for_payload
+    from agent.neurobro_reply import ReplyIncomplete, _TECHNICAL, parse_reply_for_payload
     from .owner_source_protocol import NEW_OPERATION_SECONDS
 
     proof = envelope.get('observation')
@@ -2703,27 +2716,22 @@ def _rejected_mini_malformed_source(envelope, payload, created, *, max_age, now,
     if type(reply) is not str or not reply.strip() or _TECHNICAL.search(reply):
         return None
     try:
-        _json_tail(reply, preserve_keys=True)
-    except ReplyIncomplete as error:
-        if str(error) != MALFORMED_REASON:
-            return None
-    else:
-        return None
-    try:
         parse_reply_for_payload(reply, payload)
     except ReplyIncomplete as error:
         if str(error) != MALFORMED_REASON:
             return None
     else:
         return None
+    archived = envelope.get('retained_screening_mini_rejection') is not None
     proof = _received_screening_shape(envelope, payload, created, max_age=max_age, now=now,
-        retained=retained, allow_checkpointed_malformed=True)
+        retained=retained or archived, allow_checkpointed_malformed=True)
     key = _digest({name: payload[name] for name in ('operation', 'request_sha256')})
     _require(envelope['capture_name'] == 'received-analysis-observation-' + key[:16] + '-'
         + envelope['capture_sha256'] + '.json'
         and proof['room_witness'].get('journal_url_matches') is True
         and proof.get('screening_ended_return_error') is None and 'screening_terminal_error' not in proof
-        and not proof.get('screening_history_search') and not proof.get('screening_review_identity')
+        and (not proof.get('screening_history_search') or archived)
+        and not proof.get('screening_review_identity')
         and result.get('accepted_reply_sha256') is None and result.get('followup_intent_sha256') == []
         and 'gate_failure' not in result)
     bound = _screening_end_custody(proof, payload, created)
@@ -3610,7 +3618,8 @@ def resume_uncertain_screening(coordinator, today, account, *, only_operation=No
             noexec_candidate = type(observation) is dict and ('screening_terminal_error' in observation
                 or type(history) is dict and history.get('outcome') in UNKNOWN_HISTORY_OUTCOMES
                 or envelope.get('retained_screening_end') is True
-                or envelope.get('retained_screening_approval') is True)
+                or envelope.get('retained_screening_approval') is True
+                or envelope.get('retained_screening_mini_rejection') is not None)
             scope_reason = observation.get('operation_scope', {}).get('reason') if type(observation) is dict else None
             if scope_reason in ('INITIAL_PROMPT_NOT_FOUND', 'SCREENING_REPLY_NOT_COMPLETE',
                     'SCREENING_HISTORY_ROOM_UNVERIFIED') and not noexec_candidate:
