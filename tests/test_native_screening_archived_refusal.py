@@ -12,6 +12,31 @@ from agent.native_turn_batch import _write
 from tests import test_native_screening_history_search as history
 
 
+class ArchivedApprovedScreeningTests(unittest.TestCase):
+    def test_reviewed_old_answer_permits_only_noexec_handoff_and_rejects_conflict(self):
+        from agent.native_received_screening import _archived_approval_can_retire
+        from agent.native_received_analysis import native_digest
+        now=10000
+        url='https://app.neurobro.ai/chat/'+'a'*32
+        rows=[dict(role='user',text='request',attachments=[]),
+              dict(role='assistant',text='COIN: SUIUSDT',complete=True,id='result')]
+        prior=dict(rows=rows,room_initial_state='BOUND',room_witness={'journal_url_matches':True},
+                   receipt_files={},file_tiles=[],finished_at=now-600,
+                   operation_scope={'unmatched_intents':[],'user_rows':[0],'reply_row':1})
+        reviews=[{'value':{'transcript_sha256':native_digest(rows),'model_operation':{'state':'DONE'},
+            'response':{'needs_followup':False,'decision':{'action':'SCREENING','question':''}}}}]
+        def allowed(live_rows=(),live_url='about:blank',marker_seen=False):
+            return _archived_approval_can_retire(prior,rows,reviews,now=now,record={'url':url},
+                live_rows=live_rows,live_url=live_url,marker_seen=marker_seen)
+        self.assertTrue(allowed())
+        self.assertTrue(allowed(rows[:1],url,True))
+        self.assertFalse(allowed([rows[0],{**rows[1],'text':'COIN: ETHUSDT'}],url,True))
+        self.assertFalse(allowed(rows+[rows[0]],url,True))
+        self.assertFalse(allowed(rows,'about:blank',True))
+        prior['finished_at']=now-60
+        self.assertFalse(allowed())
+
+
 class ArchivedScreeningRefusalTests(unittest.TestCase):
     def setUp(self):
         self.scenario = history.ScreeningHistorySearchTests()

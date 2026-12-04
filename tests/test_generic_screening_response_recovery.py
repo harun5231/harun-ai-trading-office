@@ -175,6 +175,55 @@ class GenericScreeningResponseRecoveryTests(unittest.TestCase):
         return recovery.recover_received_screening(self.provider, envelope or self.envelope,
             catalog=self.catalog, max_age=180, now=now)
 
+    def archived_approved(self):
+        self.db.execute('UPDATE api_requests SET created=? WHERE operation=?', (NOW-1900, OP))
+        e=self.fixture()
+        proof=e['observation']
+        proof.update(room_initial_state='BOUND',observed_at=NOW-900,finished_at=NOW-899)
+        proof['room_witness']['journal_url_matches']=True
+        receipt=proof['review_receipts'][0]
+        value=receipt['value']
+        value['observed_at']=NOW-910
+        value['model_operation']['updated_at']=NOW-910
+        raw=wire(value,ascii=True)
+        receipt.update(sha256=sha(raw),bytes=len(raw.encode()))
+        key=recovery._digest({'operation':OP,'request_sha256':self.request_hash})[:16]
+        e.update(retained_screening_approval=True,
+            capture_name='received-analysis-observation-'+key+'-'+e['capture_sha256']+'.json')
+        return self.seal(e)
+
+    def test_archived_approval_only_retires_and_never_records_a_response(self):
+        e=self.archived_approved()
+        self.provider._record_browser_response=self.forbid
+        before=self.finances()
+        self.assertEqual(self.recover(e),'NOEXEC')
+        a=self.row('api_requests')
+        self.assertIsNone(a['output'])
+        self.assertEqual(a['failure_code'],recovery.ARCHIVED_APPROVAL_REASON)
+        self.assertIsNone(self.row('research_browser_responses'))
+        self.assertEqual(self.finances(),before)
+        data=json.loads(self.row('robot_cycles')['data'])
+        self.assertEqual(data,{**self.data,'screen':9,'round_symbols':[],'replacements':9,'replacement_due':1})
+        with patch.object(recovery.time,'time',return_value=NOW+61):
+            self.assertEqual(recovery.received_screening_replacement_due(self.db,CYCLE,data),1)
+        self.assertEqual(self.recover(e),'NOEXEC')
+
+    def test_archived_approval_rejects_fresh_forged_and_followup_shapes(self):
+        for change in (
+            lambda e:e['observation'].update(finished_at=NOW-10),
+            lambda e:e.update(capture_name='received-analysis-observation-'+'c'*16+'-'+e['capture_sha256']+'.json'),
+            lambda e:e['observation']['review_receipts'][0]['value']['response'].update(needs_followup=True),
+            lambda e:e['observation']['operation_scope'].update(unmatched_intents=['later-send']),
+            lambda e:e['observation']['room_witness'].update(journal_url_matches=False)):
+            with self.subTest(change=change):
+                e=self.archived_approved()
+                change(e)
+                before=self.finances()
+                with self.assertRaises(Review):self.recover(self.seal(e))
+                self.assertIsNone(self.row('research_browser_responses'))
+                self.assertEqual(self.row('api_requests')['state'],'NEEDS_REVIEW')
+                self.assertEqual(self.finances(),before)
+
     def assert_market_hold_replaced(self, *, stale=False, action='SCREENING'):
         reply = 'COIN PILIHAN:\nSUIUSDT Perpetual - HOLD, tunggu struktur dan momentum yang jelas.'
         self.envelope = self.fixture(reply=reply, action=action)

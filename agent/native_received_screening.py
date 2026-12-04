@@ -276,6 +276,46 @@ def retain_ended_capture(root, payload, capture, saved):
         _write(root, _ended_capture_index(payload), saved)
 
 
+def _archived_approval_can_retire(prior, projected, reviews, *, now, record, live_rows, live_url, marker_seen):
+    """Approve an old snapshot only for the worker's no-execution retirement."""
+    import math
+    from .native_received_analysis import native_digest
+    if (len(reviews) != 1 or len(projected) != 2 or prior.get('room_initial_state') != 'BOUND'
+            or not prior.get('room_witness', {}).get('journal_url_matches')
+            or prior.get('receipt_files') != {} or prior.get('file_tiles') != []
+            or prior.get('prepared_materials') or 'screening_terminal_error' in prior):
+        return False
+    finished = prior.get('finished_at')
+    if type(finished) not in (int, float) or not math.isfinite(finished) or not 120 < now-finished <= 24*3600:
+        return False
+    scope = prior['operation_scope']
+    if (scope.get('unmatched_intents') != [] or scope.get('user_rows') != [len(prior['rows'])-2]
+            or scope.get('reply_row') != len(prior['rows'])-1):
+        return False
+    if marker_seen and live_url != record['url']:
+        return False
+    if live_url == record['url'] and live_rows:
+        # A contradictory/advanced owned room must be read through the live path.
+        old = prior['rows']
+        if len(live_rows) > len(old):
+            return False
+        if not same_historical_prefix(old[:len(live_rows)], live_rows, len(live_rows)):
+            last = live_rows[-1]
+            index = len(live_rows)-1
+            if (index == 0 or last.get('complete') is True or last.get('role') not in ('assistant', 'unknown')
+                    or last.get('attachments') or type(last.get('text')) is not str
+                    or old[index].get('role') != 'assistant' or not old[index]['text'].startswith(last['text'])
+                    or not same_historical_prefix(old[:index], live_rows[:index], index)):
+                return False
+    review = reviews[0]['value']
+    response = review.get('response', {})
+    return (review.get('transcript_sha256') == native_digest(projected)
+        and review.get('model_operation', {}).get('state') == 'DONE'
+        and response.get('decision', {}).get('action') == 'SCREENING'
+        and response.get('decision', {}).get('question') == ''
+        and response.get('needs_followup') is False)
+
+
 def retained_reviewed_observation(root, payload, record, cached, reviews, now, monotonic, *,
         live_rows, live_url, marker_seen, receipt_files):
     """Reuse an immutable current review or original proof of a refused turn."""
@@ -286,7 +326,7 @@ def retained_reviewed_observation(root, payload, record, cached, reviews, now, m
 
     unreviewed_archive = (not reviews and not receipt_files
         and datetime.fromtimestamp(now, ZoneInfo('Asia/Jakarta')).date().isoformat() > record['day'])
-    if not unreviewed_archive and (not reviews or marker_seen):
+    if not unreviewed_archive and (not reviews or receipt_files):
         return None
 
     # The same operation-bound namespace and private reader used by
@@ -302,7 +342,7 @@ def retained_reviewed_observation(root, payload, record, cached, reviews, now, m
             ended = None  # Invalid return custody grants no archived recovery.
         technical = _technical_initial_return(ended)
         price_refused = unreviewed_archive and _price_refused_initial_return(ended)
-        if not price_refused and (not reviews or marker_seen):
+        if not price_refused and not reviews:
             return None
 
         def read_capture(name):
@@ -323,7 +363,7 @@ def retained_reviewed_observation(root, payload, record, cached, reviews, now, m
                     and prior.get('stage') == 'OBSERVED_WITHOUT_COMPLETION' and prior.get('errors') == []
                     and prior.get('status') == 'CONNECTED' and prior.get('stable_snapshot_reads') == 4
                     and type(finished) in (int, float) and 0 <= now-finished
-                    and (now-finished <= 120 or archived or price_refused)
+                    and (now-finished <= 120 or archived or price_refused or bool(reviews))
                     and scope.get('verified') is True and scope.get('reply_complete') is True
                     and prior.get('room') == record and prior.get('page_url') == record['url']
                     and prior.get('rendered_prompt_receipt') == cached and prior.get('review_receipts') == reviews):
@@ -354,6 +394,11 @@ def retained_reviewed_observation(root, payload, record, cached, reviews, now, m
                             return None
                 return prior, saved
             projected = observer._project_operation(prior)['rows']
+            if _archived_approval_can_retire(prior, projected, reviews, now=now, record=record,
+                    live_rows=live_rows, live_url=live_url, marker_seen=marker_seen):
+                return prior, {**saved, 'retained_screening_approval': True}
+            if marker_seen or not (now-finished <= 120 or archived):
+                return None
             if any(item['value'].get('transcript_sha256') == observer.native_digest(projected)
                     and item['value'].get('model_operation', {}).get('state') == 'DONE'
                     and item['value'].get('response', {}).get('decision', {}).get('action') == 'SCREENING'
@@ -384,6 +429,8 @@ def retained_reviewed_observation(root, payload, record, cached, reviews, now, m
             # Older deployments did not index the first readable capture.
             floor = ended['value']['at'] * 1_000_000_000
             names.extend([name for timestamp, name in sorted(recent) if timestamp >= floor][:8])
+        if reviews:
+            names.extend(name for _, name in sorted(recent)[:8])
         for name in dict.fromkeys(names):
             if monotonic() >= deadline:
                 return None
