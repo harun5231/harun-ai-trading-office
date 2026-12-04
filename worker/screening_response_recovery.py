@@ -1620,12 +1620,19 @@ def _validate_ended_human_gate_timeout(proof, entry):
             ('/app/agent/native_human_gate_status.py', 'visible_human_gate'),
             ('/app/agent/native_human_gate_status.py', 'unavailable')]
         and [frame['line'] for frame in status_failure['frames']] == [513, 232, 188, 159])
-    playwright = r'/usr/(?:local/)?lib/python3\.\d+/(?:site|dist)-packages/playwright/_impl/'
-    for item, expected in zip(chain[2:], ((('_locator.py', 'evaluate'), ('_locator.py', '_with_element'),
-            ('_locator.py', 'element_handle'), ('_frame.py', 'wait_for_selector'), ('_connection.py', 'send'),
-            ('_connection.py', 'wrap_api_call')), (('_connection.py', 'wrap_api_call'),
-            ('_connection.py', '_inner_send')))):
-        frames = calls(item)
+    # The archived synchronous call retains the app and SDK entry frames as
+    # well as the Playwright internals in the locator timeout.
+    locator = calls(chain[2])
+    _require(locator[:1] == [('/app/agent/native_human_gate_status.py', 'visible_human_gate')]
+        and chain[2]['frames'][0]['line'] == 178)
+    playwright = r'/usr/(?:local/)?lib/python3\.\d+/(?:site|dist)-packages/playwright/'
+    for frames, expected in ((locator[1:], (('sync_api/_generated.py', 'evaluate'),
+            ('_impl/_sync_base.py', '_sync'), ('_impl/_locator.py', 'evaluate'),
+            ('_impl/_locator.py', '_with_element'), ('_impl/_locator.py', 'element_handle'),
+            ('_impl/_frame.py', 'wait_for_selector'), ('_impl/_connection.py', 'send'),
+            ('_impl/_connection.py', 'wrap_api_call'))),
+            (calls(chain[3]), (('_impl/_connection.py', 'wrap_api_call'),
+                               ('_impl/_connection.py', '_inner_send')))):
         _require(len(frames) == len(expected) and all(re.fullmatch(playwright + re.escape(module), file)
             and actual == function for (file, actual), (module, function) in zip(frames, expected)))
 
