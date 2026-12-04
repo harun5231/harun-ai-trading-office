@@ -34,6 +34,63 @@ class ScreeningReviewReceiptTests(unittest.TestCase):
         case.reasoner.request.side_effect=AssertionError('Existing screening child must not call the model again')
         return case,payload
 
+    def test_final_all_historical_choices_skip_mini_and_followup_even_after_display_id_changes(self):
+        from agent.neurobro_reply import ReplyIncomplete
+        case, payload = self.child_hook()
+        _, payload['output_schema'] = screening_contract(2)
+        payload.update(operation='2026-11-05:robot-v9:0:screening:16:2',
+            prompt=REPLACEMENT_SCREENING.format(count=2))
+        payload['context'].update(requested_count=2, excluded_symbols=['AAVEUSDT', 'FETUSDT'],
+            public_excluded_symbols=[])
+        case.bridge.initial = ('Data yang ada belum cukup untuk menetapkan arah LONG atau SHORT.\n'
+            '{"SYMBOLS":["AAVEUSDT","FETUSDT"]}')
+        with self.assertRaises(fixtures.OutcomeUnknown) as stopped:
+            case.hook.ask(payload, lambda: True, deadline=80)
+        self.assertIsInstance(stopped.exception.__context__, ReplyIncomplete)
+        self.assertEqual(str(stopped.exception.__context__), 'NEUROBRO_SCREENING_EXCLUDED_SYMBOL')
+        case.bridge.messages[-1]['id'] = 'restored-after-restart'
+        with self.assertRaisesRegex(ReplyIncomplete, '^NEUROBRO_SCREENING_EXCLUDED_SYMBOL$'):
+            self.recovered_review(case, payload)
+        self.assertEqual(case.bridge.clicks, 1)
+        case.reasoner.request.assert_not_called()
+        case.reasoner.completed_screening.assert_not_called()
+        self.assertEqual(read_reviews(case.hook.daily_room.store.root, payload), [])
+
+    def test_live_exposure_eligible_ambiguous_or_unreadable_selection_keeps_normal_review(self):
+        for public, answer in ((['BTCUSDT'], '{"SYMBOLS":["BTCUSDT"]}'),
+                ([], '{"SYMBOLS":["ETHUSDT"]}'), ([], 'COIN: BTCUSDT'),
+                ([], 'COIN: ETHUSDT\n\n{"SYMBOLS":["BTCUSDT"]}'),
+                ([], 'CSV belum terbaca.\n\n{"SYMBOLS":["BTCUSDT"]}')):
+            with self.subTest(public=public, answer=answer):
+                case, payload = self.child_hook()
+                payload['context'].update(public_excluded_symbols=public, excluded_symbols=['BTCUSDT'])
+                case.bridge.initial = answer
+                case.reasoner.completed_screening.side_effect = DialogueError('DIALOGUE_OPERATION_UNKNOWN')
+                with self.assertRaises(fixtures.OutcomeUnknown):
+                    case.hook.ask(payload, lambda: True, deadline=80)
+                case.reasoner.completed_screening.assert_called_once()
+                case.reasoner.request.assert_not_called()
+                self.assertEqual(case.bridge.clicks, 1)
+
+    def test_existing_mini_claim_keeps_its_identity_after_historical_selection_rule_changes(self):
+        case, payload = self.child_hook(operation_prefix='delegated-model:')
+        payload['context']['public_excluded_symbols'] = []
+        case.bridge.initial = '{"SYMBOLS":["BTCUSDT"]}'
+        case.reasoner.completed_screening.side_effect = None
+        case.reasoner.completed_screening.return_value = None
+        case.reasoner.request.side_effect = TimeoutError('previous release started Mini')
+        with patch('agent.neurobro_reply.fully_excluded_screening_selection', return_value=None):
+            with self.assertRaises(fixtures.OutcomeUnknown):
+                case.hook.ask(payload, lambda: True, deadline=80)
+        original = case.reasoner.request.call_args.args[0]['request_id']
+        case.bridge.messages[-1]['id'] = 'new-display-id'
+        case.reasoner.completed_screening.side_effect = DialogueError('DIALOGUE_OPERATION_UNKNOWN')
+        with self.assertRaisesRegex(DialogueError, 'DIALOGUE_OPERATION_UNKNOWN'):
+            self.recovered_review(case, payload)
+        self.assertEqual(case.reasoner.completed_screening.call_args.args[0]['request_id'], original)
+        self.assertEqual(case.reasoner.request.call_count, 1)
+        self.assertEqual(case.bridge.clicks, 1)
+
     def test_actual_child_identity_is_persisted_without_parent_alias_or_extra_send(self):
         case,payload=self.child_hook()
         result=case.hook.ask(payload,lambda:True,deadline=80)
