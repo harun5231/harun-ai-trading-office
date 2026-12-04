@@ -1,4 +1,5 @@
 """An expired, fully excluded author choice has no execution authority."""
+import copy
 from datetime import datetime, timezone
 import json
 import sqlite3
@@ -76,6 +77,88 @@ class ExcludedScreeningRecoveryTests(unittest.TestCase):
         with self.assertRaises(Review):
             self.recover(envelope, catalog=self.case.catalog, permitted=lambda: permit)
         self.assertEqual(tuple(self.case.db.iterdump()), snapshot)
+
+    def reviewed_exclusion(self):
+        from agent.native_data_files import final_json_prompt
+        from agent.neurobro_reply import screening_excluded_followup
+        from tests.test_screening_ended_noexec import failure, review_entry
+
+        case = self.case
+        case.context.update(public_excluded_symbols=[], excluded_symbols=sorted(
+            set(case.context['excluded_symbols']) | {'AAVEUSDT','FETUSDT'}))
+        self.request(2, 9)
+        initial = ['AAVEUSDT', 'FETUSDT']
+        final = ['NEARUSDT', 'AAVEUSDT']
+        def answer(symbols):
+            return 'Pilihan final: ' + ' dan '.join(symbols) + ' Perpetual.\n\n' + json.dumps({'SYMBOLS': symbols})
+        envelope = self.evidence(answer(initial), followup=True)
+        proof = envelope['observation']
+        rows = proof['rows']
+        rows[2]['text'] = final_json_prompt(case.payload, screening_excluded_followup(case.payload, initial, 2, live=True))
+        rows[3]['text'] = answer(final)
+        for end, symbols in ((2, initial), (4, final)):
+            turns = rows[:end]
+            entry = review_entry(case.payload, turns, '', self.old_age + end, symbols=symbols)
+            value = entry['value']
+            request = value['request']
+            request['conversation_context'] = dict(native_operation=self.operation,
+                native_request_sha256=case.request_hash, turns=copy.deepcopy(turns))
+            response = value['response']
+            response.update(needs_followup=False)
+            response['decision']['action'] = 'SCREENING'
+            done = value['model_operation']
+            done.update(request_hash=recovery._digest(request), result=recovery._wire(response, ascii=True))
+            raw = recovery._wire(value, ascii=True)
+            entry.update(bytes=len(raw.encode()), sha256=recovery._sha(raw),
+                name='screening-review-' + recovery._digest({key: case.payload[key] for key in
+                    ('operation', 'request_sha256')}) + '-' + request['request_id'] + '.json')
+            proof['review_receipts'].append(entry)
+        entry = failure(case.payload, proof['page_url'], at=self.old_age + 5,
+            hook=recovery.SCREENING_FOLLOWUP_ENDED_RETURN_HOOK)
+        value = entry['value']
+        value.pop('gate_failure')
+        reason = 'NEUROBRO_CLARIFICATION_NO_PROGRESS'
+        inner = value['chain'][1]
+        inner.update({'class': 'ReplyIncomplete', 'reason': reason, 'message_sha256': recovery._sha(reason),
+            'message_characters': len(reason), 'frames': inner['frames'][:3]})
+        raw = recovery._wire(value, ascii=True)
+        entry.update(bytes=len(raw.encode()), sha256=recovery._sha(raw))
+        proof['screening_ended_return'] = entry
+        return case.seal(envelope)
+
+    def test_reviewed_no_progress_closes_once_after_assistant_display_ids_rotate(self):
+        envelope = self.reviewed_exclusion()
+        for row in envelope['observation']['rows'][1::2]:
+            row['id'] += '-reloaded'
+        self.case.seal(envelope)
+        finances = self.case.finances()
+        self.assertEqual(self.recover(envelope), 'NOEXEC')
+        journal = self.row('screening_response_recoveries')
+        self.assertEqual(json.loads(journal['preimage'])['api_requests']['failure_code'], 'NEUROBRO_BROWSER_OUTCOME_UNKNOWN')
+        retirement = json.loads(journal['proof'])['retirement']
+        self.assertEqual(retirement['selected_symbols'], ['NEARUSDT', 'AAVEUSDT'])
+        self.assertEqual(retirement['kind'], recovery.EXCLUDED_NOEXEC)
+        self.assertEqual(self.recover(envelope, now=generic.NOW+75), 'NOEXEC')
+        self.assertEqual(self.row('screening_response_recoveries'), journal)
+        self.assertIsNone(self.row('research_browser_responses'))
+        self.assertEqual(self.case.finances(), finances)
+
+    def test_reviewed_followup_with_missing_review_edited_question_or_uncertain_send_remains_unknown(self):
+        envelope = self.reviewed_exclusion()
+        for damage in ('review', 'question', 'send'):
+            damaged = copy.deepcopy(envelope)
+            proof = damaged['observation']
+            if damage == 'review':
+                proof['review_receipts'].pop()
+            elif damage == 'question':
+                proof['rows'][2]['text'] += 'different'
+            else:
+                ended = proof['screening_ended_return']
+                ended['value']['followup_intent_sha256'] = ['a' * 64]
+                raw = recovery._wire(ended['value'], ascii=True)
+                ended.update(bytes=len(raw.encode()), sha256=recovery._sha(raw))
+            with self.subTest(damage=damage):
+                self.assert_never_retires(self.case.seal(damaged))
 
     def test_native_bound_final_avax_is_retired_with_proof_no_mini_catalog_or_receipt(self):
         c = self.case
