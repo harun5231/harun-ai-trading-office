@@ -172,8 +172,8 @@ def make_website_rpc(*, expected_playwright_version, monotonic=time.monotonic):
     Reuses the installed SDK and caller-owned isolated context. Its action set
     has no typing, financial endpoint, account login, storage or order control.
     """
-    from .binance_website_chart import (OBSERVE, SELECT, DISMISS_TOUR, VOLUME_ONLY, VOLUME_CONTROL, VOLUME_SETTINGS,
-        VIEWPORT as website_viewport, url_for)
+    from .binance_website_chart import (OBSERVE, SELECT, DISMISS_TOUR, VOLUME_ONLY, MA_CLOSE_CONTROL,
+        VOLUME_CONTROL, VOLUME_SETTINGS, VIEWPORT as website_viewport, url_for)
     _need(type(expected_playwright_version) is str
           and version('playwright') == expected_playwright_version)
     from playwright.sync_api import BrowserContext, Page
@@ -211,11 +211,37 @@ def make_website_rpc(*, expected_playwright_version, monotonic=time.monotonic):
                 state=await impl.eval_on_selector_all('html', VOLUME_ONLY)
                 _need(type(state) is dict and state.get('ma_rows') in (0,1)
                       and state.get('volume_rows')==1)
-                timeout=max(1,int((deadline-monotonic())*1000))
                 if state['ma_rows']:
-                    selector='.chart-widget-root .chart-title-indicator-container[key="@MA"]'
-                    await impl.hover(selector,strict=True,timeout=timeout)
-                    await impl.click(selector+' .indicator-title-toolbox [tooltip="Close"]',strict=True,timeout=timeout)
+                    def verified_point(point):
+                        _need(type(point) is list and len(point) == 2
+                              and all(type(value) in (int, float) and math.isfinite(value) for value in point)
+                              and 0 <= point[0] < website_viewport['width']
+                              and 0 <= point[1] < website_viewport['height'])
+                        return point
+
+                    hover = None
+                    clicks = 0
+                    next_click = 0.0
+                    # The full indicator row can be covered at its center.
+                    # Hover only a hit-tested part of this chart's MA row and
+                    # let the browser reveal its own Close control.
+                    while monotonic() < deadline:
+                        controls = await impl.eval_on_selector_all('html', MA_CLOSE_CONTROL)
+                        if type(controls) is dict and controls.get('present') is False:
+                            break
+                        if type(controls) is dict and controls.get('present') is True:
+                            close = controls.get('close')
+                            point = controls.get('hover')
+                            if close is not None and clicks < 2 and monotonic() >= next_click:
+                                await impl.mouse.click(*verified_point(close))
+                                clicks += 1
+                                next_click = monotonic() + 1.5
+                            elif close is None and point is not None and point != hover:
+                                await impl.mouse.move(*verified_point(point))
+                                hover = point
+                        await asyncio.sleep(0.05)
+                    else:
+                        _need(False)
                 observed=await impl.eval_on_selector_all('html',OBSERVE)
                 if observed.get('volume_average_series'):
                     dialog='[role="dialog"][aria-label="modal"]'
