@@ -288,6 +288,8 @@ ARCHIVED_APPROVAL_RETRY = 'SCREENING_ARCHIVED_APPROVAL_COOLDOWN'
 MALFORMED_NOEXEC = 'SCREENING_MALFORMED_REPLACEMENT_NOEXEC_V1'
 MALFORMED_REASON = 'NEUROBRO_JSON_SUMMARY_INVALID'
 MALFORMED_RETRY = 'SCREENING_MALFORMED_REPLACEMENT_COOLDOWN'
+UNREADABLE_CLARIFICATION_NOEXEC = 'SCREENING_UNREADABLE_CLARIFICATION_NOEXEC_V1'
+UNREADABLE_CLARIFICATION_REASON = 'NEUROBRO_INPUT_UNREADABLE'
 AMBIGUOUS_NOEXEC = 'SCREENING_AMBIGUOUS_CLARIFICATION_STALE_NOEXEC_V1'
 AMBIGUOUS_REASON = 'NEUROBRO_SCREENING_AMBIGUOUS'
 AMBIGUOUS_RETRY = 'SCREENING_AMBIGUOUS_REPLACEMENT_COOLDOWN'
@@ -2589,7 +2591,77 @@ def _malformed_replacement_source(envelope, payload, created, *, max_age, now, r
     return dict(review_sha256s=receipt_hashes, ended_return_sha256=ended['sha256'])
 
 
+def _unreadable_clarification_source(envelope, payload, created, *, max_age, now, retained=False):
+    """Close only a completed, expired screening clarification whose native handler ended."""
+    from agent.neurobro_reply import ReplyIncomplete, parse_reply_for_payload, screening_input_unreadable
+
+    context = payload.get('context'); proof = envelope.get('observation')
+    if type(context) is not dict or type(proof) is not dict:
+        return None
+    rows, reviews = proof.get('rows'), proof.get('review_receipts')
+    if (type(rows) is not list or len(rows) not in (4, 6, 8) or type(reviews) is not list
+            or len(reviews) != len(rows)//2 or proof.get('screening_ended_return') is None
+            or not _finite(created) or not _finite(now)
+            or type(max_age) is not int or not 30<=max_age<=300
+            or not max(180,max_age)<now-created<=25*3600):
+        return None
+    final = rows[-1].get('text') if type(rows[-1]) is dict else None
+    if type(final) is not str or not screening_input_unreadable(final):
+        return None
+    try:
+        parse_reply_for_payload(final, payload)
+    except ReplyIncomplete as exc:
+        if str(exc) != UNREADABLE_CLARIFICATION_REASON:
+            return None
+    else:
+        return None
+    proof = _received_screening_shape(envelope, payload, created, max_age=max_age, now=now, retained=retained)
+    key = _digest({name:payload[name] for name in ('operation','request_sha256')})[:16]
+    _require(envelope['capture_name']=='received-analysis-observation-'+key+'-'+envelope['capture_sha256']+'.json'
+        and proof.get('room_initial_state')=='BOUND' and proof['room_witness'].get('journal_url_matches') is True
+        and proof.get('screening_ended_return_error') is None and 'screening_terminal_error' not in proof)
+    ended = _screening_end_custody(proof,payload,created)
+    value=ended['value'];chain=value['chain']; reason='NEUROBRO_CLARIFICATION_NO_PROGRESS'
+    _require(value['phase']=='FOLLOWUP_SENT' and 'gate_failure' not in value
+        and ended['hook_source_sha256']==SCREENING_FOLLOWUP_ENDED_RETURN_HOOK
+        and type(chain) is list and len(chain)==2 and all(type(item)is dict for item in chain))
+    outer,inner=chain
+    _require(outer.get('class')=='OutcomeUnknown' and outer.get('reason') is None
+        and inner.get('class')=='ReplyIncomplete' and inner.get('reason')==reason
+        and inner.get('message_sha256')==_sha(reason) and inner.get('message_characters')==len(reason))
+    def stack(entry):
+        frames=entry.get('frames')
+        _require(type(frames)is list and 1<=len(frames)<=12 and all(type(frame)is dict
+            and set(frame)=={'file','function','line'} and type(frame['line'])is int and frame['line']>0 for frame in frames))
+        return [(frame['file'],frame['function']) for frame in frames]
+    _require(stack(outer)==[('/app/agent/native_browser_hook.py','_ask'),('/app/browser_runtime/dom.py','ask')]
+        and stack(inner)==[('/app/browser_runtime/dom.py','ask'),
+            ('/app/agent/native_browser_hook.py','delegated_answer'),('/app/agent/native_browser_hook.py','review')])
+    count=context['requested_count'];excluded=set(context['excluded_symbols']);clock=created;hashes=[]
+    for end in range(2,len(rows)+1,2):
+        is_final=end==len(rows)
+        matched=_screening_review(proof,payload,rows[:end],with_request=True,prior=not is_final)
+        _require(matched is not None)
+        request,answer=matched
+        if not is_final:
+            _require(_matches_rendered_screening_followup(payload,rows[:end],rows[end]['text'],count,matched))
+        else:
+            picks=answer['decision']['symbols']
+            _require(answer['decision']['action']=='SCREENING' and answer['needs_followup'] is False
+                and len(picks)==count and len(set(picks))==count and bool(set(picks)&excluded))
+        bound=[entry for entry in reviews if entry.get('value',{}).get('request_id')==request['request_id']]
+        _require(len(bound)==1)
+        entry=bound[0]; mark=entry['value']
+        _require(mark['model_operation']['operation_id']=='delegated-model:'+request['request_id']
+            and clock<=mark['model_operation']['updated_at']<=mark['observed_at']<=value['at'])
+        clock=mark['observed_at'];hashes.append(entry['sha256'])
+    _require(len(set(hashes))==len(reviews))
+    return dict(review_sha256s=hashes,ended_return_sha256=ended['sha256'])
+
+
 def _unusable_reason(kind):
+    if kind == UNREADABLE_CLARIFICATION_NOEXEC:
+        return UNREADABLE_CLARIFICATION_REASON
     if kind == MALFORMED_NOEXEC:
         return MALFORMED_REASON
     if kind == ARCHIVED_APPROVAL_NOEXEC:
@@ -2641,9 +2713,10 @@ def _sealed_unusable_screening(db, journal, body, request_hash):
     kind = retirement['kind']
     fields = {AMBIGUOUS_NOEXEC: {'review_sha256', 'ended_return_sha256'},
         ARCHIVED_APPROVAL_NOEXEC: {'review_sha256'}, EXCLUDED_NOEXEC: {'selected_symbols'},
-        MALFORMED_NOEXEC: {'review_sha256s', 'ended_return_sha256'}}.get(kind, set())
+        MALFORMED_NOEXEC: {'review_sha256s', 'ended_return_sha256'},
+        UNREADABLE_CLARIFICATION_NOEXEC: {'review_sha256s', 'ended_return_sha256'}}.get(kind, set())
     _require(set(retirement) == fields | {'kind', 'canonical_result', 'max_age', 'preimage_sha256', 'retry_not_before'}
-        and kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC) and retirement['canonical_result'] is False
+        and kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC, UNREADABLE_CLARIFICATION_NOEXEC) and retirement['canonical_result'] is False
         and retirement['preimage_sha256'] == _sha(journal['preimage'])
         and journal['phase'] == 'NOEXEC' and journal['request_sha256'] == request_hash
         and journal['proof_sha256'] == _sha(journal['proof'])
@@ -2651,7 +2724,8 @@ def _sealed_unusable_screening(db, journal, body, request_hash):
         and retirement['retry_not_before'] == _unusable_screening_retry_at(db, operation, journal['created'], kind))
     api, job, cycle = _ineligible_preimage(before, operation, request_hash)
     validate = {AMBIGUOUS_NOEXEC: _ambiguous_screening_source, EXCLUDED_NOEXEC: _excluded_screening_source,
-        ARCHIVED_APPROVAL_NOEXEC: _archived_approval_source, MALFORMED_NOEXEC: _malformed_replacement_source}[kind]
+        ARCHIVED_APPROVAL_NOEXEC: _archived_approval_source, MALFORMED_NOEXEC: _malformed_replacement_source,
+        UNREADABLE_CLARIFICATION_NOEXEC: _unreadable_clarification_source}[kind]
     evidence = validate(envelope, {**body, 'request_sha256': request_hash}, api['created'],
         max_age=retirement['max_age'], now=journal['created'], retained=True)
     if kind == EXCLUDED_NOEXEC:
@@ -2730,7 +2804,7 @@ def recover_received_screening(provider, envelope, *, catalog, max_age, now=None
                 _sealed_duplicate_screening(db, journal, body, request_hash)
             elif retirement_kind == INELIGIBLE_NOEXEC:
                 _sealed_ineligible_screening(db, journal, body, request_hash)
-            elif retirement_kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC):
+            elif retirement_kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC, UNREADABLE_CLARIFICATION_NOEXEC):
                 _sealed_unusable_screening(db, journal, body, request_hash)
             elif retirement_kind == UNKNOWN_NOEXEC:
                 _require(envelope.get('request_sha256') == request_hash)
@@ -2776,6 +2850,11 @@ def recover_received_screening(provider, envelope, *, catalog, max_age, now=None
         return _retire_provider_error(provider, envelope, payload, before, index=index,
             count=count, current=current, max_age=max_age, permitted=permitted)
     if journal is None and not accepted_hold and old_receipt is None:
+        unreadable = _unreadable_clarification_source(envelope, payload, api['created'], max_age=max_age, now=current)
+        if unreadable is not None:
+            return _retire_unusable_screening(db, envelope, payload, before, unreadable,
+                kind=UNREADABLE_CLARIFICATION_NOEXEC, index=index, count=count, current=current,
+                max_age=max_age, permitted=permitted)
         malformed = _malformed_replacement_source(envelope, payload, api['created'], max_age=max_age, now=current)
         if malformed is not None:
             return _retire_unusable_screening(db, envelope, payload, before, malformed, kind=MALFORMED_NOEXEC,
@@ -2941,7 +3020,7 @@ def received_screening_replacement_due(db, cycle_id, data, *, _cycle=None):
             cycle = _row(db, 'robot_cycles', 'id', cycle_id) if _cycle is None else _cycle
             _require(data == expected_data and json.loads(cycle['data']) == data and cycle['state'] == 'ACTIVE')
             return due
-        if retirement_kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC):
+        if retirement_kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC, UNREADABLE_CLARIFICATION_NOEXEC):
             before, retirement = _sealed_unusable_screening(db, journal, body, request_hash)
             current = time.time()
             _require(_finite(current) and current >= journal['created'])
@@ -3322,12 +3401,13 @@ def _resume_unknown_cooldown(coordinator, today, account):
             return coordinator.store.report('WAITING', account, wait_reason=(
                 SCREENING_DATA_RETRY if coordinator.allowed(today) else coordinator.pause_reason()))
         return None
-    if kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC) and row['operation'][:10] == today:
+    if kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC, MALFORMED_NOEXEC, UNREADABLE_CLARIFICATION_NOEXEC) and row['operation'][:10] == today:
         body, request_hash, _ = stored_screening_request(db, row['operation'])
         _, retirement = _sealed_unusable_screening(db, journal, body, request_hash)
         if time.time() < retirement['retry_not_before']:
             reason = {AMBIGUOUS_NOEXEC: AMBIGUOUS_RETRY, EXCLUDED_NOEXEC: EXCLUDED_RETRY,
-                ARCHIVED_APPROVAL_NOEXEC: ARCHIVED_APPROVAL_RETRY, MALFORMED_NOEXEC: MALFORMED_RETRY}[kind]
+                ARCHIVED_APPROVAL_NOEXEC: ARCHIVED_APPROVAL_RETRY, MALFORMED_NOEXEC: MALFORMED_RETRY,
+                UNREADABLE_CLARIFICATION_NOEXEC: SCREENING_DATA_RETRY}[kind]
             return coordinator.store.report('WAITING', account, wait_reason=(
                 reason if coordinator.allowed(today) else coordinator.pause_reason()))
         return None
