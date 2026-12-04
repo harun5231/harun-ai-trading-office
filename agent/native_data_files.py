@@ -22,10 +22,7 @@ CSV_COLUMNS = ('open_time_utc_ms', 'open', 'high', 'low', 'close', 'volume', 'cl
 CONTEXT_SEPARATOR = '\n\nCONTEXT_JSON:\n'
 SCHEMA_SEPARATOR = '\n\nOUTPUT_JSON_SCHEMA:\n'
 MAX_PROMPT_BYTES = 384 * 1024
-SCREENING_ANALYSIS_HANDOFF = (
-    'Pilih koin final untuk dikirimi chart dan CSV, bukan untuk langsung membuka posisi. '
-    'Keputusan entry menunggu analisis lampiran. Catatan kondisi pasar jangan dijadikan '
-    'syarat untuk memilih koin yang akan dianalisis.')
+SCREENING_ANALYSIS_HANDOFF = 'Pilih untuk analisis chart dan CSV, bukan untuk entry.'
 FINAL_JSON_REQUEST_ENDING = (
     'Setelah penjelasanmu, akhiri jawaban dengan satu JSON final sesuai format yang diminta.')
 
@@ -208,10 +205,7 @@ def render_screening_prompt(payload, formatted_original):
                 details += 'Hindari coin dengan posisi atau limit entry aktif: ' + ', '.join(public) + '.'
         elif excluded:
             details += 'Pilih coin pengganti; jangan mengulang coin berikut dalam siklus ini: ' + ', '.join(excluded) + '.'
-        if 'research_pool' in context:
-            details += ('\nPilih untuk analisis dari daftar Binance Futures USDT Perpetual yang tersedia ini. '
-                'Daftar bukan rekomendasi entry; tentukan pilihan dari data pasar: '
-                + ', '.join(context['research_pool']) + '.')
+        # research_pool is validated above but stays in the private request.
     result = payload['prompt'] + details + '\n\n' + compact_summary(payload)
     _need(len(result.encode('utf-8')) <= MAX_PROMPT_BYTES and web_prompt_allowed(result))
     return result
