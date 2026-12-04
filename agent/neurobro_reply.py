@@ -56,9 +56,27 @@ _SCREENING_ENTRY_CAVEAT = re.compile(
     re.I)
 
 
+# Screening chooses research inputs; a statement that chart/CSV analysis is
+# not an entry recommendation is not a complaint about unreadable materials.
+# Remove only the matched, explicitly non-entry purpose clause, never a
+# separate CSV failure. The analysis phase still uses _TECHNICAL unchanged.
+_SCREENING_MATERIAL_PURPOSE = re.compile(
+    r'\buntuk[ \t]+analisis[ \t]+(?:dengan[ \t]+)?chart[ \t]*(?:/|dan|\+)[ \t]*csv'
+    r'(?:[ \t]+(?:saja|lanjutan|berikutnya|lebih[ \t]+lanjut|terpisah|terlebih[ \t]+dahulu|'
+    r'tambahan|mendalam|final|lengkap|berikut|nanti|dulu|lo|lu|kamu|anda))?'
+    r'(?:[ \t]*[)\]*_\x60])*[ \t]*(?:[,;:\u2013\u2014-][ \t]*)?'
+    r'(?:[*_\x60])*bukan[ \t]+(?:untuk[ \t]+)?'
+    r'(?:(?:sinyal|rekomendasi|ajakan|instruksi|arahan|keputusan|perintah|setup|saran|'
+    r'trigger|indikasi|langsung|titik|level|konfirmasi)[ \t]+)?'
+    r'entry\b(?=[ \t]*(?:[.!?;\n)\]*_\x60]|[\u2013\u2014-][ \t]+keputusan\b|$))', re.I)
+
+
 def screening_input_unreadable(text):
     """Distinguish limitations on entry advice from unreadable screening input."""
-    return bool(text.strip()) and _TECHNICAL.search(_SCREENING_ENTRY_CAVEAT.sub(' ', clean(text))) is not None
+    if not text.strip():
+        return False
+    normalized = _SCREENING_ENTRY_CAVEAT.sub(' ', clean(text))
+    return _TECHNICAL.search(_SCREENING_MATERIAL_PURPOSE.sub(' ', normalized)) is not None
 
 
 def symbol(value):
