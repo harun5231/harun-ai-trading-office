@@ -870,7 +870,8 @@ class Coordinator:
             if not initial and type(previous_due) is int and previous_due in (1,2):
                 predecessor=cycle+':screening:'+str(data['screen'])+':'+str(previous_due)
                 previous=self.db.execute('SELECT 1 FROM api_requests WHERE operation=? '
-                    "AND state='RECEIVED_INELIGIBLE_NOT_EXECUTED' AND failure_code='INVALID_SCREENING_SYMBOL'",
+                    "AND state='RECEIVED_INELIGIBLE_NOT_EXECUTED' AND failure_code IN "
+                    "('INVALID_SCREENING_SYMBOL','NEUROBRO_JSON_SUMMARY_INVALID')",
                     (predecessor,)).fetchone()
             context=None if initial else screening_replacement_context(count,
                 set(data['seen'])|day_exclusions|self.exposed_symbols(account)|MANUAL_ONLY_SYMBOLS,account,
