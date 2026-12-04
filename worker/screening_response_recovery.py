@@ -2594,7 +2594,6 @@ def _malformed_replacement_source(envelope, payload, created, *, max_age, now, r
 def _unreadable_clarification_source(envelope, payload, created, *, max_age, now, retained=False):
     """Close only a completed, expired screening clarification whose native handler ended."""
     from agent.neurobro_reply import ReplyIncomplete, parse_reply_for_payload, screening_input_unreadable
-    from .owner_source_protocol import NEW_OPERATION_SECONDS
 
     context = payload.get('context'); proof = envelope.get('observation')
     if type(context) is not dict or type(proof) is not dict:
@@ -2603,7 +2602,8 @@ def _unreadable_clarification_source(envelope, payload, created, *, max_age, now
     if (type(rows) is not list or len(rows) not in (4, 6, 8) or type(reviews) is not list
             or len(reviews) != len(rows)//2 or proof.get('screening_ended_return') is None
             or not _finite(created) or not _finite(now)
-            or not NEW_OPERATION_SECONDS + UNKNOWN_DISPATCH_GRACE_SECONDS < now-created <= 25*3600):
+            or type(max_age) is not int or not 30<=max_age<=300
+            or not max(180,max_age)<now-created<=25*3600):
         return None
     final = rows[-1].get('text') if type(rows[-1]) is dict else None
     if type(final) is not str or not screening_input_unreadable(final):
