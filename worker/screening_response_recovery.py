@@ -324,7 +324,7 @@ SCREENING_ATTEMPT_HOOK = 'e99f8b1aa3668bc9798f899dee29e7143d57d844f9a69849e4d9a9
 ANALYSIS_COMPOSE_ENDED_RETURN_HOOK = '917e3a71f8df653c27a2f414c1f2a1a9b2aa672f242a8b58af26f010a4deb1b8'
 ANALYSIS_HOLD_ENDED_RETURN_HOOK = 'e460ec40ff4a5e0e0fd1d9de14116c1f2ba294a5f1f691c7a275677675656e49'
 HUMAN_GATE_READ_TIMEOUT = 'HUMAN_GATE_UI_READ_TIMEOUT'
-SCREENING_SCOPE_ENDED_RETURN_HOOK = '3b2b8cbad17d06417a90ea67684c19c5abbbc92605bff9b6b9914fa53da77011'
+SCREENING_SCOPE_ENDED_RETURN_HOOK = 'a0753ea7d05824a802a2705c2d9ffe3b6ee39cc119f8019ebb42d0746e331d2b'
 ANALYSIS_ENDED_RETURN_HOOKS = frozenset((ANALYSIS_COMPOSE_ENDED_RETURN_HOOK, ANALYSIS_HOLD_ENDED_RETURN_HOOK,
     SCREENING_SCOPE_ENDED_RETURN_HOOK))
 ENDED_RETURN_SOURCES = frozenset(((ENDED_RETURN_PRODUCER, ENDED_RETURN_HOOK),
@@ -2053,7 +2053,7 @@ def _sealed_duplicate_screening(db, journal, body, request_hash):
 def _matches_rendered_screening_followup(payload, rows, text, count, prior):
     """Check the exact historical public footer without a browser renderer."""
     from agent.neurobro_reply import (ReplyIncomplete, parse_reply_for_payload, screening_interpretation,
-        screening_excluded_followup, screening_json_contract)
+        screening_excluded_followup, screening_json_contract, screening_clarification_question)
 
     request, review = prior
     if 'conversation_context' not in request:
@@ -2076,7 +2076,7 @@ def _matches_rendered_screening_followup(payload, rows, text, count, prior):
         else:
             return False
     elif decision['action'] == 'CLARIFY':
-        question = decision['question']
+        question = screening_clarification_question(payload, decision['question'])
     else:
         try:
             parse_reply_for_payload(answer, payload)

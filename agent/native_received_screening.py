@@ -25,7 +25,7 @@ TERMINAL_ERROR_RETURN_FAILURE_HOOK='1d516829b20a27229be3a991953b60fb2b78bfe97fa5
 SCREENING_ATTEMPT_RETURN_FAILURE_HOOK='e99f8b1aa3668bc9798f899dee29e7143d57d844f9a69849e4d9a91ad204487d'
 ANALYSIS_COMPOSE_RETURN_FAILURE_HOOK='917e3a71f8df653c27a2f414c1f2a1a9b2aa672f242a8b58af26f010a4deb1b8'
 ANALYSIS_HOLD_RETURN_FAILURE_HOOK='e460ec40ff4a5e0e0fd1d9de14116c1f2ba294a5f1f691c7a275677675656e49'
-SCREENING_SCOPE_RETURN_FAILURE_HOOK='3b2b8cbad17d06417a90ea67684c19c5abbbc92605bff9b6b9914fa53da77011'
+SCREENING_SCOPE_RETURN_FAILURE_HOOK='a0753ea7d05824a802a2705c2d9ffe3b6ee39cc119f8019ebb42d0746e331d2b'
 ANALYSIS_RETURN_FAILURE_HOOKS = frozenset((ANALYSIS_COMPOSE_RETURN_FAILURE_HOOK, ANALYSIS_HOLD_RETURN_FAILURE_HOOK,
     SCREENING_SCOPE_RETURN_FAILURE_HOOK))
 TECHNICAL_RETURN_HOOKS = frozenset((SCREENING_ATTEMPT_RETURN_FAILURE_HOOK,
@@ -777,7 +777,7 @@ def _rendered_review_followup(value, rows, payload, room):
     from .native_received_analysis import native_digest, text_sha
     from .native_screening_recovery import clarification
     from .neurobro_reply import (ReplyIncomplete, parse_reply_for_payload, screening_interpretation,
-        screening_excluded_followup)
+        screening_excluded_followup, screening_clarification_question)
 
     request, response, model = (value.get(key) for key in ('request', 'response', 'model_operation'))
     if not all(type(item) is dict for item in (request, response, model)):
@@ -838,7 +838,7 @@ def _rendered_review_followup(value, rows, payload, room):
                 return None
         elif response['needs_followup'] is True and decision['action'] == 'CLARIFY':
             try:
-                question = validate_web_question(decision['question'], request)
+                question = validate_web_question(screening_clarification_question(payload, decision['question']), request)
             except DialogueError:
                 question = ('Mohon ringkas coin pilihanmu sesuai kapasitas yang diminta '
                     'dalam bentuk COIN: simbol USDT Perpetual.')

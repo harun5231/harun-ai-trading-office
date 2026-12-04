@@ -20,7 +20,8 @@ from datetime import datetime, timezone
 from .native_file_upload import NativeDataFileDelivery, enabled as data_file_mode
 from .native_data_files import final_json_prompt
 from .neurobro_reply import (ReplyIncomplete, parse_reply_for_payload,
-                            screening_interpretation, author_market_hold, screening_excluded_followup)
+                            screening_interpretation, author_market_hold, screening_excluded_followup,
+                            screening_clarification_question)
 from .llm import web_prompt_allowed
 
 
@@ -876,6 +877,8 @@ class DelegatedDOMBridge:
                 # Ask Neurobro to restate its own current decision rather than
                 # sending an old budget/sizing request or inventing any level.
                 from .dialogue_service import DialogueError, validate_web_question
+                if phase == 'SCREENING':
+                    question = screening_clarification_question(payload, question)
                 try:
                     question=validate_web_question(question, request)
                 except DialogueError:

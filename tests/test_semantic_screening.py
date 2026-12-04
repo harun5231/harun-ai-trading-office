@@ -394,6 +394,34 @@ class SemanticScreeningHookTests(unittest.TestCase):
     self.assertTrue(_matches_rendered_screening_followup(payload,messages[:2],question,2,prior))
     self.assertFalse(_matches_rendered_screening_followup(payload,messages[:2],question+'\nLTCUSDT',2,prior))
 
+ def test_new_mini_clarification_removes_cross_turn_exclusion_directives_only(self):
+  from agent.native_data_files import final_json_prompt
+  from worker.screening_response_recovery import _matches_rendered_screening_followup
+  first='LTCUSDT masih perlu dibandingkan. Belum ada pilihan akhir.'
+  final='COIN: FILUSDT, ATOMUSDT'
+  for question, neutral in (
+   ('Pesannya “jangan mengulang coin”. Mana pilihan akhirnya?',True),
+   ('Hindari coin yang sudah dibahas dan nyatakan pilihan akhir.',True),
+   ('Kecualikan LTCUSDT dan pilih alternatif.',True),
+   ('Coin mana yang menjadi pilihan akhir?',False),
+  ):
+   with self.subTest(question=question):
+    case,payload=self.setup_hook(first);case.bridge.final=final
+    payload['context'].update(excluded_symbols=['LTCUSDT'],public_excluded_symbols=[])
+    case.reasoner.request.side_effect=lambda request: (receipt(request,[],action='CLARIFY',question=question)
+     if request['reply']==first else receipt(request,['FILUSDT','ATOMUSDT']))
+    result=case.hook.ask(payload,lambda:True,deadline=80)
+    self.assertEqual(result['output'],{'symbols':['FILUSDT','ATOMUSDT']})
+    self.assertEqual(case.bridge.clicks,2)
+    messages=case.bridge._turns();sent=messages[2]['text']
+    self.assertEqual(question in sent,not neutral)
+    self.assertEqual('Mohon nyatakan pilihan final' in sent,neutral)
+    request=case.reasoner.request.call_args_list[0].args[0]
+    prior=(request,receipt(request,[],action='CLARIFY',question=question))
+    self.assertTrue(_matches_rendered_screening_followup(payload,messages[:2],sent,2,prior))
+    legacy=copy.deepcopy(payload);legacy['context'].pop('public_excluded_symbols')
+    self.assertTrue(_matches_rendered_screening_followup(legacy,messages[:2],final_json_prompt(legacy,question),2,prior))
+
  def test_missing_coin_count_gets_capacity_feedback_instead_of_reformatting(self):
   first='Pilihan final saya FILUSDT.';updated='Pilihan final saya FILUSDT dan ATOMUSDT.'
   case,payload=self.setup_hook(first);case.bridge.final=updated

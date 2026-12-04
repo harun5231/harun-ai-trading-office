@@ -1152,6 +1152,32 @@ def screening_public_exclusions_valid(context):
         and set(public) <= set(context['excluded_symbols']))
 
 
+def _screening_neutral_followup(count):
+    capacity = 'satu coin' if count == 1 else 'dua coin'
+    return ('Mohon nyatakan pilihan final untuk ' + capacity
+        + ' dalam bentuk COIN: simbol USDT Perpetual.')
+
+
+_SCREENING_REPEAT_DIRECTIVE = re.compile(
+    r"\b(?:jangan|dilarang|do not|don['’]t|never)\s+"
+    r'(?:ulang(?:i)?|mengulang(?:i)?|repeat|reselect|'
+    r'(?:pilih|memilih|analisis|menganalisis|bahas|membahas|sertakan)\s+(?:ulang|kembali|lagi))\b'
+    r'|\b(?:hindari|kecualikan|lewati|abaikan|avoid|exclude|skip|omit|'
+    r'jangan\s+(?:pilih|memilih|sertakan|gunakan))\b[^.?!;\n]{0,120}\b'
+    r'(?:(?:sudah|telah|pernah)\s+(?:dibahas|dianalisis|dipilih|disebut|direkomendasikan)|'
+    r'(?:coin|koin|simbol|token|pilihan|daftar)\s+(?:lama|sebelumnya|tadi)|'
+    r'(?:previously|already)\s+(?:discussed|analy[sz]ed|picked|chosen|selected)|[A-Z0-9]{2,18}USDT)\b',
+    re.IGNORECASE)
+
+
+def screening_clarification_question(payload, question):
+    """Keep a new Mini clarification from publishing an unverified coin exclusion."""
+    context = payload.get('context') or {}
+    if 'public_excluded_symbols' in context and _SCREENING_REPEAT_DIRECTIVE.search(question):
+        return _screening_neutral_followup(context['requested_count'])
+    return question
+
+
 def screening_excluded_followup(payload, symbols, count):
     """Describe public exposure only and retain the exact legacy posting grammar."""
     context = payload.get('context') or {}
@@ -1161,8 +1187,7 @@ def screening_excluded_followup(payload, symbols, count):
             raise ReplyIncomplete('NEUROBRO_SCHEMA_UNVERIFIED')
         public = [symbol for symbol in symbols if symbol in context['public_excluded_symbols']]
         if not public:
-            return ('Mohon nyatakan pilihan final untuk ' + capacity
-                + ' dalam bentuk COIN: simbol USDT Perpetual.')
+            return _screening_neutral_followup(count)
         explanation = 'Koin ' + ', '.join(public) + ' memiliki posisi atau limit entry aktif. '
     else:
         invalid = [symbol for symbol in symbols if symbol in context.get('excluded_symbols', [])]
