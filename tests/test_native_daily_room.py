@@ -3,6 +3,7 @@ import copy
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -672,6 +673,45 @@ class DailyRoomTests(unittest.TestCase):
    history.open_sidebar(check_status=Mock(side_effect=['CONNECTED','CHALLENGE_REQUIRED']))
   nav.focus.assert_not_called()
   nav.press.assert_not_called()
+
+ @unittest.skipUnless(os.environ.get("HARUN_TEST_CHROMIUM_EXECUTABLE"), "CI fixture needs the installed isolated Chromium")
+ def test_real_chromium_pointer_obstruction_opens_owned_history_only_once(self):
+  from playwright.sync_api import sync_playwright
+  selector="button[data-analytics-id='nav.chat']"
+  document="""<!doctype html><html><body>
+  <button type="button" data-analytics-id="nav.chat" aria-expanded="false"
+   id="nav" style="position:absolute;top:20px;left:20px;width:100px;height:30px" onclick="window.taps++;this.setAttribute('aria-expanded','true');document.querySelector('section').hidden=false;">Chats</button>
+  <div id="cover" style="position:absolute;z-index:10;top:18px;left:18px;width:105px;height:35px"></div>
+  <section hidden><h2>Hari ini</h2><button id="owned-room">Previously bound room</button></section>
+  <script>window.taps=0</script>
+  </body></html>"""
+  with sync_playwright() as pw:
+      exe=next((e for e in (os.environ.get("HARUN_TEST_CHROMIUM_EXECUTABLE"),pw.chromium.executable_path,shutil.which("chromium"),shutil.which("chromium-browser")) if e and Path(e).is_file()),None)
+      if exe is None: raise ValueError('DETACHED_BROWSER_BINARY_MISSING')
+      browser=pw.chromium.launch(executable_path=exe,headless=True,chromium_sandbox=False,args=['--disable-dev-shm-usage'],timeout=15000)
+      page=browser.new_page()
+      room=SimpleNamespace(bridge=SimpleNamespace(page=page,status=lambda:'CONNECTED',_timeout=lambda ms:min(ms,750)),
+          native=SimpleNamespace(CURRENT_CHAT_NAV=selector),
+          original_visible=lambda key:[v for v in page.locator(key).all() if v.is_visible()],
+          composer=lambda **kwargs:None)
+      history=DailyRoomHistory(room)
+      page.set_content(document)
+      assert page.locator('#cover').is_visible() and not history.rows()
+      history.open_sidebar()
+      assert history.rows()[0]['text']=='Previously bound room' and page.evaluate('window.taps')==1
+      history.open_sidebar()
+      assert page.evaluate('window.taps')==1
+      page.set_content(document)
+      page.locator('#cover').evaluate("(e) => e.setAttribute('aria-modal','true')")
+      try: history.open_sidebar()
+      except DailyRoomUnavailable: pass
+      else: raise AssertionError('MODAL_DID_NOT_STOP_FALLBACK')
+      assert not history.rows() and page.evaluate('window.taps')==0
+      page.set_content(document)
+      page.locator('#cover').evaluate('(e) => e.remove()')
+      history.open_sidebar()
+      assert history.rows()[0]['text']=='Previously bound room' and page.evaluate('window.taps')==1
+      browser.close()
 
  def test_not_found_retains_private_passive_history_diagnostic(self):
   bridge,room,_,_=self.setup();bridge.operation_deadline=80
