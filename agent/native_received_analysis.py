@@ -883,7 +883,7 @@ def observe(actor, delegated, value):
                     if retained is not None:
                         _gate(actor)
                         result = _observation_result(*retained, generic=True)
-                        if started - retained[0]['finished_at'] > 120:
+                        if started - retained[0]['finished_at'] > 120 and result.get('retained_screening_approval') is not True:
                             result['retained_screening_end'] = True
                         return result
                 if restore_needed and capture['status'] == 'CONNECTED':

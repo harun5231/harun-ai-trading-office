@@ -862,8 +862,19 @@ class Coordinator:
             self.unclaim_unsent_research(operation)
             return self.store.report('WAITING',account,wait_reason=self.pause_reason())
         try:
+            # A previously refused selection did not see the private admission
+            # rules. Give the next natural replacement the positively eligible
+            # catalog; leave history, capacity, and trade checks untouched.
+            previous_due=data.get('replacement_due')
+            previous=None
+            if not initial and type(previous_due) is int and previous_due in (1,2):
+                predecessor=cycle+':screening:'+str(data['screen'])+':'+str(previous_due)
+                previous=self.db.execute('SELECT 1 FROM api_requests WHERE operation=? '
+                    "AND state='RECEIVED_INELIGIBLE_NOT_EXECUTED' AND failure_code='INVALID_SCREENING_SYMBOL'",
+                    (predecessor,)).fetchone()
             context=None if initial else screening_replacement_context(count,
-                set(data['seen'])|day_exclusions|self.exposed_symbols(account)|MANUAL_ONLY_SYMBOLS,account)
+                set(data['seen'])|day_exclusions|self.exposed_symbols(account)|MANUAL_ONLY_SYMBOLS,account,
+                research_catalog=catalog if previous is not None else None)
             value=(self.completed_value(cached,lambda v:selections(v,catalog,count)) if cached else
                 self.neuro.ask(operation,prompt,schema,lambda v:selections(v,catalog,count),context,catalog=catalog,
                     continue_if=lambda:self.allowed(today)))

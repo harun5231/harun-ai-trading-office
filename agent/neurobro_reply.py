@@ -672,6 +672,56 @@ def _screening_explicit_alias_conflict(scope, selected):
             compare(tokens)
 
 
+def _screening_selected_conditional_sides(scope, selected):
+    """A clearly picked shortlist can describe conditional trade directions.
+
+    Return a validation-only view. Two independent authored lists must name
+    the same identities as the final JSON and the sealed Mini shortlist.
+    Conditional coin selection, conflicting sides, and setup authority stay
+    outside this narrowly labelled SCREENING layout.
+    """
+    lines = [(i, line.strip()) for i, line in enumerate(scope.splitlines()) if line.strip()]
+    if len(lines) < 2 or len(selected) != 2:
+        return scope
+    side = r'(LONG|SHORT)'
+    pick = r'\$?(' + PAIR + r')[ \t]+untuk[ \t]+' + side + r'[ \t]+bersyarat'
+    first = re.fullmatch(r'Pilih[ \t]+' + pick + r'[ \t]+dan[ \t]+' + pick
+        + r'(?P<reason>[ \t]+[-–—][ \t]+[^\n]{1,360}|[.!]?)', lines[0][1], re.I)
+    final_at, final = lines[-1]
+    label = re.match(r'(?:COIN|KOIN)[ \t]+dipilih[ \t]*:[ \t]*', final, re.I)
+    if first is None or label is None:
+        return scope
+    prohibited = re.compile(r'\b(?:jika|kalau|bila|apabila|asalkan|bersyarat|atau|or|'
+        r'alternatif|opsi|cadangan|pilih\w*|ganti\w*|pengganti)\b', re.I)
+    chosen = {symbol(first[1]): first[2].upper(), symbol(first[3]): first[4].upper()}
+    if set(chosen) != set(selected) or prohibited.search(first['reason']):
+        return scope
+    for _, line in lines[1:-1]:
+        if re.search(r'\b(?:pilih\w*|ganti\w*|pengganti|alternatif|opsi|cadangan)\b', line, re.I):
+            return scope
+    fields = final[label.end():].split(';')
+    if len(fields) != 2:
+        return scope
+    named = []
+    for field in fields:
+        row = re.fullmatch(r'[ \t]*\$?(' + PAIR + r')[ \t]+[-–—][ \t]+([^\n]{1,220})', field, re.I)
+        if row is None:
+            return scope
+        coin = symbol(row[1])
+        if coin not in chosen or attributed_symbols(row[2]):
+            return scope
+        notes = re.sub(r'\b(?:LONG|SHORT)[ \t]+bersyarat\b',
+            lambda m: '' if m[0].split()[0].upper() == chosen[coin] else m[0], row[2], flags=re.I)
+        if prohibited.search(notes):
+            return scope
+        named.append(coin)
+    if set(named) != set(selected):
+        return scope
+    view = scope.splitlines()
+    view[final_at] = re.sub(r'\b(?:LONG|SHORT)[ \t]+bersyarat\b', '', view[final_at], flags=re.I)
+    return '\n'.join(view)
+
+
 def _screening_public_summary(value, prefix, *, semantic_symbols=None):
     """Validate an authored summary; aliases require the actual Mini reading.
 
@@ -729,6 +779,8 @@ def _screening_public_summary(value, prefix, *, semantic_symbols=None):
             _screening_explicit_alias_conflict(comparison_scope, selected)
         conditional_scope = (_screening_description_scope(comparison_scope, selected)
             if semantic_symbols == selected else comparison_scope)
+        if semantic_symbols is not None and set(semantic_symbols) == set(selected):
+            conditional_scope = _screening_selected_conditional_sides(conditional_scope, selected)
         if _conditional_json_intro(conditional_scope, ('LONG', 'SHORT', 'HOLD')):
             raise ReplyIncomplete('NEUROBRO_SCREENING_AMBIGUOUS')
     return {'symbols': selected}
@@ -1161,6 +1213,20 @@ def parse_reply_for_payload(reply, payload):
                 raise ReplyIncomplete('NEUROBRO_LEVEL_PRECISION_UNSUPPORTED')
             output[key] = candidate
     return output
+
+
+def screening_research_pool_valid(context):
+    """Optional catalog snapshot is guidance for research, never order approval."""
+    if 'research_pool' not in context:
+        return True
+    pool = context['research_pool']
+    count = context.get('requested_count')
+    excluded = context.get('excluded_symbols')
+    return (type(count) is int and count in (1, 2) and type(excluded) is list
+        and all(type(item) is str for item in excluded)
+        and type(pool) is list and count <= len(pool) <= 1024
+        and all(type(item) is str and re.fullmatch(r'[A-Z0-9]{2,18}USDT', item) for item in pool)
+        and pool == sorted(set(pool)) and not set(pool).intersection(excluded))
 
 
 def screening_public_exclusions_valid(context):

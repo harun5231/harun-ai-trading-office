@@ -73,11 +73,18 @@ def screening_contract(count):
     if count==2:return SCREENING,SCREEN_SCHEMA
     raise Review('INVALID_SCREENING_COUNT')
 
-def screening_replacement_context(count, exclusions, account):
+def screening_replacement_context(count, exclusions, account, *, research_catalog=None):
     active = set(account.get('running_symbols') or ()) | set(account.get('limit_entry_symbols') or ())
-    return dict(requested_count=count, excluded_symbols=sorted(exclusions),
+    result = dict(requested_count=count, excluded_symbols=sorted(exclusions),
         replacement_instruction='Choose different Binance USD-M USDT perpetual coins that are not in excluded_symbols.',
         public_excluded_symbols=sorted(active & exclusions))
+    if research_catalog is not None:
+        pool = sorted({symbol for symbol in research_catalog
+            if type(symbol) is str and re.fullmatch(r'[A-Z0-9]{2,18}USDT', symbol)}
+            - set(exclusions) - active)
+        if count <= len(pool) <= 1024:
+            result['research_pool'] = pool
+    return result
 
 def slots(running,entries=0,*,pending=0,unrepresented=0,carry=0):
     # Midnight carry and today's first fills both consume the daily allowance.

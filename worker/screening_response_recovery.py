@@ -282,6 +282,9 @@ DUPLICATE_NOEXEC = 'SCREENING_REVIEWED_DUPLICATE_STALE_NOEXEC_V1'
 INELIGIBLE_NOEXEC = 'SCREENING_INELIGIBLE_SELECTION_NOEXEC_V1'
 EXCLUDED_NOEXEC = 'SCREENING_EXCLUDED_SELECTION_STALE_NOEXEC_V1'
 EXCLUDED_RETRY = 'SCREENING_EXCLUDED_REPLACEMENT_COOLDOWN'
+ARCHIVED_APPROVAL_NOEXEC = 'SCREENING_ARCHIVED_APPROVAL_STALE_NOEXEC_V1'
+ARCHIVED_APPROVAL_REASON = 'SCREENING_ARCHIVED_APPROVAL_EXPIRED'
+ARCHIVED_APPROVAL_RETRY = 'SCREENING_ARCHIVED_APPROVAL_COOLDOWN'
 AMBIGUOUS_NOEXEC = 'SCREENING_AMBIGUOUS_CLARIFICATION_STALE_NOEXEC_V1'
 AMBIGUOUS_REASON = 'NEUROBRO_SCREENING_AMBIGUOUS'
 AMBIGUOUS_RETRY = 'SCREENING_AMBIGUOUS_REPLACEMENT_COOLDOWN'
@@ -377,7 +380,7 @@ def stored_screening_request(db, operation):
     from .research_provider import request_body, BROWSER_PROVIDER, BROWSER_CONTRACT
     from .neuroapi import screening_count, SYMBOL_PATTERN
     from .http_client import unique
-    from agent.neurobro_reply import screening_public_exclusions_valid
+    from agent.neurobro_reply import screening_public_exclusions_valid, screening_research_pool_valid
     _require(type(operation) is str)
     match = re.fullmatch(r'(\d{4}-\d{2}-\d{2}):robot-v9:(0|[1-9]\d{0,11}):screening:(0|[1-9]\d{0,11}):([12])', operation)
     _require(match is not None)
@@ -398,14 +401,14 @@ def stored_screening_request(db, operation):
     if index == 0:
         _require(context is None)
     else:
-        _require(type(context) is dict and set(context) - {'public_excluded_symbols'} == {
+        _require(type(context) is dict and set(context) - {'public_excluded_symbols', 'research_pool'} == {
             'requested_count', 'excluded_symbols', 'replacement_instruction'}
             and type(context['requested_count']) is int and context['requested_count'] == count
             and type(context['excluded_symbols']) is list
             and all(type(symbol) is str and re.fullmatch(SYMBOL_PATTERN, symbol) for symbol in context['excluded_symbols'])
             and context['excluded_symbols'] == sorted(set(context['excluded_symbols']))
             and type(context['replacement_instruction']) is str and bool(context['replacement_instruction'].strip())
-            and screening_public_exclusions_valid(context))
+            and screening_public_exclusions_valid(context) and screening_research_pool_valid(context))
     return body, request_hash, match
 
 
@@ -2474,6 +2477,37 @@ def _ambiguous_screening_source(envelope, payload, created, *, max_age, now, ret
     return dict(review_sha256=receipt['sha256'], ended_return_sha256=ended['sha256'])
 
 
+def _archived_approval_source(envelope, payload, created, *, max_age, now, retained=False):
+    """An authenticated expired coin shortlist can only retire its old request."""
+    from .owner_source_protocol import NEW_OPERATION_SECONDS
+    _require(envelope.get('retained_screening_approval') is True
+        and envelope.get('retained_screening_end') is not True
+        and _finite(created) and _finite(now)
+        and now - created > max(300, NEW_OPERATION_SECONDS + UNKNOWN_DISPATCH_GRACE_SECONDS)
+        and now - created <= 25 * 3600, 'SCREENING_ARCHIVED_APPROVAL_WINDOW')
+    proof = _received_screening_shape(envelope, payload, created, max_age=max_age, now=now, retained=True)
+    key = _digest({name: payload[name] for name in ('operation', 'request_sha256')})[:16]
+    _require(envelope['capture_name'] == 'received-analysis-observation-' + key + '-'
+             + envelope['capture_sha256'] + '.json'
+        and now - proof['finished_at'] > 120
+        and proof.get('room_initial_state') == 'BOUND' and proof['room_witness'].get('journal_url_matches') is True
+        and len(proof['rows']) == 2 and len(proof['review_receipts']) == 1
+        and 'screening_terminal_error' not in proof and not proof.get('prepared_materials'))
+    result, _, stale, review = _screening_source(None, envelope, payload, created,
+        catalog={}, max_age=max_age, now=now, retained=True)
+    _require(stale is True and review['needs_followup'] is False
+        and review['decision'] == {'action': 'SCREENING', 'symbols': result['output']['symbols'], 'question': ''})
+    from agent.neurobro_reply import screening_market_hold
+    _require(not screening_market_hold(result['assistant_text'], result['output']['symbols']))
+    return dict(review_sha256=proof['review_receipts'][0]['sha256'])
+
+
+def _unusable_reason(kind):
+    if kind == ARCHIVED_APPROVAL_NOEXEC:
+        return ARCHIVED_APPROVAL_REASON
+    return AMBIGUOUS_REASON if kind == AMBIGUOUS_NOEXEC else RECEIVED_INELIGIBLE_REASON
+
+
 def _unusable_screening_retry_at(db, operation, current, kind):
     return current + _no_progress_screening_backoff(db, operation, kind=kind,
         terminal=RECEIVED_INELIGIBLE_TERMINAL)
@@ -2498,7 +2532,7 @@ def _retire_unusable_screening(db, envelope, payload, before, evidence, *, kind,
             (operation, request_hash, _sha(raw), raw, preimage, 'NOEXEC', current, current))
         _require(db.execute('UPDATE api_requests SET state=?,failure_code=? '
             'WHERE operation=? AND state=? AND body_hash=? AND attempts=1 AND output IS NULL',
-            (RECEIVED_INELIGIBLE_TERMINAL, AMBIGUOUS_REASON if kind == AMBIGUOUS_NOEXEC else RECEIVED_INELIGIBLE_REASON, operation,
+            (RECEIVED_INELIGIBLE_TERMINAL, _unusable_reason(kind), operation,
                 api['state'], request_hash)).rowcount == 1)
         _require(db.execute("UPDATE robot_jobs SET state='REQUEST_REJECTED' WHERE operation=? AND state=?",
             (operation, job['state'])).rowcount == 1)
@@ -2516,21 +2550,23 @@ def _sealed_unusable_screening(db, journal, body, request_hash):
     envelope = json.loads(journal['proof']); before = json.loads(journal['preimage'])
     operation = body['operation']; retirement = envelope['retirement']
     kind = retirement['kind']
-    fields = {'review_sha256', 'ended_return_sha256'} if kind == AMBIGUOUS_NOEXEC else {'selected_symbols'}
+    fields = {'review_sha256', 'ended_return_sha256'} if kind == AMBIGUOUS_NOEXEC else (
+        {'review_sha256'} if kind == ARCHIVED_APPROVAL_NOEXEC else {'selected_symbols'})
     _require(set(retirement) == fields | {'kind', 'canonical_result', 'max_age', 'preimage_sha256', 'retry_not_before'}
-        and kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC) and retirement['canonical_result'] is False
+        and kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC) and retirement['canonical_result'] is False
         and retirement['preimage_sha256'] == _sha(journal['preimage'])
         and journal['phase'] == 'NOEXEC' and journal['request_sha256'] == request_hash
         and journal['proof_sha256'] == _sha(journal['proof'])
         and _finite(journal['created']) and journal['created'] == journal['updated']
         and retirement['retry_not_before'] == _unusable_screening_retry_at(db, operation, journal['created'], kind))
     api, job, cycle = _ineligible_preimage(before, operation, request_hash)
-    validate = _ambiguous_screening_source if kind == AMBIGUOUS_NOEXEC else _excluded_screening_source
+    validate = {AMBIGUOUS_NOEXEC: _ambiguous_screening_source, EXCLUDED_NOEXEC: _excluded_screening_source,
+        ARCHIVED_APPROVAL_NOEXEC: _archived_approval_source}[kind]
     evidence = validate(envelope, {**body, 'request_sha256': request_hash}, api['created'],
         max_age=retirement['max_age'], now=journal['created'], retained=True)
     if kind == EXCLUDED_NOEXEC:
         evidence = {'selected_symbols': evidence}
-    reason = AMBIGUOUS_REASON if kind == AMBIGUOUS_NOEXEC else RECEIVED_INELIGIBLE_REASON
+    reason = _unusable_reason(kind)
     _require(evidence is not None and evidence == {key: retirement[key] for key in fields}
         and _row(db, 'api_requests', 'operation', operation) == {**api,
             'state': RECEIVED_INELIGIBLE_TERMINAL, 'failure_code': reason}
@@ -2604,7 +2640,7 @@ def recover_received_screening(provider, envelope, *, catalog, max_age, now=None
                 _sealed_duplicate_screening(db, journal, body, request_hash)
             elif retirement_kind == INELIGIBLE_NOEXEC:
                 _sealed_ineligible_screening(db, journal, body, request_hash)
-            elif retirement_kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC):
+            elif retirement_kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC):
                 _sealed_unusable_screening(db, journal, body, request_hash)
             elif retirement_kind == UNKNOWN_NOEXEC:
                 _require(envelope.get('request_sha256') == request_hash)
@@ -2631,6 +2667,12 @@ def recover_received_screening(provider, envelope, *, catalog, max_age, now=None
     if index:
         _require(set(data['seen']) <= set(body['context']['excluded_symbols']))
     _require(not classified_error or 'screening_terminal_error' in envelope.get('observation', {}))
+    if envelope.get('retained_screening_approval') is True:
+        _require(journal is None and not accepted_hold and not classified_error and old_receipt is None)
+        evidence = _archived_approval_source(envelope, payload, api['created'], max_age=max_age, now=current)
+        return _retire_unusable_screening(db, envelope, payload, before, evidence,
+            kind=ARCHIVED_APPROVAL_NOEXEC, index=index, count=count, current=current, max_age=max_age,
+            permitted=permitted)
     if journal is None and envelope.get('retained_screening_end') is True:
         # A reloaded room can lose the visible turn. Retained proof only grants
         # an expired research retirement, never resume or canonical output.
@@ -2805,7 +2847,7 @@ def received_screening_replacement_due(db, cycle_id, data, *, _cycle=None):
             cycle = _row(db, 'robot_cycles', 'id', cycle_id) if _cycle is None else _cycle
             _require(data == expected_data and json.loads(cycle['data']) == data and cycle['state'] == 'ACTIVE')
             return due
-        if retirement_kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC):
+        if retirement_kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC):
             before, retirement = _sealed_unusable_screening(db, journal, body, request_hash)
             current = time.time()
             _require(_finite(current) and current >= journal['created'])
@@ -3186,11 +3228,12 @@ def _resume_unknown_cooldown(coordinator, today, account):
             return coordinator.store.report('WAITING', account, wait_reason=(
                 SCREENING_DATA_RETRY if coordinator.allowed(today) else coordinator.pause_reason()))
         return None
-    if kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC) and row['operation'][:10] == today:
+    if kind in (EXCLUDED_NOEXEC, AMBIGUOUS_NOEXEC, ARCHIVED_APPROVAL_NOEXEC) and row['operation'][:10] == today:
         body, request_hash, _ = stored_screening_request(db, row['operation'])
         _, retirement = _sealed_unusable_screening(db, journal, body, request_hash)
         if time.time() < retirement['retry_not_before']:
-            reason = AMBIGUOUS_RETRY if kind == AMBIGUOUS_NOEXEC else EXCLUDED_RETRY
+            reason = {AMBIGUOUS_NOEXEC: AMBIGUOUS_RETRY, EXCLUDED_NOEXEC: EXCLUDED_RETRY,
+                ARCHIVED_APPROVAL_NOEXEC: ARCHIVED_APPROVAL_RETRY}[kind]
             return coordinator.store.report('WAITING', account, wait_reason=(
                 reason if coordinator.allowed(today) else coordinator.pause_reason()))
         return None
@@ -3296,7 +3339,8 @@ def resume_uncertain_screening(coordinator, today, account, *, only_operation=No
             history = observation.get('screening_history_search') if type(observation) is dict else None
             noexec_candidate = type(observation) is dict and ('screening_terminal_error' in observation
                 or type(history) is dict and history.get('outcome') in UNKNOWN_HISTORY_OUTCOMES
-                or envelope.get('retained_screening_end') is True)
+                or envelope.get('retained_screening_end') is True
+                or envelope.get('retained_screening_approval') is True)
             scope_reason = observation.get('operation_scope', {}).get('reason') if type(observation) is dict else None
             if scope_reason in ('INITIAL_PROMPT_NOT_FOUND', 'SCREENING_REPLY_NOT_COMPLETE',
                     'SCREENING_HISTORY_ROOM_UNVERIFIED') and not noexec_candidate:
