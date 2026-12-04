@@ -87,7 +87,7 @@ class ExcludedScreeningRecoveryTests(unittest.TestCase):
         case.context.update(public_excluded_symbols=[], excluded_symbols=sorted(
             set(case.context['excluded_symbols']) | {'AAVEUSDT','FETUSDT'}))
         self.request(2, 9)
-        initial = ['AAVEUSDT', 'FETUSDT']
+        initial = ['AAVEUSDT', 'XLMUSDT' if malformed else 'FETUSDT']
         final = ['XLMUSDT' if malformed else 'NEARUSDT', 'AAVEUSDT']
         def answer(symbols):
             return 'Pilihan final: ' + ' dan '.join(symbols) + ' Perpetual.\n\n' + json.dumps({'SYMBOLS': symbols})
