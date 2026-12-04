@@ -208,10 +208,7 @@ def render_screening_prompt(payload, formatted_original):
                 details += 'Hindari coin dengan posisi atau limit entry aktif: ' + ', '.join(public) + '.'
         elif excluded:
             details += 'Pilih coin pengganti; jangan mengulang coin berikut dalam siklus ini: ' + ', '.join(excluded) + '.'
-        if 'research_pool' in context:
-            details += ('\nPilih untuk analisis dari daftar Binance Futures USDT Perpetual yang tersedia ini. '
-                'Daftar bukan rekomendasi entry; tentukan pilihan dari data pasar: '
-                + ', '.join(context['research_pool']) + '.')
+        # research_pool is validated above but stays in the private request.
     result = payload['prompt'] + details + '\n\n' + compact_summary(payload)
     _need(len(result.encode('utf-8')) <= MAX_PROMPT_BYTES and web_prompt_allowed(result))
     return result

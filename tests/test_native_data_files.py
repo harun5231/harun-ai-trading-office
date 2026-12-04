@@ -68,7 +68,7 @@ class NativeDataFileTests(unittest.TestCase):
             self.assertEqual(fresh.count('Isi SYMBOLS'), 1)
             self.assertTrue(fresh.endswith(suffix))
 
-    def test_replacement_catalog_shows_eligible_choices_not_private_exclusions(self):
+    def test_replacement_prompt_keeps_catalog_and_private_exclusions_internal(self):
         from agent.native_data_files import CONTEXT_SEPARATOR, SCHEMA_SEPARATOR, render_screening_prompt
         from worker.account_state import screening_replacement_context
         from agent.neurobro_reply import screening_research_pool_valid
@@ -85,7 +85,10 @@ class NativeDataFileTests(unittest.TestCase):
             'output_schema':{'required':['symbols']},'context':context}
         core=payload['prompt']+CONTEXT_SEPARATOR+'{}'+SCHEMA_SEPARATOR+payload['marker']
         rendered=final_json_prompt(payload,render_screening_prompt(payload,core))
-        self.assertIn('AVAXUSDT, SUIUSDT',rendered)
+        self.assertNotIn('AVAXUSDT',rendered)
+        self.assertNotIn('SUIUSDT',rendered)
+        self.assertIn('Isi SYMBOLS dengan tepat 2 coin',rendered)
+        self.assertEqual(payload['context']['research_pool'], ['AVAXUSDT','SUIUSDT'])
         self.assertIn('ETHUSDT, XRPUSDT',rendered)
         self.assertNotIn('SOLUSDT',rendered)
         self.assertNotIn('FAKEBTC',rendered)
