@@ -22,7 +22,10 @@ CSV_COLUMNS = ('open_time_utc_ms', 'open', 'high', 'low', 'close', 'volume', 'cl
 CONTEXT_SEPARATOR = '\n\nCONTEXT_JSON:\n'
 SCHEMA_SEPARATOR = '\n\nOUTPUT_JSON_SCHEMA:\n'
 MAX_PROMPT_BYTES = 384 * 1024
-SCREENING_ANALYSIS_HANDOFF = 'Pilih untuk analisis chart dan CSV, bukan untuk entry.'
+SCREENING_ANALYSIS_HANDOFF = (
+    'Pilih koin final untuk dikirimi chart dan CSV, bukan untuk langsung membuka posisi. '
+    'Keputusan entry menunggu analisis lampiran. Catatan kondisi pasar jangan dijadikan '
+    'syarat untuk memilih koin yang akan dianalisis.')
 FINAL_JSON_REQUEST_ENDING = (
     'Setelah penjelasanmu, akhiri jawaban dengan satu JSON final sesuai format yang diminta.')
 
