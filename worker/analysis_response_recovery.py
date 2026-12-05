@@ -888,9 +888,7 @@ def _consume_cached_analysis(coordinator,operation,today,account):
     before,journal,result,data,aged=_resumable_cached_analysis(provider,operation,now=current)
     job=before['robot_jobs'];cycle=before['robot_cycles'];symbol=job['symbol'];hold=result['output']['side']=='HOLD'
     if not hold and not aged:
-        from .account_state import MANUAL_ONLY_SYMBOLS
-        need(symbol not in coordinator.exposed_symbols(account) and symbol not in MANUAL_ONLY_SYMBOLS,
-            'ROBOT_SYMBOL_EXPOSED')
+        need(symbol not in coordinator.exposed_symbols(account), 'ROBOT_SYMBOL_EXPOSED')
         # This native cached path retains every Risk Manager/execution guard.
         # Its COMPLETE request is already proved above; it cannot Send again.
         return coordinator.analyze(cycle['id'],data,symbol,account,today)
