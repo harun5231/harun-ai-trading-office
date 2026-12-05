@@ -2375,8 +2375,10 @@ def _sealed_ineligible_screening(db, journal, body, request_hash):
 
 
 def _excluded_screening_source(envelope, payload, created, *, max_age, now, retained=False):
-    """Identify obsolete, fully excluded authored selections without Mini."""
-    from agent.neurobro_reply import fully_excluded_screening_selection
+    """Retire obsolete authored selections only with an applicable no-exec witness."""
+    from agent.neurobro_reply import (ReplyIncomplete, fully_excluded_screening_selection,
+        parse_screening_reply)
+    from .owner_source_protocol import NEW_OPERATION_SECONDS
 
     context = payload['context']
     proof = envelope.get('observation')
@@ -2396,7 +2398,25 @@ def _excluded_screening_source(envelope, payload, created, *, max_age, now, reta
     reply = rows[-1].get('text') if type(rows[-1]) is dict else None
     selected = fully_excluded_screening_selection(reply, context)
     if selected is None:
-        return None
+        # The old rule rejected the whole pair even when just one selection
+        # was excluded. Allow *only* aged, proven ended repeated followups to
+        # use the same NOEXEC path; no cached output or replacement order.
+        if (not reviewed_followup or not NEW_OPERATION_SECONDS + UNKNOWN_DISPATCH_GRACE_SECONDS
+                < now - created <= 25 * 3600):
+            return None
+        try:
+            picks = parse_screening_reply(reply)['symbols']
+        except (ReplyIncomplete, KeyError, TypeError):
+            return None
+        excluded = context.get('excluded_symbols')
+        if (type(excluded) is not list or not all(type(x) is str for x in excluded)
+                or len(picks)!=2 or len(set(picks).intersection(excluded)) != 1):
+            return None
+        # Reuse the stricter explicit-final parser for the symbol identities.
+        # Do not change the signed context used by the custody checks below.
+        selected = fully_excluded_screening_selection(reply, {**context, 'excluded_symbols': picks})
+        if selected is None or set(selected)!=set(picks):
+            return None
     if reviewed_followup:
         ended = proof.get('screening_ended_return')
         value = ended.get('value') if type(ended) is dict else None
