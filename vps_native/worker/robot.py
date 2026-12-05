@@ -299,6 +299,11 @@ class Coordinator:
         # Only local RR failures or a recorded request-body rejection may
         # select another coin. An unknown outcome never qualifies.
         if row['failure_code'] in ('RISK_REWARD_BELOW_2','NET_RISK_REWARD_BELOW_2','NET_RISK_REWARD_NOT_TARGET_2'):return True
+        if row['failure_code']=='ROBOT_MANUAL_ONLY_ANALYSIS_COMPLETE' and row['symbol'] in MANUAL_ONLY_SYMBOLS:
+            return bool(self.db.execute("""SELECT 1 FROM api_requests a JOIN robot_jobs j ON j.operation=a.operation
+                WHERE a.operation=? AND a.state='COMPLETE' AND a.output IS NOT NULL
+                AND j.kind='ANALYSIS' AND j.state='COMPLETE' AND j.symbol=? AND j.cycle=?""",
+                (row['id'],row['symbol'],row['cycle'])).fetchone())
         from .analysis_response_recovery import received_nonexecuted
         if received_nonexecuted(self.db,row):return True
         if row['failure_code']!='HTTP_422':return False
@@ -811,7 +816,7 @@ class Coordinator:
                 from agent.native_pending_review import screening_day_exclusions
                 if symbol in screening_day_exclusions(self,today):
                     return self.reject_queued_symbol(cycle,data,symbol,account,'ROBOT_DAY_EXCLUDED')
-            if symbol in self.exposed_symbols(account) or symbol in MANUAL_ONLY_SYMBOLS:
+            if symbol in self.exposed_symbols(account):
                 # Account conflicts are technical rejections, never replacement triggers.
                 return self.reject_queued_symbol(cycle,data,symbol,account,'ROBOT_SYMBOL_EXPOSED')
             return self.analyze(cycle,data,symbol,account,today)
@@ -874,7 +879,7 @@ class Coordinator:
                     "('INVALID_SCREENING_SYMBOL','NEUROBRO_JSON_SUMMARY_INVALID','NEUROBRO_INPUT_UNREADABLE')",
                     (predecessor,)).fetchone()
             context=None if initial else screening_replacement_context(count,
-                set(data['seen'])|day_exclusions|self.exposed_symbols(account)|MANUAL_ONLY_SYMBOLS,account,
+                set(data['seen'])|day_exclusions|self.exposed_symbols(account),account,
                 research_catalog=catalog if previous is not None else None)
             value=(self.completed_value(cached,lambda v:selections(v,catalog,count)) if cached else
                 self.neuro.ask(operation,prompt,schema,lambda v:selections(v,catalog,count),context,catalog=catalog,
@@ -888,7 +893,7 @@ class Coordinator:
             data['screen']=index
             if not initial:data['replacements']+=1
             exposed=self.exposed_symbols(account)
-            eligible=[s for s in coins if s not in data['seen'] and s not in day_exclusions and s not in exposed and s not in MANUAL_ONLY_SYMBOLS]
+            eligible=[s for s in coins if s not in data['seen'] and s not in day_exclusions and s not in exposed]
             rejected=[s for s in coins if s not in eligible]
             for symbol in rejected:
                 if symbol not in data['seen']:data['seen'].append(symbol)
@@ -957,6 +962,10 @@ class Coordinator:
                     refresh=self.allowed(today),current_context=context)
             signal=setup(value,symbol,require_declared_rr=policy!=DYNAMIC_RISK_MODEL,require_gross_rr=policy!=DYNAMIC_RISK_MODEL)
             if signal.side=='HOLD':state='HOLD'
+            elif symbol in MANUAL_ONLY_SYMBOLS:
+                # Attach and record Neurobro's genuine decision, but never
+                # create a sized plan or an intent for an execution-only ban.
+                reason='ROBOT_MANUAL_ONLY_ANALYSIS_COMPLETE'
             else:
                 self.store.report('VALIDATING',account)
                 if policy!=DYNAMIC_RISK_MODEL:self.market.fresh(context,symbol)
