@@ -87,26 +87,19 @@ class ScreeningDayPolicyTests(unittest.TestCase):
                 canonical_output(output, SETUP_SCHEMA), None))
         return operation
 
-    def test_same_day_hold_across_cycles_is_rejected_locally_and_replaced_without_prompting_it(self):
+    def test_same_day_hold_in_earlier_cycle_still_allows_analysis_in_new_cycle(self):
         for native in (False, True):
             with self.subTest(native=native):
                 robot, replies, calls = self.fixture(native)
                 self.hold(robot, TODAY, 'FILUSDT')
                 cycle, data = self.cycle(robot, TODAY, 1)
                 account = {'running_symbols': [], 'open_entry_symbols': []}
-                replies.extend([['FILUSDT'], ['ATOMUSDT']])
-                self.assertEqual(robot.screen(cycle, data, 1, account, TODAY, True)['wait_reason'],
-                    'SCREENING_NO_ELIGIBLE_SYMBOLS')
-                self.assertIsNone(calls[0]['context'])
-                self.assertNotIn('FILUSDT', calls[0]['prompt'])
-                self.assertEqual(data['queue'], [])
-                self.assertEqual(robot.replacement_count(data, [], cycle), 1)
+                replies.append(['FILUSDT'])
                 self.assertEqual(robot.screen(cycle, data, 1, account, TODAY, False)['wait_reason'],
                     'SCREENING_COMPLETE_ANALYSIS_PENDING')
-                self.assertEqual(calls[1]['context']['excluded_symbols'], ['FILUSDT'])
-                self.assertEqual(calls[1]['context']['public_excluded_symbols'], [])
-                self.assertEqual(data['queue'], ['ATOMUSDT'])
-                self.assertEqual(robot.db.execute('SELECT count(*) FROM robot_candidates').fetchone()[0], 1)
+                self.assertEqual(calls[0]['context']['excluded_symbols'], [])
+                self.assertEqual(data['queue'], ['FILUSDT'])
+                self.assertTrue(robot.same_day_execution_restricted('FILUSDT',TODAY))
                 self.assertEqual(robot.db.execute('SELECT count(*) FROM order_intents').fetchone()[0], 0)
 
     def test_replacement_public_exclusions_are_only_live_positions_and_verified_limit_entries(self):
@@ -122,7 +115,7 @@ class ScreeningDayPolicyTests(unittest.TestCase):
                     'SCREENING_COMPLETE_ANALYSIS_PENDING')
                 self.assertEqual(calls[0]['context']['public_excluded_symbols'], ['BTCUSDT', 'ETHUSDT'])
                 self.assertEqual(calls[0]['context']['excluded_symbols'],
-                    ['BTCUSDT', 'ETHUSDT', 'FILUSDT', 'SUIUSDT', 'TRXUSDT'])
+                    ['BTCUSDT', 'ETHUSDT', 'SUIUSDT', 'TRXUSDT'])
                 self.assertEqual(data['queue'], ['ATOMUSDT'])
 
     def test_exact_neurobro_pair_is_queued_when_flat_but_live_exposure_stays_excluded(self):
@@ -203,24 +196,22 @@ class ScreeningDayPolicyTests(unittest.TestCase):
                     side_effect=lambda coordinator, observed, today: coordinator.advance_execution(observed, today)):
             return robot._tick()
 
-    def test_persisted_prepolicy_queue_is_retired_locally_and_replaced_without_analysis_dispatch(self):
+    def test_persisted_queue_dispatches_analysis_without_changing_other_receipts(self):
         for native in (False, True):
             with self.subTest(native=native):
                 robot, replies, calls, cycle = self.persisted_queue(native)
                 before_api = [tuple(row) for row in robot.db.execute('SELECT * FROM api_requests')]
-                self.assertEqual(self.run_tick(robot)['failure_code'], 'ROBOT_DAY_EXCLUDED')
-                data = json.loads(robot.db.execute('SELECT data FROM robot_cycles WHERE id=?', (cycle,)).fetchone()[0])
-                results = robot.store.results(cycle)
-                self.assertEqual(data['queue'], [])
-                self.assertEqual(robot.research_budget(data, results), 1)
-                self.assertEqual(robot.replacement_count(data, results, cycle), 1)
+                dispatched=[]
+                def analyze(cycle_id, data, symbol, account, today):
+                    dispatched.append((cycle_id,symbol,today))
+                    self.assertEqual(data['queue'],['FILUSDT'])
+                    self.assertTrue(robot.same_day_execution_restricted(symbol,today))
+                    return {'bot_status':'ANALYZING'}
+                robot.analyze=analyze
+                self.assertEqual(self.run_tick(robot)['bot_status'], 'ANALYZING')
+                self.assertEqual(dispatched,[(cycle,'FILUSDT',TODAY)])
                 self.assertEqual([tuple(row) for row in robot.db.execute('SELECT * FROM api_requests')], before_api)
                 self.assertEqual(calls, [])
-                replies.append(['ATOMUSDT'])
-                self.assertEqual(self.run_tick(robot)['wait_reason'], 'SCREENING_COMPLETE_ANALYSIS_PENDING')
-                self.assertEqual(len(calls), 1)
-                self.assertIn('FILUSDT', calls[0]['context']['excluded_symbols'])
-                self.assertEqual(calls[0]['context']['public_excluded_symbols'], [])
                 self.assertEqual(robot.db.execute('SELECT count(*) FROM order_intents').fetchone()[0], 0)
 
     def test_existing_unknown_analysis_or_accepted_intent_is_not_retired_by_day_policy(self):
