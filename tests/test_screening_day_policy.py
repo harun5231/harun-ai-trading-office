@@ -50,7 +50,7 @@ class ScreeningDayPolicyTests(unittest.TestCase):
         robot.db = db
         robot.allowed = lambda today: True
         robot.market = SimpleNamespace(catalog=lambda: {symbol: {} for symbol in
-            ('FILUSDT', 'ATOMUSDT', 'SUIUSDT', 'BTCUSDT')})
+            ('FILUSDT', 'ATOMUSDT', 'SUIUSDT', 'BTCUSDT', 'HYPEUSDT', 'ETHUSDT')})
         robot.store = SimpleNamespace(report=lambda status, account=None, reason=None, **kw:
             dict(bot_status=status, failure_code=reason, **kw))
         replies, calls = [], []
@@ -103,7 +103,7 @@ class ScreeningDayPolicyTests(unittest.TestCase):
                 self.assertEqual(robot.replacement_count(data, [], cycle), 1)
                 self.assertEqual(robot.screen(cycle, data, 1, account, TODAY, False)['wait_reason'],
                     'SCREENING_COMPLETE_ANALYSIS_PENDING')
-                self.assertEqual(calls[1]['context']['excluded_symbols'], ['FILUSDT', 'HYPEUSDT'])
+                self.assertEqual(calls[1]['context']['excluded_symbols'], ['FILUSDT'])
                 self.assertEqual(calls[1]['context']['public_excluded_symbols'], [])
                 self.assertEqual(data['queue'], ['ATOMUSDT'])
                 self.assertEqual(robot.db.execute('SELECT count(*) FROM robot_candidates').fetchone()[0], 1)
@@ -122,8 +122,22 @@ class ScreeningDayPolicyTests(unittest.TestCase):
                     'SCREENING_COMPLETE_ANALYSIS_PENDING')
                 self.assertEqual(calls[0]['context']['public_excluded_symbols'], ['BTCUSDT', 'ETHUSDT'])
                 self.assertEqual(calls[0]['context']['excluded_symbols'],
-                    ['BTCUSDT', 'ETHUSDT', 'FILUSDT', 'HYPEUSDT', 'SUIUSDT', 'TRXUSDT'])
+                    ['BTCUSDT', 'ETHUSDT', 'FILUSDT', 'SUIUSDT', 'TRXUSDT'])
                 self.assertEqual(data['queue'], ['ATOMUSDT'])
+
+    def test_exact_neurobro_pair_is_queued_when_flat_but_live_exposure_stays_excluded(self):
+        for native in (False, True):
+            for exposed in (False, True):
+                with self.subTest(native=native, exposed=exposed):
+                    robot, replies, calls = self.fixture(native)
+                    cycle, data = self.cycle(robot, TODAY)
+                    data.update(screen=9,target=2)
+                    account={'running_symbols':[], 'open_entry_symbols':['HYPEUSDT'] if exposed else []}
+                    replies.append(['HYPEUSDT','ETHUSDT'])
+                    robot.screen(cycle,data,2,account,TODAY,False)
+                    self.assertEqual(data['queue'], ['ETHUSDT'] if exposed else ['HYPEUSDT','ETHUSDT'])
+                    self.assertEqual(calls[0]['context']['excluded_symbols'], ['HYPEUSDT'] if exposed else [])
+                    self.assertEqual(robot.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],0)
 
     def test_yesterday_hold_is_reeligible_but_active_prior_day_entry_stays_exposed(self):
         for native in (False, True):
