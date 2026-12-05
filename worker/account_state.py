@@ -10,6 +10,8 @@ from .binance_private import BinanceCheckError,CODES
 from .neuroapi import SCREEN_SCHEMA,SCREEN_ONE_SCHEMA
 from .prompts import SCREENING
 
+SCREENING_LIVE_EXPOSURE_INSTRUCTION='Choose final Binance USD-M USDT perpetual coins for per-symbol analysis; excluded_symbols are active exposures only.'
+
 SCREENING_ONE='pilihkan 1 coin yang bagus dan rate tinggi mandapatkan profit saat ini di future market binance'
 MANUAL_ONLY_SYMBOLS=frozenset(('HYPEUSDT',))
 # Retain the existing native import contract; the coordinator does not use
@@ -73,10 +75,10 @@ def screening_contract(count):
     if count==2:return SCREENING,SCREEN_SCHEMA
     raise Review('INVALID_SCREENING_COUNT')
 
-def screening_replacement_context(count, exclusions, account, *, research_catalog=None):
+def screening_replacement_context(count, exclusions, account, *, research_catalog=None, exposure_only=False):
     active = set(account.get('running_symbols') or ()) | set(account.get('limit_entry_symbols') or ())
     result = dict(requested_count=count, excluded_symbols=sorted(exclusions),
-        replacement_instruction='Choose different Binance USD-M USDT perpetual coins that are not in excluded_symbols.',
+        replacement_instruction=SCREENING_LIVE_EXPOSURE_INSTRUCTION if exposure_only else 'Choose different Binance USD-M USDT perpetual coins that are not in excluded_symbols.',
         public_excluded_symbols=sorted(active & exclusions))
     if research_catalog is not None:
         pool = sorted({symbol for symbol in research_catalog
