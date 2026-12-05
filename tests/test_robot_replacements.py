@@ -108,8 +108,8 @@ class RobotReplacementTests(unittest.TestCase):
                 self.assertEqual(replacement['prompt'], REPLACEMENT_SCREENING.format(count=2))
                 context = json.loads(replacement['message_history'][0]['content'])
                 self.assertEqual(context['requested_count'], 2)
-                self.assertEqual(context['excluded_symbols'], ['BTCUSDT', 'ETHUSDT'])
-                self.assertIn('different Binance USD-M USDT perpetual coins', context['replacement_instruction'])
+                self.assertEqual(context['excluded_symbols'], [])
+                self.assertIn('final Binance USD-M USDT perpetual coins', context['replacement_instruction'])
                 _, data = fixture.current_cycle()
                 self.assertEqual((data['target'], data['replacements'], data['queue']),
                                  (2, 1, ['SOLUSDT', 'BNBUSDT']))
@@ -166,7 +166,7 @@ class RobotReplacementTests(unittest.TestCase):
         self.assertEqual((updated['state'], data['screen'], data['replacements'], data['queue']),
                          ('ACTIVE', 4, 4, ['XRPUSDT']))
         context = json.loads(fixture.calls[-1]['message_history'][0]['content'])
-        self.assertTrue({'BTCUSDT', 'SOLUSDT', 'BNBUSDT', 'ADAUSDT'} <= set(context['excluded_symbols']))
+        self.assertFalse({'BTCUSDT', 'SOLUSDT', 'BNBUSDT', 'ADAUSDT'} & set(context['excluded_symbols']))
         self.assertEqual(len(fixture.calls), count + 1)
         self.assertEqual(fixture.ledger.db.execute('SELECT COUNT(*) FROM order_intents').fetchone()[0], 0)
         self.assertEqual(fixture.account.positions[0]['symbol'], 'HYPEUSDT')
@@ -195,7 +195,7 @@ class RobotReplacementTests(unittest.TestCase):
                 self.assertEqual(context['requested_count'], 1)
                 # ETH belongs to the old cycle, so its active order must be
                 # excluded independently of the new cycle's seen BTC symbol.
-                self.assertEqual(context['excluded_symbols'], ['BTCUSDT', 'ETHUSDT'])
+                self.assertEqual(context['excluded_symbols'], ['ETHUSDT'])
                 self.assertEqual((data['target'], data['screen'], data['replacements'], data['queue']),
                                  (1, 1, 1, ['SOLUSDT']))
                 self.assertEqual(len(fixture.calls), count + 1)
@@ -291,7 +291,7 @@ class RobotReplacementTests(unittest.TestCase):
         self.assertEqual(fixture.robot.tick()['wait_reason'], 'SCREENING_NO_ELIGIBLE_SYMBOLS')
         context = json.loads(fixture.calls[-1]['message_history'][0]['content'])
         self.assertEqual((context['requested_count'], context['excluded_symbols']),
-                         (1, ['BTCUSDT', 'HYPEUSDT']))
+                         (1, ['HYPEUSDT']))
         count = len(fixture.calls)
         fixture.restart()
         fixture.ticks(4)

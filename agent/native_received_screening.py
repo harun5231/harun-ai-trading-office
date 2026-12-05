@@ -904,7 +904,10 @@ def validate(value):
             and type(context['excluded_symbols'])is list
             and context['excluded_symbols']==sorted(set(context['excluded_symbols']))
             and all(type(symbol)is str and re.fullmatch('[A-Z0-9]{2,18}USDT',symbol)for symbol in context['excluded_symbols'])
-            and context['replacement_instruction']=='Choose different Binance USD-M USDT perpetual coins that are not in excluded_symbols.'
+            and context['replacement_instruction']in ('Choose different Binance USD-M USDT perpetual coins that are not in excluded_symbols.',
+                'Choose final Binance USD-M USDT perpetual coins for per-symbol analysis; excluded_symbols are active exposures only.')
+            and (context['replacement_instruction']!='Choose final Binance USD-M USDT perpetual coins for per-symbol analysis; excluded_symbols are active exposures only.'
+                or 'public_excluded_symbols'in context)
             and screening_public_exclusions_valid(context) and screening_research_pool_valid(context))
     need(payload['request_sha256']==digest({key:item for key,item in payload.items()if key!='request_sha256'})
         and len(canonical(payload))<=393216)
