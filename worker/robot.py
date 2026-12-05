@@ -633,7 +633,7 @@ class Coordinator:
             return self.store.report('WAITING',account,wait_reason=self.pause_reason())
         try:
             context=None if initial else screening_replacement_context(count,
-                set(data['seen'])|self.exposed_symbols(account),account)
+                self.exposed_symbols(account),account,exposure_only=True)
             value=(self.completed_value(cached,lambda v:selections(v,catalog,count)) if cached else
                 self.neuro.ask(operation,prompt,schema,lambda v:selections(v,catalog,count),context,catalog=catalog,
                     continue_if=lambda:self.allowed(today)))
