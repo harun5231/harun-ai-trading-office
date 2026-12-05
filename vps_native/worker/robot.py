@@ -870,8 +870,8 @@ class Coordinator:
                     "('INVALID_SCREENING_SYMBOL','NEUROBRO_JSON_SUMMARY_INVALID','NEUROBRO_INPUT_UNREADABLE')",
                     (predecessor,)).fetchone()
             context=None if initial else screening_replacement_context(count,
-                set(data['seen'])|self.exposed_symbols(account),account,
-                research_catalog=catalog if previous is not None else None)
+                self.exposed_symbols(account),account,
+                research_catalog=catalog if previous is not None else None,exposure_only=True)
             value=(self.completed_value(cached,lambda v:selections(v,catalog,count)) if cached else
                 self.neuro.ask(operation,prompt,schema,lambda v:selections(v,catalog,count),context,catalog=catalog,
                     continue_if=lambda:self.allowed(today)))
