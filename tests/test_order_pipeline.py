@@ -933,6 +933,26 @@ class OrderPipelineTests(unittest.TestCase):
         self.ticks(5)
         self.assertEqual(len(self.calls), 5)
 
+    def test_flat_hype_gets_analysis_but_never_sizing_or_order(self):
+        gateway = self.connected()
+        self.screens = [['HYPEUSDT','ETHUSDT'], ['BTCUSDT','SOLUSDT']]
+        self.decisions['ETHUSDT'] = 'HOLD'
+        self.on()
+        self.assertEqual(self.robot.tick()['wait_reason'], 'SCREENING_COMPLETE_ANALYSIS_PENDING')
+        with patch('worker.robot.risk_check', side_effect=AssertionError('HYPE is not executable')) as sizing:
+            result = self.robot.tick()
+            self.assertEqual(result['failure_code'], 'ROBOT_MANUAL_ONLY_ANALYSIS_COMPLETE')
+            sizing.assert_not_called()
+        self.assertEqual(self.robot.tick()['bot_status'], 'HOLD')
+        self.assertEqual(self.robot.tick()['wait_reason'], 'SCREENING_COMPLETE_ANALYSIS_PENDING')
+        hype = self.ledger.db.execute("SELECT status,plan,failure_code FROM robot_candidates WHERE symbol='HYPEUSDT'").fetchone()
+        self.assertEqual(tuple(hype),('REJECTED',None,'ROBOT_MANUAL_ONLY_ANALYSIS_COMPLETE'))
+        contexts=[json.loads(c['message_history'][0]['content'])['symbol'] for c in self.calls
+            if c['output_schema'] not in (SCREEN_SCHEMA,SCREEN_ONE_SCHEMA)]
+        self.assertEqual(contexts,['HYPEUSDT','ETHUSDT'])
+        self.assertIsNone(self.intent())
+        self.assertEqual(gateway.submissions,[])
+
     def test_excluded_screening_symbol_is_not_a_hold_replacement_trigger(self):
         self.account.position('HYPEUSDT', '4.16')
         self.screens = [['HYPEUSDT']]
@@ -961,30 +981,33 @@ class OrderPipelineTests(unittest.TestCase):
         self.assertEqual(data['round_symbols'], [])
         self.assertEqual(data['replacements'], 1)
 
-    def test_cross_cycle_day_rejection_triggers_once_then_repeated_choice_has_no_new_trigger(self):
-        from agent.native_pending_review import screening_day_replacement_due
+    def test_cross_cycle_same_day_hold_allows_materials_but_retains_entry_protection(self):
         self.account.position('HYPEUSDT', '4.16')
         self.screens = [['BTCUSDT'], ['BTCUSDT'], ['BTCUSDT']]
         self.decisions['BTCUSDT'] = 'HOLD'
         self.on()
         self.robot.tick()
         self.assertEqual(self.robot.tick()['bot_status'], 'HOLD')
-        # Exercise a later persisted cycle directly; the old HOLD still has
-        # its genuine completed analysis and original source rows.
         cycle = day() + ':robot-v9:1'
         data = dict(target=1, queue=[], seen=[], screen=-1, replacements=0, round_symbols=[])
         self.ledger.db.execute('INSERT INTO robot_cycles VALUES(?,?,?,?,?)',
             (cycle, day(), 1, 'ACTIVE', json.dumps(data)))
         account = account_state(self.account, self.store, day())
         self.assertEqual(self.robot.screen(cycle, data, 1, account, day(), True)['wait_reason'],
-            'SCREENING_NO_ELIGIBLE_SYMBOLS')
-        self.assertEqual(screening_day_replacement_due(self.robot, cycle, data), 1)
+            'SCREENING_COMPLETE_ANALYSIS_PENDING')
+        self.assertEqual(data['queue'], ['BTCUSDT'])
+        self.decisions['BTCUSDT'] = 'LONG'
+        with patch('worker.robot.risk_check', side_effect=AssertionError('prior HOLD must not execute')) as sizing:
+            result=self.robot.analyze(cycle,data,'BTCUSDT',account,day())
+            self.assertEqual(result['failure_code'],'ROBOT_SAME_DAY_ANALYSIS_ONLY_COMPLETE')
+            sizing.assert_not_called()
+        operation=cycle+':analysis-v9:BTCUSDT'
+        self.assertEqual(self.ledger.db.execute('SELECT state FROM api_requests WHERE operation=?',(operation,)).fetchone()[0],'COMPLETE')
+        result=self.ledger.db.execute('SELECT * FROM robot_candidates WHERE id=?',(operation,)).fetchone()
+        self.assertIsNone(result['plan'])
+        self.assertTrue(self.robot.replaceable_result(result))
         self.assertEqual(self.robot.screen(cycle, data, 1, account, day(), False)['wait_reason'],
             'SCREENING_NO_ELIGIBLE_SYMBOLS')
-        self.assertEqual(screening_day_replacement_due(self.robot, cycle, data), 0)
-        self.assertEqual(self.robot.replacement_count(data, [], cycle), 0)
-        self.assertEqual(self.screen_counts(), [1, 1, 1])
-        self.assertEqual(self.ledger.db.execute('SELECT count(*) FROM robot_candidates').fetchone()[0], 1)
         self.assertEqual(self.ledger.db.execute('SELECT count(*) FROM order_intents').fetchone()[0], 0)
 
     def test_legacy_active_cycle_is_not_resumed_by_current_namespace(self):
