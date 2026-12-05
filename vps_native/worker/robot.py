@@ -299,7 +299,8 @@ class Coordinator:
         # Only local RR failures or a recorded request-body rejection may
         # select another coin. An unknown outcome never qualifies.
         if row['failure_code'] in ('RISK_REWARD_BELOW_2','NET_RISK_REWARD_BELOW_2','NET_RISK_REWARD_NOT_TARGET_2'):return True
-        if row['failure_code']=='ROBOT_MANUAL_ONLY_ANALYSIS_COMPLETE' and row['symbol'] in MANUAL_ONLY_SYMBOLS:
+        if (row['failure_code']=='ROBOT_MANUAL_ONLY_ANALYSIS_COMPLETE' and row['symbol'] in MANUAL_ONLY_SYMBOLS
+                or row['failure_code']=='ROBOT_SAME_DAY_ANALYSIS_ONLY_COMPLETE'):
             return bool(self.db.execute("""SELECT 1 FROM api_requests a JOIN robot_jobs j ON j.operation=a.operation
                 WHERE a.operation=? AND a.state='COMPLETE' AND a.output IS NOT NULL
                 AND j.kind='ANALYSIS' AND j.state='COMPLETE' AND j.symbol=? AND j.cycle=?""",
@@ -808,14 +809,6 @@ class Coordinator:
         if not self.allowed(today):return self.store.report('WAITING',account,wait_reason=self.pause_reason())
         if data['queue']:
             symbol=data['queue'][0]
-            operation=cycle+':'+VERSION+':'+symbol
-            unstarted=not any(self.db.execute('SELECT 1 FROM '+table+' WHERE '+key+'=?',(operation,)).fetchone()
-                for table,key in (('api_requests','operation'),('robot_jobs','operation'),
-                    ('robot_candidates','id'),('order_intents','candidate_id')))
-            if unstarted:
-                from agent.native_pending_review import screening_day_exclusions
-                if symbol in screening_day_exclusions(self,today):
-                    return self.reject_queued_symbol(cycle,data,symbol,account,'ROBOT_DAY_EXCLUDED')
             if symbol in self.exposed_symbols(account):
                 # Account conflicts are technical rejections, never replacement triggers.
                 return self.reject_queued_symbol(cycle,data,symbol,account,'ROBOT_SYMBOL_EXPOSED')
@@ -847,8 +840,6 @@ class Coordinator:
         self.db.execute("DELETE FROM robot_jobs WHERE operation=? AND state='PENDING' AND NOT EXISTS (SELECT 1 FROM api_requests WHERE operation=?)",(operation,operation))
     def screen(self,cycle,data,count,account,today,initial):
         if not self.allowed(today):return self.store.report('WAITING',account,wait_reason=self.pause_reason())
-        from agent.native_pending_review import screening_day_exclusions
-        day_exclusions=screening_day_exclusions(self,today)
         catalog=self.market.catalog();prompt,schema=screening_contract(count)
         if not initial:prompt=REPLACEMENT_SCREENING.format(count=count)
         index=data['screen']+1;operation=cycle+':screening:'+str(index)+':'+str(count)
@@ -879,7 +870,7 @@ class Coordinator:
                     "('INVALID_SCREENING_SYMBOL','NEUROBRO_JSON_SUMMARY_INVALID','NEUROBRO_INPUT_UNREADABLE')",
                     (predecessor,)).fetchone()
             context=None if initial else screening_replacement_context(count,
-                set(data['seen'])|day_exclusions|self.exposed_symbols(account),account,
+                set(data['seen'])|self.exposed_symbols(account),account,
                 research_catalog=catalog if previous is not None else None)
             value=(self.completed_value(cached,lambda v:selections(v,catalog,count)) if cached else
                 self.neuro.ask(operation,prompt,schema,lambda v:selections(v,catalog,count),context,catalog=catalog,
@@ -893,7 +884,7 @@ class Coordinator:
             data['screen']=index
             if not initial:data['replacements']+=1
             exposed=self.exposed_symbols(account)
-            eligible=[s for s in coins if s not in data['seen'] and s not in day_exclusions and s not in exposed]
+            eligible=[s for s in coins if s not in data['seen'] and s not in exposed]
             rejected=[s for s in coins if s not in eligible]
             for symbol in rejected:
                 if symbol not in data['seen']:data['seen'].append(symbol)
@@ -920,6 +911,9 @@ class Coordinator:
             self.db.execute("UPDATE robot_jobs SET state='NEEDS_REVIEW' WHERE operation=?",(operation,))
             self.save_cycle(cycle,data,'NEEDS_REVIEW')
             return self.store.report('REJECTED',account,'SCREENING_NEEDS_REVIEW')
+    def same_day_execution_restricted(self,symbol,today):
+        from agent.native_pending_review import screening_day_exclusions
+        return symbol in screening_day_exclusions(self,today)
     def analyze(self,cycle,data,symbol,account,today):
         if not self.allowed(today):return self.store.report('WAITING',account,wait_reason=self.pause_reason())
         operation=cycle+':'+VERSION+':'+symbol
@@ -966,6 +960,10 @@ class Coordinator:
                 # Attach and record Neurobro's genuine decision, but never
                 # create a sized plan or an intent for an execution-only ban.
                 reason='ROBOT_MANUAL_ONLY_ANALYSIS_COMPLETE'
+            elif self.same_day_execution_restricted(symbol,today):
+                # An earlier verified HOLD/cancel constrains execution, not
+                # delivery of the new coin's authentic analysis materials.
+                reason='ROBOT_SAME_DAY_ANALYSIS_ONLY_COMPLETE'
             else:
                 self.store.report('VALIDATING',account)
                 if policy!=DYNAMIC_RISK_MODEL:self.market.fresh(context,symbol)
