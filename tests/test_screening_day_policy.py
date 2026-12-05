@@ -50,7 +50,7 @@ class ScreeningDayPolicyTests(unittest.TestCase):
         robot.db = db
         robot.allowed = lambda today: True
         robot.market = SimpleNamespace(catalog=lambda: {symbol: {} for symbol in
-            ('FILUSDT', 'ATOMUSDT', 'SUIUSDT', 'BTCUSDT', 'HYPEUSDT', 'ETHUSDT')})
+            ('FILUSDT', 'ATOMUSDT', 'SUIUSDT', 'BTCUSDT', 'HYPEUSDT', 'ETHUSDT', 'BNBUSDT', 'XRPUSDT')})
         robot.store = SimpleNamespace(report=lambda status, account=None, reason=None, **kw:
             dict(bot_status=status, failure_code=reason, **kw))
         replies, calls = [], []
@@ -115,8 +115,21 @@ class ScreeningDayPolicyTests(unittest.TestCase):
                     'SCREENING_COMPLETE_ANALYSIS_PENDING')
                 self.assertEqual(calls[0]['context']['public_excluded_symbols'], ['BTCUSDT', 'ETHUSDT'])
                 self.assertEqual(calls[0]['context']['excluded_symbols'],
-                    ['BTCUSDT', 'ETHUSDT', 'SUIUSDT', 'TRXUSDT'])
+                    ['BTCUSDT', 'ETHUSDT', 'TRXUSDT'])
                 self.assertEqual(data['queue'], ['ATOMUSDT'])
+
+    def test_earlier_chart_does_not_reject_new_companion(self):
+        for native in (False, True):
+            with self.subTest(native=native):
+                robot,replies,calls=self.fixture(native)
+                cycle,data=self.cycle(robot,TODAY,seen=['XRPUSDT'])
+                data.update(screen=13,target=2)
+                replies.append(['BNBUSDT','XRPUSDT'])
+                result=robot.screen(cycle,data,2,{'running_symbols':[], 'open_entry_symbols':[]},TODAY,False)
+                self.assertEqual(result['wait_reason'],'SCREENING_COMPLETE_ANALYSIS_PENDING')
+                self.assertEqual(data['queue'],['BNBUSDT'])
+                self.assertEqual(calls[0]['context']['excluded_symbols'],[])
+                self.assertEqual(robot.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],0)
 
     def test_exact_neurobro_pair_is_queued_when_flat_but_live_exposure_stays_excluded(self):
         for native in (False, True):
