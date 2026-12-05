@@ -379,6 +379,12 @@ def _require(value, code='SCREENING_RESPONSE_RECOVERY_UNVERIFIED'):
         raise Review(code)
 
 
+def _exposure_only_screening(context):
+    from .account_state import SCREENING_LIVE_EXPOSURE_INSTRUCTION
+    return (type(context) is dict and context.get('replacement_instruction')==SCREENING_LIVE_EXPOSURE_INSTRUCTION
+        and 'public_excluded_symbols' in context)
+
+
 def stored_screening_request(db, operation):
     """Validate the actual original request, including replacement metadata.
 
@@ -1374,7 +1380,8 @@ def _sealed_provider_error_core(db, journal, body, request_hash):
         and type(data.get('screen')) is int and data['screen'] == int(match[3]) - 1
         and type(data.get('replacements')) is int and data['replacements'] >= 0
         and type(data.get('seen')) is list and type(data.get('round_symbols')) is list
-        and (not int(match[3]) or set(data['seen']) <= set(body['context']['excluded_symbols'])))
+        and (not int(match[3]) or _exposure_only_screening(body['context'])
+             or set(data['seen']) <= set(body['context']['excluded_symbols'])))
     return before, envelope
 
 
@@ -2945,7 +2952,7 @@ def recover_received_screening(provider, envelope, *, catalog, max_age, now=None
     _require(type(data) is dict and data.get('queue') == [] and type(data.get('screen')) is int
         and data['screen'] == index - 1 and type(data.get('replacements')) is int and data['replacements'] >= 0
         and type(data.get('seen')) is list and type(data.get('round_symbols')) is list)
-    if index:
+    if index and not _exposure_only_screening(body['context']):
         _require(set(data['seen']) <= set(body['context']['excluded_symbols']))
     _require(not classified_error or 'screening_terminal_error' in envelope.get('observation', {}))
     if envelope.get('retained_screening_approval') is True:
@@ -3242,9 +3249,13 @@ def _completed_stale_screening_source(db, before, *, now, max_age):
     output = json.loads(api['output'])
     catalog = {symbol: {} for symbol in output.get('symbols', [])} if type(output) is dict else {}
     _require(canonical_output(output, body['output_schema'], catalog) == api['output'])
-    _require(not set(output['symbols']) & set(data['seen'])
+    new_scope = index > 0 and _exposure_only_screening(body['context'])
+    seen = set(data['seen'])
+    _require((new_scope or not set(output['symbols']) & seen)
         and (index == 0 or not set(output['symbols']) & set(body['context']['excluded_symbols'])))
-    for symbol in output['symbols']:
+    # For the new scope a duplicate can be part of the signed selection.
+    # Its completed analysis belongs to an older job, never to this request.
+    for symbol in (s for s in output['symbols'] if not new_scope or s not in seen):
         _require(not db.execute('SELECT 1 FROM robot_candidates WHERE cycle=? AND symbol=? LIMIT 1',
                 (cycle['id'], symbol)).fetchone()
             and not db.execute('SELECT 1 FROM robot_jobs WHERE cycle=? AND kind=\'ANALYSIS\' AND symbol=? LIMIT 1',
