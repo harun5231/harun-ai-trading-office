@@ -423,7 +423,7 @@ class GenericScreeningResponseRecoveryTests(unittest.TestCase):
         self.assertEqual(following['wait_reason'],'NEUROBRO_RESEARCH_PAUSED')
         self.assertEqual(asks[0][0],CYCLE+':screening:10:1')
         self.assertEqual(asks[0][1]['requested_count'],1)
-        self.assertIn('SUIUSDT',asks[0][1]['excluded_symbols'])
+        self.assertNotIn('SUIUSDT',asks[0][1]['excluded_symbols'])
         self.assertEqual(self.row('api_requests')['attempts'],1)
         return robot,native_robot,asks
 
@@ -455,7 +455,7 @@ class GenericScreeningResponseRecoveryTests(unittest.TestCase):
             following=robot._tick()
         self.assertEqual(following['wait_reason'],'NEUROBRO_RESEARCH_PAUSED')
         self.assertEqual(asks[-1][0],CYCLE+':screening:11:1')
-        self.assertIn('SUIUSDT',asks[-1][1]['excluded_symbols'])
+        self.assertNotIn('SUIUSDT',asks[-1][1]['excluded_symbols'])
         self.assertEqual(self.db.execute('SELECT state FROM api_requests WHERE operation=?',(operation,)).fetchone()[0],
             recovery.RECEIVED_TERMINAL)
 
