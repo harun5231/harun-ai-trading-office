@@ -933,6 +933,26 @@ class OrderPipelineTests(unittest.TestCase):
         self.ticks(5)
         self.assertEqual(len(self.calls), 5)
 
+    def test_flat_hype_gets_analysis_but_never_sizing_or_order(self):
+        gateway = self.connected()
+        self.screens = [['HYPEUSDT','ETHUSDT'], ['BTCUSDT','SOLUSDT']]
+        self.decisions['ETHUSDT'] = 'HOLD'
+        self.on()
+        self.assertEqual(self.robot.tick()['wait_reason'], 'SCREENING_COMPLETE_ANALYSIS_PENDING')
+        with patch('worker.robot.risk_check', side_effect=AssertionError('HYPE is not executable')) as sizing:
+            result = self.robot.tick()
+            self.assertEqual(result['failure_code'], 'ROBOT_MANUAL_ONLY_ANALYSIS_COMPLETE')
+            sizing.assert_not_called()
+        self.assertEqual(self.robot.tick()['bot_status'], 'HOLD')
+        self.assertEqual(self.robot.tick()['wait_reason'], 'SCREENING_COMPLETE_ANALYSIS_PENDING')
+        hype = self.ledger.db.execute("SELECT status,plan,failure_code FROM robot_candidates WHERE symbol='HYPEUSDT'").fetchone()
+        self.assertEqual(tuple(hype),('REJECTED',None,'ROBOT_MANUAL_ONLY_ANALYSIS_COMPLETE'))
+        contexts=[json.loads(c['message_history'][0]['content'])['symbol'] for c in self.calls
+            if c['output_schema'] not in (SCREEN_SCHEMA,SCREEN_ONE_SCHEMA)]
+        self.assertEqual(contexts,['HYPEUSDT','ETHUSDT'])
+        self.assertIsNone(self.intent())
+        self.assertEqual(gateway.submissions,[])
+
     def test_excluded_screening_symbol_is_not_a_hold_replacement_trigger(self):
         self.account.position('HYPEUSDT', '4.16')
         self.screens = [['HYPEUSDT']]
