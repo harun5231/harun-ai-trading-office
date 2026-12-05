@@ -78,7 +78,7 @@ class ExcludedScreeningRecoveryTests(unittest.TestCase):
             self.recover(envelope, catalog=self.case.catalog, permitted=lambda: permit)
         self.assertEqual(tuple(self.case.db.iterdump()), snapshot)
 
-    def reviewed_exclusion(self, *, malformed=False, unreadable=False):
+    def reviewed_exclusion(self, *, malformed=False, unreadable=False, partial=False):
         from agent.native_data_files import final_json_prompt
         from agent.neurobro_reply import screening_excluded_followup
         from tests.test_screening_ended_noexec import failure, review_entry
@@ -89,6 +89,7 @@ class ExcludedScreeningRecoveryTests(unittest.TestCase):
         self.request(2, 9)
         initial = ['AAVEUSDT', 'XLMUSDT' if malformed else 'FETUSDT']
         final = ['XLMUSDT' if malformed else 'NEARUSDT', 'AAVEUSDT']
+        if partial:initial=final=['AAVEUSDT','XLMUSDT']
         def answer(symbols):
             return 'Pilihan final: ' + ' dan '.join(symbols) + ' Perpetual.\n\n' + json.dumps({'SYMBOLS': symbols})
         envelope = self.evidence(answer(initial), followup=True)
@@ -172,6 +173,26 @@ class ExcludedScreeningRecoveryTests(unittest.TestCase):
         self.assertEqual(self.row('screening_response_recoveries'), journal)
         self.assertIsNone(self.row('research_browser_responses'))
         self.assertEqual(self.case.finances(), finances)
+
+    def test_repeated_mixed_selection_requires_ended_evidence_and_retires_without_an_output(self):
+        envelope=self.reviewed_exclusion(partial=True)
+        before=tuple(self.case.db.iterdump())
+        with self.assertRaises(Review):
+            self.recover(envelope, now=self.old_age + 200, catalog=self.case.catalog)
+        self.assertEqual(tuple(self.case.db.iterdump()),before)
+        unended=copy.deepcopy(envelope)
+        del unended['observation']['screening_ended_return']
+        self.case.seal(unended)
+        self.assert_never_retires(unended)
+        finances=self.case.finances()
+        self.assertEqual(self.recover(envelope),'NOEXEC')
+        self.assertIsNone(self.row('research_browser_responses'))
+        self.assertIsNone(self.row('api_requests')['output'])
+        self.assertEqual(self.case.finances(),finances)
+        receipt=self.row('screening_response_recoveries')
+        self.assertEqual(json.loads(receipt['proof'])['retirement']['selected_symbols'],['AAVEUSDT','XLMUSDT'])
+        self.assertEqual(self.recover(envelope,now=generic.NOW+75),'NOEXEC')
+        self.assertEqual(self.row('screening_response_recoveries'),receipt)
 
     def test_malformed_mixed_replacement_retires_once_without_accepting_either_coin(self):
         envelope = self.reviewed_exclusion(malformed=True)
