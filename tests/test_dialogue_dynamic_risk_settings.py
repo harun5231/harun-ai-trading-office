@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 import test_order_pipeline as pipeline
+from worker import top50_screening
 from worker import robot as mirror
 from worker.account_state import account_state
 from worker.core import D, DYNAMIC_RISK_MODEL, day
@@ -35,6 +36,7 @@ def native_coordinator():
     # The provider fixture supplies a completed structured response. This one
     # guard is outside budget sizing and is independently tested with the real
     # native source/attachment receipts; it cannot perform any test IO here.
+    namespace['top50_screening'] = top50_screening
     namespace['completed_decision_fresh'] = lambda *args, **kwargs: True
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), 'exec'), namespace)
     return namespace['Coordinator']

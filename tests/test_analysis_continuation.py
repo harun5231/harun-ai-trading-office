@@ -439,8 +439,10 @@ class AnalysisContinuationTests(unittest.TestCase):
         coordinator.screen=lambda cycle,data,count,account,today,initial:(counts.append(count)or {'count':count})
         with patch.object(module,'day',return_value=DAY),patch.object(module.time,'time',return_value=NOW+303), \
                 patch.object(module,'account_state',return_value={}),patch('agent.native_pending_review.review_then_advance',return_value=None):
-            self.assertEqual(coordinator._tick(),{'count':2})
-        self.assertEqual(counts,[2])
+            with patch('worker.top50_screening.step',return_value={'count':2}) as ranked:
+                self.assertEqual(coordinator._tick(),{'count':2})
+                self.assertEqual(ranked.call_args.args[3],2)
+        self.assertEqual(counts,[])
         self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
 
     def test_owner_off_and_incomplete_followup_never_admit(self):

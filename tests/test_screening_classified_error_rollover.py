@@ -114,17 +114,17 @@ class ClassifiedScreeningRolloverTests(unittest.TestCase):
         self.assertIsNone(result)
         self.case.provider.observe_received_screening.assert_not_called()
         result = self.tick()
-        self.assertEqual(result['wait_reason'], 'SCREENING_COMPLETE_ANALYSIS_PENDING')
+        self.assertEqual(result['wait_reason'], 'LEGACY_SCREENING_RECONCILED')
         data = json.loads(self.row('robot_cycles', CYCLE, key='id')['data'])
         self.assertEqual((data['screen'], data['queue'], data['round_symbols']),
-            (0, ['ENAUSDT', 'OPUSDT'], ['ENAUSDT', 'OPUSDT']))
+            (0, [], []))
         self.assertEqual(self.row('robot_jobs', OP)['state'], 'COMPLETE')
         self.assertEqual(self.row('research_browser_requests', OP), request)
         self.assertEqual(self.row('research_browser_responses', OP), receipt)
         self.assertEqual(self.row('screening_response_recoveries', OP), journal)
         self.assertEqual(self.historical(), history); self.assertEqual(self.case.finances(), finances)
-        self.assertEqual(self.tick()['wait_reason'], 'OFFLINE_ANALYSIS_BOUNDARY')
-        self.assertEqual(self.analysis_handoffs, [(CYCLE, 'ENAUSDT', DAY)])
+        self.assertEqual(self.tick()['wait_reason'], 'TOP50_MARKET_DATA_UNAVAILABLE')
+        self.assertEqual(self.analysis_handoffs, [])
         self.case.provider.observe_received_screening.assert_not_called()
 
     def test_restart_reuses_same_valid_receipt_and_only_consumes_current_screening_once(self):
@@ -132,8 +132,8 @@ class ClassifiedScreeningRolloverTests(unittest.TestCase):
         self.addCleanup(restarted.close); self.db.backup(restarted)
         self.db = self.case.db = self.case.provider.db = self.robot.db = restarted
         before = self.historical(); journal = self.row('screening_response_recoveries', OP)
-        self.assertEqual(self.tick()['wait_reason'], 'SCREENING_COMPLETE_ANALYSIS_PENDING')
-        self.assertEqual(self.tick()['wait_reason'], 'OFFLINE_ANALYSIS_BOUNDARY')
+        self.assertEqual(self.tick()['wait_reason'], 'LEGACY_SCREENING_RECONCILED')
+        self.assertEqual(self.tick()['wait_reason'], 'TOP50_MARKET_DATA_UNAVAILABLE')
         self.assertEqual(self.row('screening_response_recoveries', OP), journal)
         self.assertEqual(self.row('api_requests', OP)['attempts'], 1)
         self.assertEqual(self.historical(), before)
