@@ -126,7 +126,7 @@ class PostSendObserverProjectionTests(unittest.TestCase):
         self.assertEqual(json.loads(self.f.f.row('api_requests')['output'])['side'],'HOLD')
         self.assertEqual(self.provider.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
 
-    def test_postsend_manual_context_noexec_reopens_completed_cycle_and_screens_one_free_slot(self):
+    def test_postsend_manual_context_noexec_keeps_receipt_and_enters_top50_with_one_slot(self):
         # Match the live boundary: native receipt exists with the complete
         # manual-context witness, but a new Binance closed bar arrived before
         # consumption. Keep the actual reply and original operation immutable.
@@ -146,16 +146,17 @@ class PostSendObserverProjectionTests(unittest.TestCase):
         self.assertTrue(received_nonexecuted(self.provider.db,self.f.f.row('robot_candidates')))
         self.assertEqual('\n'.join(self.provider.db.iterdump()),before)
 
-        module,coordinator=self.f.f.coordinator();calls=[]
+        module,coordinator=self.f.f.coordinator()
         coordinator.execution_slots=lambda account,today:1
-        coordinator.screen=lambda cycle,data,count,account,today,initial:(calls.append((cycle,count,initial))or{'count':count})
+        coordinator.screen=self.f.f.forbid
         with patch.object(module,'day',return_value=DAY),patch.object(module.time,'time',return_value=retired), \
                 patch.object(module,'account_state',return_value={}), \
-                patch('agent.native_pending_review.review_then_advance',return_value=None):
+                patch('agent.native_pending_review.review_then_advance',return_value=None), \
+                patch.object(module.top50_screening,'step',return_value={'next':'TOP50'}) as ranked:
             advanced=coordinator._tick()
-        self.assertEqual(advanced,{'count':1})
-        self.assertEqual(calls,[(CYCLE,1,False)])
-        self.assertEqual(self.f.f.row('robot_cycles')['state'],'ACTIVE')
+        self.assertEqual(advanced,{'next':'TOP50'})
+        ranked.assert_called_once_with(coordinator,DAY,{},1)
+        self.assertEqual(self.f.f.row('robot_cycles')['state'],'COMPLETE')
         self.assertEqual(self.f.f.row('research_browser_responses')['assistant_text'],self.answer)
         self.assertEqual(self.provider.db.execute('SELECT payload FROM order_intents').fetchone()[0],'accepted immutable payload')
 
