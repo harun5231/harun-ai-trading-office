@@ -1,0 +1,27 @@
+Aku berikan data chart realtime pada coin [COIN] di Binance Futures, 2 timeframe 1 jam dan 15 menit. Silahkan analisa dengan akurat dan profitable. Aku mau entry di timeframe 15 menit untuk scalping.
+
+Tentukan!
+
+LONG, SHORT, atau HOLD
+
+ENTRY
+
+TP
+
+SL: berdasarkan struktur pasar, swing high/low, likuiditas, volatilitas, wick, false breakout, dan titik invalidasi; jangan letakkan di area yang mudah tersapu wick.
+
+RISK REWARD 1:2
+
+[COIN] — Binance Futures USDT Perpetual. Lampiran: chart asli 1H/15M dan CSV masing-masing 200 candle tertutup. Jika bahan belum terbaca, sebutkan bagian yang perlu diperbaiki.
+
+Neurobro tentukan keputusan akhir: COIN, LONG/SHORT/HOLD, ENTRY, TP, SL.
+
+Isi arah LONG/SHORT dan harga aktualmu:
+
+{"COIN":"[COIN]","ARAH":"LONG/SHORT","ENTRY":"harga","TP":"harga","SL":"harga"}
+
+Jika HOLD:
+
+{"COIN":"[COIN]","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}
+
+Setelah penjelasanmu, akhiri jawaban dengan satu JSON final sesuai format yang diminta.

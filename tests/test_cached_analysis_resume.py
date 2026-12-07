@@ -61,9 +61,10 @@ class CachedAnalysisResumeTests(unittest.TestCase):
         from agent.native_pending_review import screening_day_exclusions
         self.assertIn('BTCUSDT',screening_day_exclusions(coordinator,DAY))
         self.case.provider.require_key=lambda:None
-        coordinator.screen=Mock(return_value={'next':'existing-one-coin-replacement'})
-        self.assertEqual(self.tick(module,coordinator),{'next':'existing-one-coin-replacement'})
-        self.assertEqual(coordinator.screen.call_args.args[2],1)
+        coordinator.screen=self.case.forbid
+        with patch.object(module.top50_screening,'step',return_value={'next':'TOP50'}) as ranked:
+            self.assertEqual(self.tick(module,coordinator),{'next':'TOP50'})
+        self.assertEqual(ranked.call_args.args[3],1)
 
     def test_restart_stale_cached_hold_is_final_without_refresh_or_another_model_call(self):
         self.recovered()

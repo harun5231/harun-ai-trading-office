@@ -12,7 +12,8 @@ class Market:
         if not 20<=lookback<=500 or not 30<=max_age<=300:raise Review('INVALID_MARKET_CONFIG')
         self.lookback=lookback;self.max_age=max_age;self.transport=transport;self.clock=clock
     def get(self,path,params=''):
-        if path not in ('exchangeInfo','klines','premiumIndex','time','depth'):raise Review('MARKET_ENDPOINT_DENIED')
+        if path not in ('exchangeInfo','klines','premiumIndex','time','depth','ticker/24hr'):raise Review('MARKET_ENDPOINT_DENIED')
+        if path=='ticker/24hr' and params:raise Review('MARKET_ENDPOINT_DENIED')
         check_research_read()
         try:
             code,_,data=self.transport('GET',BASE+'/fapi/v1/'+path+('?' + params if params else ''),timeout=15)
