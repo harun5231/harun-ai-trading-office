@@ -796,7 +796,7 @@ class AnalysisResponseRecoveryTests(unittest.TestCase):
                     dict(action=action,symbols=['BTCUSDT'],question='Adakah level limit yang layak?' if action=='CLARIFY' else '')}
                 proof=self.fixture(reply=reply+'\nKonteks: '+action,**kwargs)['observation']
                 intent=next(item['value']for name,item in proof['receipt_files'].items() if name.endswith('.intent.json'))
-                with patch('agent.native_data_files._owner_top50',return_value=True):
+                with patch('worker.analysis_response_recovery._top50_mini_review',return_value=True):
                     self.assertIs(_approval(proof,self.payload,intent['followup_context_sha256'],
                         {'side':'HOLD'}),expected)
 
