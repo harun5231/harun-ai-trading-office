@@ -787,6 +787,23 @@ class AnalysisResponseRecoveryTests(unittest.TestCase):
         self.assertEqual(self.row('api_requests')['state'],'COMPLETE')
         self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
 
+    def test_top50_recovery_requires_exact_mini_hold_not_json_or_clarification(self):
+        from worker.analysis_response_recovery import _approval
+        reply='COIN: BTCUSDT\nARAH: HOLD\nRR di harga saat ini belum sesuai.'
+        for action,expected in (('NONE',False),('CLARIFY',False),('HOLD',True)):
+            with self.subTest(action=action):
+                kwargs={'approval':False} if action=='NONE' else {'mini_decision':
+                    dict(action=action,symbols=['BTCUSDT'],question='Adakah level limit yang layak?' if action=='CLARIFY' else '')}
+                proof=self.fixture(reply=reply+'\nKonteks: '+action,**kwargs)['observation']
+                intent=next(item['value']for name,item in proof['receipt_files'].items() if name.endswith('.intent.json'))
+                with patch('worker.analysis_response_recovery._top50_mini_review',return_value=True):
+                    self.assertIs(_approval(proof,self.payload,intent['followup_context_sha256'],
+                        {'side':'HOLD'}),expected)
+                    if action=='CLARIFY':
+                        self.assertTrue(_approval(proof,self.payload,intent['followup_context_sha256'],
+                            {'side':'HOLD'},sealed_final=True))
+
+
     def test_same_identity_complete_for_authored_hold_is_repairable_conflict(self):
         self.envelope=self.fixture(reply='COIN: BTCUSDT\nARAH: HOLD\nKeputusan pasar terkini.',
             mini_decision=dict(action='COMPLETE',symbols=['BTCUSDT'],question=''))

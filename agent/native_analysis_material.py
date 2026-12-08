@@ -49,6 +49,10 @@ def validate_prepared(value, payload):
          and value['running_candles_separate'] is True and value['preview_verified'] is True
          and type(value['attachment_names']) is list and len(value['attachment_names']) == 4
          and len(set(value['attachment_names'])) == 4)
+    if 'review_native_context' in value:
+        context = value['review_native_context']
+        need(type(context) is dict and context.get('symbol') == value['symbol']
+             and digest(context) == value['context_sha256'])
     if value['original_request_matches_material']:
         need(value['material_payload_sha256'] == digest(payload)
              and value['context_sha256'] == digest(payload['context']))
@@ -72,7 +76,7 @@ def validate_prepared(value, payload):
     return value
 
 
-def retain_prepared(root, payload, charts, names, files, rendered_prompt, *, observed_at=None):
+def retain_prepared(root, payload, charts, names, files, rendered_prompt, *, observed_at=None, retain_context=False):
     from .native_chart_followup import _directory, _private_file
     # CSV bytes are those actually passed to the native file chooser.
     receipts=[]
@@ -93,6 +97,8 @@ def retain_prepared(root, payload, charts, names, files, rendered_prompt, *, obs
         observed_at=time.time() if observed_at is None else observed_at,
         chart_evidence=charts,attachment_names=names,csv_receipts=receipts,
         closed_candles_per_timeframe=200,closed_candles_total=400,running_candles_separate=True,preview_verified=True)
+    if retain_context and not value['original_request_matches_material']:
+        value['review_native_context'] = payload['context']
     validate_prepared(value,payload);raw=canonical(value);need(len(raw)<=262144)
     name=prefix(payload)+digest(value)+'.json';directory=_directory(root)
     temporary='.analysis-prepared-'+os.urandom(16).hex()+'.tmp'

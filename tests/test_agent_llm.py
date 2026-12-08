@@ -262,9 +262,13 @@ class LLMTests(unittest.TestCase):
             [],reply,phase='ANALYSIS',jakarta_day='2026-11-05')
         instructions=self.calls[-1]['instructions']
         self.assertEqual(answer.action,'HOLD')
-        self.assertIn('pilih action HOLD dan question kosong',instructions)
-        self.assertIn('COMPLETE hanya untuk setup aktif LONG atau SHORT',instructions)
-        self.assertIn('jangan menyamarkan masalah input sebagai HOLD pasar',instructions)
+        self.assertIn('pilih HOLD dengan question kosong',instructions)
+        self.assertIn('COMPLETE hanya untuk keputusan aktif',instructions)
+        self.assertIn('anggap masalah data sebagai HOLD pasar',instructions)
+        for rule in ('wajib verifikasi kemungkinan entry di harga lain', 'SL pada titik invalidasi struktur',
+                'swing high/low, volatilitas', 'area sapuan likuiditas', 'memperlebar SL, atau menjauhkan TP',
+                'COIN, ARAH, ENTRY, TP dan SL', 'Jangan mengulang hal yang sudah dijawab atau memaksa transaksi'):
+            self.assertIn(rule,instructions)
         self.assertEqual(self.calls[-1]['text']['format']['schema']['properties']['action']['enum'],['CLARIFY','HOLD','COMPLETE'])
         # This analysis clarification does not change the agreed screening prompt.
         self.model({'action':'SCREENING','symbols':['DOGEUSDT'],'question':''}).plan(

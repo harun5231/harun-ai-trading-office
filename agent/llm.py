@@ -757,7 +757,10 @@ class OpenAIDialogue:
         if context is not None:
             if phase in ("SCREENING", "COMPOSE_SCREENING", "POST_TRADE_EVALUATION", "COMPOSE_POST_TRADE_EVALUATION"):
                 raise AgentError("MODEL_MARKET_CONTEXT_UNEXPECTED")
-            context = validated_market_context(context)
+            # ANALYSIS can review the exact earlier snapshot sent to Neurobro.
+            # Its output remains dialogue-only and cannot authorize an order.
+            snapshot_time = context.get('observed_at') if phase == 'ANALYSIS' and isinstance(context, dict) else None
+            context = validated_market_context(context, now=snapshot_time)
         composition = phase.startswith('COMPOSE_')
         content = ("Fase: " + phase + (COMPOSE_TASK_HEADER if composition
             else "\nJawaban Neurobro terbaru:\n") + reply)
@@ -790,12 +793,27 @@ class OpenAIDialogue:
                 self._operation_context = None
         instructions = INSTRUCTIONS + ("\nUntuk COMPOSE, susun pesan awal yang akan dikirim ke Neurobro berdasarkan tugas dan fakta ini. Gunakan action PROMPT, symbols [], dan tulis pesan bahasa Indonesia di question. Jangan mengulang schema teknis atau marker; integrasi menambah ringkasan/identitasnya. Jangan menentukan setup sendiri.\n" if composition else '')
         if phase == 'ANALYSIS':
-            instructions += ('\nKHUSUS ANALYSIS: jika keputusan akhir Neurobro untuk coin saat ini '
-                'jelas HOLD berdasarkan pasar, pilih action HOLD dan question kosong. '
-                'Selesai membaca atau menyetujui keputusan HOLD bukan action COMPLETE. '
-                'COMPLETE hanya untuk setup aktif LONG atau SHORT dengan ENTRY, SL, dan TP yang lengkap. '
-                'Jika bahan belum terbaca, keputusan bertentangan, atau setup belum jelas, gunakan CLARIFY; '
-                'jangan menyamarkan masalah input sebagai HOLD pasar.\n')
+            instructions += ('\nKHUSUS ANALYSIS: baca seluruh penjelasan Neurobro, JSON terakhir, '
+                'riwayat koin yang sama, dan snapshot candle yang menyertai lampiran. Snapshot menunjukkan '
+                'bahan pada waktu dikirim, bukan harga saat ini. Bedakan isu harga masuk/RR dari '
+                'konfirmasi struktur yang belum terjadi. Jika HOLD hanya karena harga masuk saat ini kurang '
+                'baik atau RR pada harga itu belum 1:2, wajib verifikasi kemungkinan entry di harga lain '
+                'pada koin yang sama sebelum menutup. Bila Neurobro belum membahasnya dalam percakapan, '
+                'pilih CLARIFY dengan pertanyaan yang dirumuskan dari alasannya, tanpa kalimat tetap. '
+                'Minta Neurobro menilai apakah ada LIMIT ENTRY yang sudah layak, dengan RR sesuai aturan '
+                'robot dan SL pada titik invalidasi struktur. Prioritaskan swing high/low, volatilitas, '
+                'wick dan area sapuan likuiditas: SL tidak boleh mudah tersentuh oleh wick selama alasan '
+                'entry masih valid. Jangan usulkan harga sendiri, memperlebar SL, atau menjauhkan TP '
+                'sekadar agar RR lolos. Bila ada limit yang sudah layak dipasang, minta keputusan akhir '
+                'Neurobro dengan COIN, ARAH, ENTRY, TP dan SL dalam JSON yang berlaku. Jika Neurobro '
+                'sudah menegaskan entry lain juga tidak layak, SL masih rawan tersapu, atau perlu '
+                'konfirmasi candle maupun struktur baru, pilih HOLD dengan question kosong. '
+                'Jangan mengulang hal yang sudah dijawab atau memaksa transaksi. Aturan ini '
+                'memperinci aturan umum tentang HOLD yang jelas. Jika chart/CSV kurang atau tidak '
+                'terbaca, pilih CLARIFY untuk memperbaiki bahan pada coin yang sama. Jangan '
+                'anggap masalah data sebagai HOLD pasar. Baca narasi dan JSON bersama-sama; '
+                'skenario bersyarat bukan order aktif. COMPLETE hanya untuk keputusan aktif '
+                'LONG/SHORT dan ENTRY, SL, TP lengkap yang ditulis Neurobro, tanpa syarat yang belum terjadi.\n')
         if phase == 'SCREENING':
             instructions += ('\nKHUSUS MEMBACA SCREENING: jika Neurobro sudah memilih coin dengan jelas, '
                 'gunakan action SCREENING, symbols berisi pilihan akhirnya, dan question kosong. '

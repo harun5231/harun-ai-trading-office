@@ -382,7 +382,8 @@ def dialogue_operation_memo(request):
     """Preserve legacy hashes; the validated identity already binds exact turns."""
     validate_conversation_context(request)
     return {key:value for key,value in request.items() if key!='conversation_context'
-        and (key!='deadline_epoch' or not request['phase'].startswith('COMPOSE_'))}
+        and (key!='deadline_epoch' or not (request['phase'].startswith('COMPOSE_')
+            or request.get('analysis_snapshot') is True))}
 
 
 def dialogue_model_history(memory,request):
@@ -402,7 +403,7 @@ def compose_recovery_payload(request,history,max_output_tokens):
     """Reconstruct only the source-pinned existing COMPOSE input; never dispatch."""
     from .llm import INSTRUCTIONS,COMPOSE_TASK_HEADER,dialogue_schema,MAX_MODEL_INPUT_BYTES
     need(hashlib.sha256(Path(__file__).with_name('llm.py').read_bytes()).hexdigest()
-        =='f74911e9999c1f918f4651a5ae0555004a7401ab64ec1c67d40201ad2328110a',
+        =='730e242b878c14c86582449af72f36cee315ba31a256650fd88292f855f6e33b',
         'DIALOGUE_OPERATION_UNKNOWN')
     need(request['phase'] in {'COMPOSE_ANALYSIS','COMPOSE_PENDING_REVIEW'}and type(history)is list
         and len(history)<=12 and all(type(row)is dict and set(row)=={'role','content'}
@@ -427,7 +428,7 @@ def compose_recovery_payload(request,history,max_output_tokens):
 def validate_request(value, *, now=None):
     now = time.time() if now is None else now
     need(type(value) is dict and REQUEST_FIELDS <= set(value)
-         and set(value) <= REQUEST_FIELDS | {'source_facts','conversation_context'}
+         and set(value) <= REQUEST_FIELDS | {'source_facts','conversation_context','analysis_snapshot'}
          and type(value['schema_version']) is int and value['schema_version'] == 1
          and type(value['request_id']) is str and SHA.fullmatch(value['request_id'])
          and type(value['conversation_id']) is str and IDENTITY.fullmatch(value['conversation_id'])
@@ -444,12 +445,19 @@ def validate_request(value, *, now=None):
     need(deadline > now, 'DIALOGUE_DEADLINE_EXPIRED')
     if 'source_facts' in value:
         validate_source_facts(value['source_facts'])
-    validate_conversation_context(value)
+    turns = validate_conversation_context(value)
+    snapshot = value.get('analysis_snapshot') is True
+    need('analysis_snapshot' not in value or snapshot and value['phase'] == 'ANALYSIS'
+         and turns is not None, 'DIALOGUE_MARKET_CONTEXT_INVALID')
     if value['phase'] in {'SCREENING', 'COMPOSE_SCREENING', 'POST_TRADE_EVALUATION', 'COMPOSE_POST_TRADE_EVALUATION'}:
         need(value['market_context'] is None, 'DIALOGUE_MARKET_CONTEXT_INVALID')
     else:
         try:
-            validated_market_context(value['market_context'], now=now)
+            context = value['market_context']
+            if snapshot:
+                need(type(context) is dict and type(context.get('observed_at')) in (int, float)
+                     and context['observed_at'] <= now, 'DIALOGUE_MARKET_CONTEXT_INVALID')
+            validated_market_context(context, now=context['observed_at'] if snapshot else now)
         except (AgentError, ValueError, TypeError, OverflowError):
             raise DialogueError('DIALOGUE_MARKET_CONTEXT_INVALID') from None
     try:

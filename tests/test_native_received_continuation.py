@@ -70,6 +70,36 @@ class ReceivedHookTests(unittest.TestCase):
                 self.assertIn('chart 1H/15M dan CSV terbaru',case.bridge.messages[-2]['text'])
                 self.assertNotIn('batas waktu candle tertutup UTC',case.bridge.messages[-2]['text'])
 
+    def test_top50_after_restart_does_not_resend_answered_question(self):
+        from agent.native_analysis_material import digest
+        case,seed,calls=self.harness(prior_followup=True)
+        case.value['operation']='2026-12-08:robot-v9:0:analysis-v9:BTCUSDT'
+        prompt=(Path(__file__).resolve().parents[1]/'worker/top50_analysis_prompt.txt').read_text().strip()
+        case.value['prompt']=prompt.replace('[COIN]','BTCUSDT')
+        seed['prompt']=seed['rows'][0]['text']=case.value['prompt']
+        seed['rows'][-1]['text']='COIN: BTCUSDT\nARAH: HOLD\nRR di harga saat ini belum sesuai.'
+        seed['latest_review_context']=case.fresh['context']
+        seed['followup_intents'][0]['followup_context_sha256']=digest(case.fresh['context'])
+        for index,row in enumerate(seed['rows']):
+            row['role']='assistant' if index%2 else 'user'
+        case.bridge.messages=copy.deepcopy(seed['rows'])
+        arguments=[]
+        def repeated(value):
+            arguments.append(value)
+            return dict(schema_version=1,ok=True,authority='DIALOGUE_CONTROL_ONLY',trading_authority=False,
+                **{key:value[key]for key in ('request_id','conversation_id','phase','reply_sha256')},
+                decision=dict(action='CLARIFY',symbols=[],question=seed['rows'][-2]['text']),
+                needs_followup=True,reason='DIALOGUE_DECISION')
+        case.reasoner.request.side_effect=repeated
+        with self.assertRaises(ValueError):
+            self.run_received(case,seed)
+        self.assertEqual(len(arguments),1)
+        self.assertEqual(arguments[0]['market_context']['observed_at'],case.fresh['context']['fetched_at'])
+        self.assertEqual(case.bridge.clicks,1)
+        case.bridge.ask.assert_not_called()
+        case.refresh.assert_not_called()
+        self.assertEqual(calls,[])
+
     def test_changed_received_prefix_streaming_or_owner_off_never_sends(self):
         for failure in ('prefix','streaming','off'):
             case,seed,calls=self.harness(prior_followup=True)

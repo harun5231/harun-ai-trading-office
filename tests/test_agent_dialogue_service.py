@@ -533,9 +533,14 @@ class DialogueServiceTests(unittest.TestCase):
         default=d.DialogueEngine(self.memory,self.key)
         self.assertTrue(all(math.isinf(value) for value in default.model.limits.values()))
         self.output={'action':'HOLD','symbols':['BTCUSDT'],'question':''}
-        for index in range(9):
-            value=self.engine.process(request(phase='ANALYSIS',reply='BTCUSDT HOLD',index=index))
-            self.assertEqual(value['decision']['action'],'HOLD')
+        # Exercise the request cap, not whether real CI crosses a candle boundary.
+        # The separate freshness tests still use deliberate clock advances.
+        fixed_time = 1796691660.0
+        self.engine.clock = lambda: fixed_time
+        with patch('time.time', return_value=fixed_time):
+            for index in range(9):
+                value=self.engine.process(request(phase='ANALYSIS',reply='BTCUSDT HOLD',index=index))
+                self.assertEqual(value['decision']['action'],'HOLD')
         self.assertEqual(len(self.calls),9)
         self.assertEqual(self.memory.counts()['operations'],{'DONE':9})
         history=self.memory.history('native-cycle:one')
