@@ -79,43 +79,7 @@ def validate_unknown_expiry(provider, envelope, first, latest, *, now, actor_epo
         _require(audit is not None and audit['state']=='UNKNOWN' and audit['response']is None
             and audit['recorded_at']==row['updated']
             and grant['started_at']<=audit['recorded_at']<=now)
-        for sample in (first,latest):_check_sample(sample,payload,grant,actor_epoch)
-        _require(max(grant['expires_at']+CUTOFF_GRACE_SECONDS,audit['recorded_at'])<=first['observed_at']
-            <=latest['observed_at']-RECHECK_SECONDS and 0<=now-latest['observed_at']<=FRESH_SECONDS)
-        changing={'observed_at','latest_capture_sha256'}
-        _require({k:v for k,v in first.items()if k not in changing}=={k:v for k,v in latest.items()if k not in changing}
-            and first['latest_capture_sha256']!=latest['latest_capture_sha256'])
-        proof=envelope['observation']; original=source['observation']
-        raw=wire(proof);room={k:original['room'][k] for k in ('day','room_id','url')}
-        _require(room==latest['room']=={k:proof['room'][k] for k in ('day','room_id','url')}
-            and envelope['capture_sha256']==latest['latest_capture_sha256']
-            and envelope['observation_sha256']==sha(raw) and envelope['observation_bytes']==len(raw.encode())
-            and proof['operation']==operation and proof['request_sha256']==payload['request_sha256']
-            and proof['payload_sha256']==digest(payload) and proof['status']=='CONNECTED'
-            and proof['stage']=='OBSERVED_WITHOUT_COMPLETION' and proof['errors']==[]
-            and proof['operation_completed']is False and proof['stable_snapshot_reads']==4
-            and proof['room_witness']['same_loaded_room_verified']is True
-            and proof['room_witness']['journal_url_matches']is True
-            and proof['page_url']==room['url'] and proof['observed_at']<=latest['observed_at']<=proof['finished_at']<=now
-            and all(proof[k]==0 for k in ('orders_sent','model_calls','provider_messages','uploads')))
-        cache=proof['rendered_prompt_receipt']
-        _require(cache==original['rendered_prompt_receipt'] and sha(cache['rendered_prompt'])==latest['initial_prompt_sha256']
-            and cache['rendered_prompt'].count(payload['marker'])==1
-            and digest(proof['rows'])==latest['visible_tail_sha256']
-            and digest(proof['receipt_files'])==latest['receipt_files_sha256']
-            and not any(name.endswith('.complete.json') and name not in original['receipt_files']
-                for name in proof['receipt_files'])
-            and not any(proof.get(k) for k in ('continuation_not_sent','analysis_history_absence','analysis_posted_terminal')))
-        # The worker is not permitted to discard a valid positive outcome.
-        try:
-            validate_observation(provider,envelope,payload,api['created'],now=now)
-        except Review as error:
-            # A generic failed validation could be malformed material, not an
-            # unknown delivery. Only the specific incomplete/unreadable outcomes
-            # are eligible after separately authenticated idle authority.
-            _require(str(error) in UNRESOLVED)
-        else:
-            _require(False)
+        _check_idle_evidence(provider,envelope,first,latest,payload,api,grant,source,dict(audit),now,actor_epoch)
         cycle=operation.rsplit(':analysis-v9:',1)[0]
         session=_snapshot(db,operation,cycle);before=json.loads(row['preimage'])
         _require(session['api_requests']==dict(before['api_requests'],state='PENDING')
@@ -135,3 +99,44 @@ def validate_unknown_expiry(provider, envelope, first, latest, *, now, actor_epo
             'proof_sha256':digest(dict(first=first,latest=latest,capture_sha256=envelope['capture_sha256']))}
     except (AttributeError,KeyError,TypeError,ValueError,OverflowError) as cause:
         raise Review(UNVERIFIED) from cause
+
+
+def _check_idle_evidence(provider,envelope,first,latest,payload,api,grant,source,audit,now,actor_epoch):
+    operation=payload['operation']
+    for sample in (first,latest):_check_sample(sample,payload,grant,actor_epoch)
+    _require(max(grant['expires_at']+CUTOFF_GRACE_SECONDS,audit['recorded_at'])<=first['observed_at']
+        <=latest['observed_at']-RECHECK_SECONDS and 0<=now-latest['observed_at']<=FRESH_SECONDS)
+    changing={'observed_at','latest_capture_sha256'}
+    _require({k:v for k,v in first.items()if k not in changing}=={k:v for k,v in latest.items()if k not in changing}
+        and first['latest_capture_sha256']!=latest['latest_capture_sha256'])
+    proof=envelope['observation']; original=source['observation']
+    raw=wire(proof);room={k:original['room'][k] for k in ('day','room_id','url')}
+    _require(room==latest['room']=={k:proof['room'][k] for k in ('day','room_id','url')}
+        and envelope['capture_sha256']==latest['latest_capture_sha256']
+        and envelope['observation_sha256']==sha(raw) and envelope['observation_bytes']==len(raw.encode())
+        and proof['operation']==operation and proof['request_sha256']==payload['request_sha256']
+        and proof['payload_sha256']==digest(payload) and proof['status']=='CONNECTED'
+        and proof['stage']=='OBSERVED_WITHOUT_COMPLETION' and proof['errors']==[]
+        and proof['operation_completed']is False and proof['stable_snapshot_reads']==4
+        and proof['room_witness']['same_loaded_room_verified']is True
+        and proof['room_witness']['journal_url_matches']is True
+        and proof['page_url']==room['url'] and proof['observed_at']<=latest['observed_at']<=proof['finished_at']<=now
+        and all(proof[k]==0 for k in ('orders_sent','model_calls','provider_messages','uploads')))
+    cache=proof['rendered_prompt_receipt']
+    _require(cache==original['rendered_prompt_receipt'] and sha(cache['rendered_prompt'])==latest['initial_prompt_sha256']
+        and cache['rendered_prompt'].count(payload['marker'])==1
+        and digest(proof['rows'])==latest['visible_tail_sha256']
+        and digest(proof['receipt_files'])==latest['receipt_files_sha256']
+        and not any(name.endswith('.complete.json') and name not in original['receipt_files']
+            for name in proof['receipt_files'])
+        and not any(proof.get(k) for k in ('continuation_not_sent','analysis_history_absence','analysis_posted_terminal')))
+    # The worker is not permitted to discard a valid positive outcome.
+    try:
+        validate_observation(provider,envelope,payload,api['created'],now=now)
+    except Review as error:
+        # A generic failed validation could be malformed material, not an
+        # unknown delivery. Only the specific incomplete/unreadable outcomes
+        # are eligible after separately authenticated idle authority.
+        _require(str(error) in UNRESOLVED)
+    else:
+        _require(False)
