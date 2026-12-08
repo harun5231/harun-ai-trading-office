@@ -34,7 +34,9 @@ class PublicationScopeTests(unittest.TestCase):
     def test_invalid_parent_fails_before_build_smoke_and_push(self):
         record = {"Id": "sha256:" + "0" * 64, "RepoDigests": [publisher.BASE]}
         with patch.dict(publisher.os.environ, {"GITHUB_SHA": "1" * 40}), \
-                patch.object(publisher, "inspect", return_value=record), \
+                patch.object(publisher, "inspect", return_value={**record, "Config": {"Labels": {}},
+                    "Os": "linux", "Architecture": "amd64"}), \
+                patch.object(publisher, "registry_config", return_value="sha256:"+"1"*64), \
                 patch.object(publisher, "docker") as docker:
             with self.assertRaisesRegex(RuntimeError, "STAGED_PARENT_IDENTITY_MISMATCH"):
                 publisher.publish(publisher.inputs())
