@@ -799,6 +799,10 @@ class AnalysisResponseRecoveryTests(unittest.TestCase):
                 with patch('worker.analysis_response_recovery._top50_mini_review',return_value=True):
                     self.assertIs(_approval(proof,self.payload,intent['followup_context_sha256'],
                         {'side':'HOLD'}),expected)
+                    if action=='CLARIFY':
+                        self.assertTrue(_approval(proof,self.payload,intent['followup_context_sha256'],
+                            {'side':'HOLD'},sealed_final=True))
+
 
     def test_same_identity_complete_for_authored_hold_is_repairable_conflict(self):
         self.envelope=self.fixture(reply='COIN: BTCUSDT\nARAH: HOLD\nKeputusan pasar terkini.',
