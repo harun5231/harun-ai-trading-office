@@ -20,13 +20,13 @@ BASE_SHA256 = '4700ad77d5e7d05857d3eb1bc8f14c5d3cb3731e36fbbec80025a378b9c42ca7'
 UTC_PATCH = 'b06fdf08abee9feeedc686f5ef5b25aa717ea03f'
 UTC_SOURCE_SHA256 = '8ff6f3d25a4dc72c644b101205620196b4f6c202b0e32af947fbd1cc948fbcde'
 V5_SOURCE_SHA256 = 'de20014917614a913b24a61b13ad1dcdb2eac6b74d92806d972f5c31c10c86aa'
-SOURCE_SHA256 = '3f7fa5933705f1ba840762449ebae4ee0b7d6487a28f1ff45972339adfe29079'
-CANONICAL_SERVICE_SHA256 = '38779812683ae11d1216e7180d72e41f13a13149074ea055f841cef81ac0da2d'
+SOURCE_SHA256 = 'ec68ee7c43b854cf71f99a2d25ce98404a995c2bf4ece8ade323b01d2b9aebb5'
+CANONICAL_SERVICE_SHA256 = 'aeeafe7c60e20eb4306f060407bedd527962418e7774a8944d409ab6dec2bd93'
 PROMPT_SOURCE_SHA256 = '419ce2902b2c10bece30182a4347ce749e2f386bcd13f273de110baa603186aa'
 GENERATED = Path('deploy/.mini-dialogue-runtime/agent/dialogue_service.py')
 GENERATED_LLM = Path('deploy/.mini-dialogue-runtime/agent/llm.py')
 GENERATED_PROMPT = Path('deploy/.mini-dialogue-runtime/agent/native_prompt_composition.py')
-MODEL_SOURCE_SHA256 = 'f74911e9999c1f918f4651a5ae0555004a7401ab64ec1c67d40201ad2328110a'
+MODEL_SOURCE_SHA256 = 'adac199cbbdd3187574c0f874a25ceb21fc76fc7dd289f4884009b70f8d3cc0f'
 # Preserve the source-verified V5 preimage; apply new grammar only after V6 derivation.
 V5_DISCUSSION_SOURCE = 'def _without_discussion_structure(question):\n    """Ignore proven list labels and explicit RR notation, never price levels."""\n    blocks=re.split(r\'(\\n[ \\t]*\\n)\',question)\n    for index in range(0,len(blocks),2):\n        block=blocks[index]\n        labels=list(re.finditer(r\'(?m)(^|[,;:\\n])[ \\t]*([1-9]\\d?)\\)[ \\t]+(?=[^\\W\\d_])\',block))\n        if len(labels)<2 or [int(item.group(2)) for item in labels]!=list(range(1,len(labels)+1)):\n            continue\n        first=labels[0];intro=block[:first.start()]\n        introduced=(first.start()==0 or first.group(1)==\':\'\n            and re.search(r\'\\b(?:output|jawaban|ringkasan|format|poin|langkah|syarat|kriteria|evaluasi|rincian)\\b\',intro,re.I)\n            and not re.search(r\'\\b(?:ENTRY|SL|TP|harga|price)\\s*$\',intro,re.I))\n        if introduced:\n            for item in reversed(labels):\n                start,end=item.span(2);block=block[:start]+block[end:]\n            blocks[index]=block\n    question=\'\'.join(blocks)\n    ratio=r\'1\\s*:\\s*[1-9]\\d{0,2}(?!\\d|[.,]\\d)\'\n    series=ratio+r\'(?:\\s*/\\s*\'+ratio+r\')*\'\n    question=re.sub(r\'(?i)(\\b(?:RISK\\s*REWARD|R\\s*:\\s*R|RR)\\s*\'\n        r\'(?:(?:minimal|minimum|target|sebesar|adalah)\\s*)?)(\'+series+r\')\',r\'\\1\',question)\n    question=re.sub(r\'(?i)(\\b(?:rekomendasi\\s+)?TP\\s*\\(\\s*\'\n        r\'(?:boleh|RR|R\\s*:\\s*R|RISK\\s*REWARD)\\s+)(\'+series+r\')(\\s*\\))\',r\'\\1\\3\',question)\n    return question'
 V5_DISCUSSION_SHA256 = 'bc9c9b2ca6921eef2bd7f99244fe72b9858943f2eb4c5c6899eb2f69bfb7c7fa'
