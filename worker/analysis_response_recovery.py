@@ -1015,6 +1015,15 @@ def resume_uncertain_analysis(coordinator,today,account,*,only_operation=None):
                     permitted=lambda:coordinator.allowed(today))
                 return coordinator.store.report('WAITING',account,
                     wait_reason='ANALYSIS_TECHNICAL_NOEXEC_REPLACEMENT_PENDING')
+            legacy_idle=(envelope.get('legacy_unknown_idle_pair') if isinstance(envelope,dict) else None)
+            if legacy_idle is not None:
+                from .analysis_unknown_settlement import settle_unknown_expiry
+                need(type(legacy_idle) is dict and set(legacy_idle)=={'kind','actor_epoch','first','latest'}
+                    and legacy_idle['kind']=='NATIVE_ANALYSIS_CONTINUATION_UNKNOWN_IDLE_PAIR_V1'
+                    and envelope.get('operation')==operation and envelope.get('request_sha256')==api['body_hash'])
+                settle_unknown_expiry(coordinator.neuro,envelope,legacy_idle['first'],legacy_idle['latest'],
+                    now=time.time(),actor_epoch=legacy_idle['actor_epoch'],permitted=lambda:coordinator.allowed(today))
+                return coordinator.store.report('WAITING',account,wait_reason='ANALYSIS_UNKNOWN_REPLACEMENT_PENDING')
         if only_operation is not None:
             need(type(envelope) is dict and envelope.get('operation')==operation
                 and envelope.get('request_sha256')==api['body_hash'])
