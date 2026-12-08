@@ -1,15 +1,8 @@
 name: Build and publish delegated Neurobro dialogue agent
 on:
   pull_request:
-    paths: ['agent/dialogue_*.py', 'agent/hermes_*.py', 'agent/native_*.py', 'agent/native_browser_hook.py', 'agent/llm.py', 'deploy/dialogue-agent.*', 'deploy/mini-dialogue-service-*.zlib.b85', 'deploy/neurobro-dialogue.contract.json', 'scripts/prepare_mini_dialogue_runtime.py', 'scripts/verify_mini_dialogue_runtime.py', 'scripts/smoke_dialogue_agent_image.py', 'scripts/patch_native_browser_hook.py', 'scripts/patch_native_pending_review.py', 'tests/test_mini_dialogue_profile.py', 'tests/test_mini_http_rejection.py', 'tests/test_mini_http_cooldown.py', 'tests/test_mini_paid_purpose.py', 'tests/test_mini_default_budget.py', 'tests/test_mini_compose_archive.py', 'tests/test_dialogue_conversation_context.py', 'tests/test_compose_privacy_recovery.py', 'tests/test_native_review_context_compatibility.py', 'tests/fixtures/mini_fil_compose_privacy_20261110.json', 'tests/test_native_*.py', 'tests/test_agent_dialogue*', 'tests/test_dialogue_sourced_utc.py', 'tests/test_dialogue_discussion_structure.py', 'tests/test_mini_wif_compose_guard_regression.py', 'tests/test_dialogue_numeric_structure_guard.py', 'tests/fixtures/mini_wif_compose_structural_numbers_20261126.json', 'tests/fixtures/mini_dot_compose_structural_numbers_20261109.json', 'tests/fixtures/hermes_dot_composition_utc_cutoff_20261108.json', 'tests/test_hermes_*.py', 'tests/test_agent_native_market_context.py', '.github/workflows/dialogue-agent-image.yml', 'deploy/top50-hold-206-runtime.json', 'scripts/publish_top50_hold_206_mini.py', 'scripts/smoke_top50_hold_206_mini.py']
+    paths: ['agent/dialogue_*.py', 'agent/hermes_*.py', 'agent/native_*.py', 'agent/native_browser_hook.py', 'agent/llm.py', 'deploy/dialogue-agent.*', 'deploy/mini-dialogue-service-*.zlib.b85', 'deploy/neurobro-dialogue.contract.json', 'scripts/prepare_mini_dialogue_runtime.py', 'scripts/verify_mini_dialogue_runtime.py', 'scripts/smoke_dialogue_agent_image.py', 'scripts/patch_native_browser_hook.py', 'scripts/patch_native_pending_review.py', 'tests/test_mini_dialogue_profile.py', 'tests/test_mini_http_rejection.py', 'tests/test_mini_http_cooldown.py', 'tests/test_mini_paid_purpose.py', 'tests/test_mini_default_budget.py', 'tests/test_mini_compose_archive.py', 'tests/test_dialogue_conversation_context.py', 'tests/test_compose_privacy_recovery.py', 'tests/test_native_review_context_compatibility.py', 'tests/fixtures/mini_fil_compose_privacy_20261110.json', 'tests/test_native_*.py', 'tests/test_agent_dialogue*', 'tests/test_dialogue_sourced_utc.py', 'tests/test_dialogue_discussion_structure.py', 'tests/test_mini_wif_compose_guard_regression.py', 'tests/test_dialogue_numeric_structure_guard.py', 'tests/fixtures/mini_wif_compose_structural_numbers_20261126.json', 'tests/fixtures/mini_dot_compose_structural_numbers_20261109.json', 'tests/fixtures/hermes_dot_composition_utc_cutoff_20261108.json', 'tests/test_hermes_*.py', 'tests/test_agent_native_market_context.py', '.github/workflows/dialogue-agent-image.yml']
   workflow_dispatch:
-    inputs:
-      release_profile:
-        description: Exact release profile
-        type: choice
-        required: true
-        default: standard
-        options: [standard, top50-hold-206]
 permissions: {}
 defaults:
   run:
@@ -19,7 +12,6 @@ concurrency:
   cancel-in-progress: false
 jobs:
   test:
-    if: github.event_name != 'workflow_dispatch' || inputs.release_profile == 'standard'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -46,7 +38,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository_id == '1404087844' &&
       github.actor_id == '325709525' && github.triggering_actor == 'harun5231' &&
-      github.ref == 'refs/heads/main' && inputs.release_profile == 'standard'
+      github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-24.04
     permissions:
@@ -103,49 +95,4 @@ jobs:
         with:
           name: dialogue-agent-image
           path: dialogue-agent-image.json
-          retention-days: 14
-
-  check-top50-hold-206:
-    if: github.event_name == 'pull_request' || inputs.release_profile == 'top50-hold-206'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - run: python3 scripts/publish_top50_hold_206_mini.py --check
-
-  publish-top50-hold-206:
-    if: >-
-      github.event_name == 'workflow_dispatch' && github.repository_id == '1404087844' &&
-      github.actor_id == '325709525' && github.triggering_actor == 'harun5231' &&
-      github.ref == 'refs/heads/main' && inputs.release_profile == 'top50-hold-206'
-    needs: check-top50-hold-206
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      packages: write
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Package the exact staged Mini, smoke offline, and publish
-        env:
-          REGISTRY_TOKEN: ${{ github.token }}
-        run: |
-          export DOCKER_CONFIG="$(mktemp -d "${RUNNER_TEMP}/ghcr-top50-206.XXXXXX")"
-          trap 'docker logout ghcr.io >/dev/null 2>&1; rm -rf "$DOCKER_CONFIG"' EXIT
-          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u harun5231 --password-stdin
-          unset REGISTRY_TOKEN
-          python3 scripts/publish_top50_hold_206_mini.py --publish
-      - name: Retain Mini-only publication evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: top50-hold-206-mini-image
-          path: top50-hold-206-mini-image.json
-          if-no-files-found: error
           retention-days: 14
