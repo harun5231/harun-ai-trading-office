@@ -572,5 +572,12 @@ def continue_received(actor,delegated,value):
                 reason=str(error)if re.fullmatch('[A-Z][A-Z0-9_]{0,119}',str(error))else None)
             saved=_write(room.store.root,base+'.closed-not-sent.json',receipt)
             return {**receipt,'disposition':{**saved,'value':receipt}}
+        if sent:
+            from .native_analysis_technical import record_stop_if_verified
+            try:
+                record_stop_if_verified(actor,delegated,payload,base,error)
+            except Exception:
+                # Preserve UNKNOWN if the exact native terminal cannot be proved.
+                pass
         raise
     finally:raw.operation_deadline,raw._operation_contract,raw.uploaded_names=old

@@ -77,6 +77,22 @@ def _terminal(co, binding):
     if candidate and candidate['cycle'] != binding['cycle'] or job and (
             job['cycle'] != binding['cycle'] or job['kind'] != 'ANALYSIS'):
         raise Review('TOP50_BINDING_UNVERIFIED')
+    if api and api['state'] == 'ANALYSIS_TECHNICAL_CONTINUATION_NOEXEC':
+        from .analysis_technical_settlement import STATE, technical_terminal_outcome
+        if api['state'] != STATE:
+            raise Review('TOP50_TECHNICAL_NOEXEC_UNVERIFIED')
+        outcome = technical_terminal_outcome(co.neuro, binding)
+        if outcome is None:
+            raise Review('TOP50_TECHNICAL_NOEXEC_UNVERIFIED')
+        return outcome
+    if api and api['state']=='ANALYSIS_CONTINUATION_UNKNOWN_EXPIRED_NOEXEC':
+        from .analysis_unknown_settlement import STATE, unknown_expiry_outcome
+        if api['state']!=STATE:
+            raise Review('TOP50_UNKNOWN_NOEXEC_UNVERIFIED')
+        outcome=unknown_expiry_outcome(co.neuro,binding)
+        if outcome is None:
+            raise Review('TOP50_UNKNOWN_NOEXEC_UNVERIFIED')
+        return outcome
     if (candidate and job and api and job['state'] == api['state'] == 'COMPLETE'):
         if (candidate['status']=='REJECTED' and candidate['failure_code'] in {
                 'INVALID_RISK_REWARD','RISK_REWARD_BELOW_2','NET_RISK_REWARD_BELOW_2',
