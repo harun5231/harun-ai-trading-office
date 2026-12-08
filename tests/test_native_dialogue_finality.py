@@ -147,3 +147,84 @@ class NativeDialogueFinalityTests(TestCase):
                 fixture.resume(case)
             self.assertEqual(case.reasoner.request.call_count, calls)
 
+
+
+class Top50ReviewTests(TestCase):
+    """Real closure with a mocked Mini and DOM; no network or orders."""
+    def harness(self, first, question=None, *, cross_boundary=False, final=None):
+        from pathlib import Path
+        import copy
+        from tests.test_agent_closed_candles_200 import native_context_200
+        case = native.NativeFreshFollowupTests()
+        self.addCleanup(case.doCleanups)
+        case.harness()
+        case.value['operation'] = '2026-12-08:robot-v9:0:analysis-v9:BTCUSDT'
+        # Exact owner prompt, not a test-only flag enabling the new path.
+        case.value['prompt'] = (Path(__file__).resolve().parents[1] / 'worker/top50_analysis_prompt.txt'
+            ).read_text().strip().replace('[COIN]', 'BTCUSDT')
+        from agent.native_data_files import _owner_top50
+        self.assertTrue(_owner_top50(case.value))
+        old_turns = case.bridge._turns
+        def turns():
+            rows = old_turns()
+            for index, row in enumerate(rows):
+                row['role'] = 'assistant' if index % 2 else 'user'
+            return rows
+        case.bridge._turns = turns
+        # This basic harness's native first-message reader expects native roles;
+        # the delegated hook reads canonical roles through the same turn source.
+        case.bridge.initial = first
+        case.bridge.final = final or 'COIN: BTCUSDT\nARAH: HOLD\nTunggu penutupan candle baru.'
+        requests = []
+        def mini(request):
+            requests.append(copy.deepcopy(request))
+            clarify = bool(question and request['reply'] == first)
+            return dict(schema_version=1,ok=True,authority='DIALOGUE_CONTROL_ONLY',trading_authority=False,
+                **{key:request[key] for key in ('request_id','conversation_id','phase','reply_sha256')},
+                needs_followup=clarify,reason='DIALOGUE_DECISION',
+                decision=dict(action='CLARIFY' if clarify else 'HOLD',symbols=[],question=question if clarify else ''))
+        case.reasoner.request.side_effect = mini
+        if cross_boundary:
+            boundary = (case.now // 900 + 1) * 900
+            case.now = boundary - .1
+            case.value['context'] = native_context_200(case.now)
+            on_click = case.bridge.after_click
+            def initial_click(bridge):
+                on_click(bridge)
+                case.now = boundary + .1
+            case.bridge.after_click = initial_click
+        return case, requests
+
+    def test_final_hold_is_read_by_mini_without_a_new_message_even_across_candle(self):
+        reply = 'COIN: BTCUSDT\nARAH: HOLD\nStruktur baru dan penutupan candle masih diperlukan.'
+        case, requests = self.harness(reply, cross_boundary=True)
+        self.assertEqual(case.ask()['output']['side'], 'HOLD')
+        self.assertEqual(case.bridge.clicks, 1)
+        case.refresh.assert_not_called()
+        self.assertEqual([item['reply'] for item in requests], [reply])
+        self.assertEqual(requests[0]['market_context']['observed_at'], case.value['context']['fetched_at'])
+        self.assertTrue(requests[0]['analysis_snapshot'])
+
+    def test_unanswered_rr_and_data_request_follow_same_coin_and_preserve_previous_turn(self):
+        for reason, question in (
+            ('RR di harga sekarang belum cukup.', 'Adakah level limit yang sudah layak dengan RR 1:2?'),
+            ('CSV belum terbaca.', 'Aku kirim ulang CSV. Apakah bagian yang kurang sekarang terbaca?'),
+        ):
+            with self.subTest(reason=reason):
+                reply = 'COIN: BTCUSDT\n' + reason + '\nARAH: HOLD'
+                case, requests = self.harness(reply, question)
+                self.assertEqual(case.ask()['output']['side'], 'HOLD')
+                self.assertEqual(case.bridge.clicks, 2)
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(requests[1]['conversation_context']['turns'][1]['text'], reply)
+                self.assertTrue(requests[1]['conversation_context']['turns'][2]['text'].startswith(question))
+                self.assertEqual(requests[1]['market_context']['symbol'], 'BTCUSDT')
+                case.refresh.assert_called_once()
+
+    def test_exact_already_sent_question_is_not_sent_again(self):
+        reply = 'COIN: BTCUSDT\nARAH: HOLD\nRR di harga sekarang belum cukup.'
+        case, _ = self.harness(reply, 'Apakah masih ada level limit yang layak?', final=reply)
+        with self.assertRaises(native.OutcomeUnknown):
+            case.ask()
+        self.assertEqual(case.bridge.clicks, 2)
+        case.refresh.assert_called_once()
