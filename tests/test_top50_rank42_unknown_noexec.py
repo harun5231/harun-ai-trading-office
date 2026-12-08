@@ -161,3 +161,73 @@ class Rank42UnknownNoexec(unittest.TestCase):
             _retire_unknown_analysis(self.fixture.provider,envelope,now=AFTER)
         self.assertEqual(self.progress(self.db)['next_idx'],41)
         self.assertIsNone(self.db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?',(OP,)).fetchone())
+
+class UnknownContinuationTerminalReply(unittest.TestCase):
+    def test_exact_technical_reply_and_late_long_cannot_turn_unknown_into_a_trade(self):
+        # The authored technical body and a later attempted LONG are not the
+        # authenticated native terminal proof required by rank 42. Reopen the
+        # SQLite file, not just a Python provider object, before the late return.
+        import os
+        from pathlib import Path
+        import tempfile
+        from tests.test_analysis_continuation import AnalysisContinuationTests
+        from worker.analysis_continuation import (admit, active_grant, record_return,
+             restore_received_checkpoint, verify_dispatch_grant, _bound_hold_turn)
+        from worker.analysis_response_recovery import validate_observation, recover_received_analysis
+        from tests import test_analysis_continuation as continuation_fixture
+        operation=continuation_fixture.OP
+        current=continuation_fixture.NOW
+        case=AnalysisContinuationTests('test_original_clock_and_owner_risk_survive_explicit_followup_grant')
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        original=case.f
+        grant=admit(case.provider,case.envelope,now=current)
+        record_return(case.provider,grant,now=current+1)
+        retained=active_grant(case.db,operation)
+        observed=case.new_reply(repeat_prompt=True,approval=False,reply=(
+            'Screenshot belum terbaca. Tidak ada keputusan pasar.\n'
+            '{"COIN":"BTCUSDT","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}'))
+        obs=observed['observation']
+        self.assertEqual(obs['rows'][-4]['text'],obs['rows'][-2]['text'])
+        self.assertTrue(_bound_hold_turn(case.provider,retained,grant,obs,retained['updated']))
+        self.assertEqual(validate_observation(case.provider,observed,original.payload,
+            original.created,now=current+5,repair=True)['reason'],'NEUROBRO_INPUT_UNREADABLE')
+        with self.assertRaisesRegex(Review,'ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN'):
+            restore_received_checkpoint(case.provider,observed,now=current+5)
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'ledger.sqlite3'
+            fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+            os.close(fd)
+            writer=sqlite3.connect(path,isolation_level=None)
+            try: case.db.backup(writer)
+            finally: writer.close()
+            reloaded=sqlite3.connect(path,isolation_level=None)
+            try:
+                reloaded.row_factory=sqlite3.Row
+                provider=object.__new__(type(case.provider))
+                provider.db=reloaded
+                provider.chart_max_age=case.provider.chart_max_age
+                recovered_at=current+901
+                obs.update(observed_at=recovered_at-2,finished_at=recovered_at-1)
+                original.seal(observed)
+                self.assertFalse(verify_dispatch_grant(reloaded,operation,original.request_hash,
+                    obs['room']['day'],recovered_at))
+                with self.assertRaisesRegex(Review,'ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN'):
+                    restore_received_checkpoint(provider,observed,now=recovered_at)
+                with self.assertRaisesRegex(Review,'NEUROBRO_INPUT_UNREADABLE'):
+                    recover_received_analysis(provider,observed,now=recovered_at)
+                late=dict(kind='NATIVE_ANALYSIS_CONTINUATION_RESULT_V1',operation=operation,
+                    request_sha256=original.request_hash,grant_id=grant['grant_id'],
+                    result=dict(output=dict(symbol='BTCUSDT',side='LONG',limit_entry=100,
+                        stop_loss=99,take_profit=102,risk_reward=2)))
+                with self.assertRaises(Review):
+                    record_return(provider,grant,late,now=recovered_at+1)
+                self.assertEqual(active_grant(reloaded,operation),retained)
+                self.assertEqual(tuple(reloaded.execute(
+                    'SELECT state,response FROM analysis_continuation_returns WHERE grant_id=?',
+                    (grant['grant_id'],)).fetchone()),('UNKNOWN',None))
+                self.assertIsNone(reloaded.execute('SELECT output FROM api_requests WHERE operation=?',(operation,)).fetchone()[0])
+                self.assertIsNone(reloaded.execute('SELECT 1 FROM research_browser_responses WHERE operation=?',(operation,)).fetchone())
+                self.assertIsNone(reloaded.execute('SELECT 1 FROM order_intents WHERE candidate_id=?',(operation,)).fetchone())
+            finally:
+                reloaded.close()
