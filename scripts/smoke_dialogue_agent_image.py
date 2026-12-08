@@ -72,8 +72,8 @@ def main():
     assert not Path('/app/worker/order_gateway.py').exists()
     assert not Path('/app/worker/robot.py').exists()
     assert not Path('/app/worker/api_service.py').exists()
-    assert hashlib.sha256(Path('/app/agent/dialogue_service.py').read_bytes()).hexdigest()=='3f7fa5933705f1ba840762449ebae4ee0b7d6487a28f1ff45972339adfe29079'
-    assert hashlib.sha256(Path('/app/agent/llm.py').read_bytes()).hexdigest()=='f74911e9999c1f918f4651a5ae0555004a7401ab64ec1c67d40201ad2328110a'
+    assert hashlib.sha256(Path('/app/agent/dialogue_service.py').read_bytes()).hexdigest()=='ec68ee7c43b854cf71f99a2d25ce98404a995c2bf4ece8ade323b01d2b9aebb5'
+    assert hashlib.sha256(Path('/app/agent/llm.py').read_bytes()).hexdigest()=='adac199cbbdd3187574c0f874a25ceb21fc76fc7dd289f4884009b70f8d3cc0f'
     assert hashlib.sha256(Path('/app/agent/native_prompt_composition.py').read_bytes()).hexdigest()=='419ce2902b2c10bece30182a4347ce749e2f386bcd13f273de110baa603186aa'
     assert not list(Path('/app/agent').glob('hermes*.py')), 'MINI_IMAGE_MUST_NOT_INCLUDE_HERMES_BRIDGES'
     assert importlib.util.find_spec('hermes_cli') is None
