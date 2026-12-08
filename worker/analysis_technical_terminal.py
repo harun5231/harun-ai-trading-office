@@ -167,6 +167,13 @@ def _validate_technical_terminal(provider, envelope, terminal_entry, *, now):
         AND name='analysis_response_recoveries'""").fetchone()
         or not db.execute("SELECT 1 FROM analysis_response_recoveries WHERE operation=?", (operation,)).fetchone())
 
+    return _validate_native_evidence(provider, envelope, terminal_entry, payload, api, row,
+                                     grant, source, dict(audit), session, now)
+
+
+def _validate_native_evidence(provider, envelope, terminal_entry, payload, api, row,
+                              grant, source, audit, session, now):
+    operation = payload["operation"]
     proof = _expired_analysis_observation(envelope, payload, api["created"], now)
     basis = validate_observation(provider, envelope, payload, api["created"], now=now, repair=True)
     scope = proof["operation_scope"]
