@@ -212,7 +212,7 @@ def _validate_native_evidence(provider, envelope, terminal_entry, payload, api, 
     base = "analysis-continuation-" + grant["grant_id"]
     if value["attempt"] != 1:
         base += "." + str(value["attempt"])
-    _native_file(terminal_entry, base + ".technical-terminal.json")
+    _native_file(terminal_entry, base + "." + envelope["capture_sha256"] + ".technical-terminal.json")
     admission = _native_file(value["admission"], base + ".admitted.json")
     sent = _native_file(value["first_send"], base + ".send-attempted.json")
     stopped = _native_file(value["stopped"], base + ".technical-stopped.json")
