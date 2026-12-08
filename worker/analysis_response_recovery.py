@@ -1005,7 +1005,16 @@ def resume_uncertain_analysis(coordinator,today,account,*,only_operation=None):
             coordinator.neuro.require_key()
             need(journal is not None and journal['phase']=='PREPARED' and journal['proof_sha256']==sha(journal['proof']))
             envelope=json.loads(journal['proof'])
-        else:envelope=observe(operation)
+        else:
+            envelope=observe(operation)
+            terminal=(envelope.get('technical_terminal_receipt') if isinstance(envelope,dict) else None)
+            if terminal is not None:
+                from .analysis_technical_settlement import settle_technical_terminal
+                need(envelope.get('operation')==operation and envelope.get('request_sha256')==api['body_hash'])
+                settle_technical_terminal(coordinator.neuro,envelope,terminal,now=time.time(),
+                    permitted=lambda:coordinator.allowed(today))
+                return coordinator.store.report('WAITING',account,
+                    wait_reason='ANALYSIS_TECHNICAL_NOEXEC_REPLACEMENT_PENDING')
         if only_operation is not None:
             need(type(envelope) is dict and envelope.get('operation')==operation
                 and envelope.get('request_sha256')==api['body_hash'])
