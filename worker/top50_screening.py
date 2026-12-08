@@ -77,6 +77,18 @@ def _terminal(co, binding):
     if candidate and candidate['cycle'] != binding['cycle'] or job and (
             job['cycle'] != binding['cycle'] or job['kind'] != 'ANALYSIS'):
         raise Review('TOP50_BINDING_UNVERIFIED')
+    # A provider UNKNOWN terminal is not a market answer. Only the existing
+    # proof-backed recovery journal may close its rank without execution.
+    from .analysis_response_recovery import UNKNOWN_TERMINAL, received_nonexecuted
+    if ((api and api['state'] == UNKNOWN_TERMINAL)
+            or (candidate and candidate['failure_code'] == UNKNOWN_TERMINAL)):
+        if not (candidate and api and job
+                and candidate['status'] == 'REJECTED' and candidate['plan'] is None
+                and candidate['failure_code'] == api['state'] == UNKNOWN_TERMINAL
+                and job['state'] == 'REQUEST_REJECTED'
+                and received_nonexecuted(co.db, candidate)):
+            raise Review('TOP50_NOEXEC_PROOF_UNVERIFIED')
+        return 'UNKNOWN_NOEXEC'
     if (candidate and job and api and job['state'] == api['state'] == 'COMPLETE'):
         if (candidate['status']=='REJECTED' and candidate['failure_code'] in {
                 'INVALID_RISK_REWARD','RISK_REWARD_BELOW_2','NET_RISK_REWARD_BELOW_2',
