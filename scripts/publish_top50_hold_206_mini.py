@@ -76,6 +76,28 @@ def inspect(image):
     return record
 
 
+def registry_config(reference, depth=0):
+    """Independently bind manifest/index bytes to the config digest."""
+    need(re.fullmatch(re.escape(REGISTRY) + r"@sha256:[0-9a-f]{64}",reference)
+         and depth <= 1, "REGISTRY_DESCRIPTOR_SCOPE")
+    raw = docker("buildx","imagetools","inspect","--raw",reference,capture_output=True).stdout.encode()
+    expected = reference.rsplit(":",1)[1]
+    if raw.endswith(b"\n") and digest(raw) != expected:
+        raw = raw[:-1]
+    need(0 < len(raw) <= 65536 and digest(raw) == expected, "REGISTRY_DESCRIPTOR_DIGEST_MISMATCH")
+    data = json.loads(raw)
+    need(data.get("schemaVersion") == 2, "REGISTRY_DESCRIPTOR_SCHEMA_MISMATCH")
+    if "manifests" in data:
+        rows = [entry for entry in data["manifests"] if entry.get("platform",{}).get("os") == "linux"
+                and entry.get("platform",{}).get("architecture") == "amd64"]
+        need(len(rows) == 1, "REGISTRY_PLATFORM_AMBIGUOUS")
+        return registry_config(REGISTRY+"@"+rows[0]["digest"],depth+1)
+    identity = data.get("config",{}).get("digest")
+    need(isinstance(identity,str) and re.fullmatch(r"sha256:[0-9a-f]{64}",identity),
+         "REGISTRY_CONFIG_DIGEST_UNVERIFIED")
+    return identity
+
+
 ISOLATION = ("--rm", "--network", "none", "--read-only", "--user", "10002:10002",
              "--group-add", "10001", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
              "--pids-limit", "64", "--memory", "256m", "--cpus", "0.5")
@@ -117,7 +139,17 @@ def publish(overlays):
     image = REGISTRY + ":dialogue-top50-hold206-" + revision
     docker("pull", "--platform", "linux/amd64", BASE)
     parent = inspect(BASE)
-    need(parent["Id"] == BASE_ID and BASE in parent["RepoDigests"]
+    parent_config = registry_config(BASE)
+    labels = parent["Config"].get("Labels") or {}
+    print(json.dumps(dict(checked_parent_ref=BASE, hosted_parent_image_id=parent["Id"],
+                         parent_registry_config_digest=parent_config, repo_digest_matched=BASE in parent["RepoDigests"],
+                         source_label_matched=labels.get("org.opencontainers.image.source")==SOURCE,
+                         contract_label_matched=labels.get("io.harun.agent.contract.sha256")==CONTRACT,
+                         revision_label_matched=labels.get(LOCK)==BASE_REV,
+                         platform=[parent["Os"], parent["Architecture"]]), sort_keys=True))
+    # #2135 independently shows the staged parent bound to BASE on the VPS.
+    # Host engines may surface the manifest or the image config as the local ID.
+    need(parent["Id"] in (BASE_ID,parent_config) and BASE in parent["RepoDigests"]
          and (parent["Os"], parent["Architecture"]) == ("linux", "amd64")
          and not parent["Config"].get("OnBuild")
          and all(parent["Config"]["Labels"].get(k) == v for k, v in LABELS.items()),
@@ -175,10 +207,17 @@ def publish(overlays):
     need(len(repo_digests) == 1, "PUBLISHED_MINI_DIGEST_UNVERIFIED")
     [reference] = repo_digests
     docker("pull", "--platform", "linux/amd64", reference)
-    need(inspect(reference)["Id"] == image_id, "PUBLISH_ROUND_TRIP_ID_MISMATCH")
+    registry_config_id = registry_config(reference)
+    round_trip = inspect(reference)
+    manifest_id = reference.rsplit("@",1)[1]
+    need({image_id,round_trip["Id"]} <= {registry_config_id,manifest_id}
+         and round_trip["RootFS"] == record["RootFS"]
+         and round_trip["Config"] == record["Config"], "PUBLISH_ROUND_TRIP_ID_MISMATCH")
+    hashes(reference, AFTER)
     report = dict(schema_version=1, publication_profile="TOP50_HOLD_206_STAGED_RUNTIME",
                   source_repository="harun5231/harun-ai-trading-office", source_commit=revision,
-                  office_fix_commit=OFFICE_FIX, image=reference, image_id=image_id,
+                  office_fix_commit=OFFICE_FIX, image=reference, image_id=round_trip["Id"],
+                  registry_config_digest=registry_config_id, hosted_build_id=image_id,
                   provider_contract_sha256=CONTRACT, mode="NATIVE_DELEGATED_DIALOGUE",
                   uid=10002, native_caller_uid=10001, base_image=BASE,
                   staged_mini_image_id=ORIGINAL_STAGE_ID, stage_ops_run=47983094797,
