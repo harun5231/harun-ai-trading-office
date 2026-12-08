@@ -85,6 +85,14 @@ def _terminal(co, binding):
         if outcome is None:
             raise Review('TOP50_TECHNICAL_NOEXEC_UNVERIFIED')
         return outcome
+    if api and api['state']=='ANALYSIS_CONTINUATION_UNKNOWN_EXPIRED_NOEXEC':
+        from .analysis_unknown_settlement import STATE, unknown_expiry_outcome
+        if api['state']!=STATE:
+            raise Review('TOP50_UNKNOWN_NOEXEC_UNVERIFIED')
+        outcome=unknown_expiry_outcome(co.neuro,binding)
+        if outcome is None:
+            raise Review('TOP50_UNKNOWN_NOEXEC_UNVERIFIED')
+        return outcome
     if (candidate and job and api and job['state'] == api['state'] == 'COMPLETE'):
         if (candidate['status']=='REJECTED' and candidate['failure_code'] in {
                 'INVALID_RISK_REWARD','RISK_REWARD_BELOW_2','NET_RISK_REWARD_BELOW_2',
