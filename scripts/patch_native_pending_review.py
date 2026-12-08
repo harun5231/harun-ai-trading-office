@@ -25,6 +25,7 @@ SOURCE_PINS = {
 PREVIOUS_HOOK_SOURCE_SHA256 = 'e460ec40ff4a5e0e0fd1d9de14116c1f2ba294a5f1f691c7a275677675656e49'
 SCREENING_SCOPE_HOOK_SOURCE_SHA256 = 'a0753ea7d05824a802a2705c2d9ffe3b6ee39cc119f8019ebb42d0746e331d2b'
 CURRENT_HOOK_SOURCE_SHA256 = '32b8460ca29746fe4655b3056f9b5d437d7928fa6fb4436f85d568e353b0ed64'
+TOP50_HOLD_HOOK_SOURCE_SHA256 = '7722411f37364f9df72ad81cbdaf0d589df3db287964c7500d1dac0d66bd7e8a'
 MAX_SOURCE = 262144
 PROTOCOL = b"__import__('agent.native_pending_protocol', fromlist=('%s',)).%s"
 
@@ -93,7 +94,8 @@ def verify_current_pending_hook(raw):
     need(type(raw) is bytes and 0 < len(raw) <= MAX_SOURCE,
          'NATIVE_PENDING_SOURCE_SIZE_UNVERIFIED')
     observed = hashlib.sha256(raw).hexdigest()
-    need(observed in (CURRENT_HOOK_SOURCE_SHA256, SCREENING_SCOPE_HOOK_SOURCE_SHA256, PREVIOUS_HOOK_SOURCE_SHA256),
+    need(observed in (CURRENT_HOOK_SOURCE_SHA256, SCREENING_SCOPE_HOOK_SOURCE_SHA256,
+        PREVIOUS_HOOK_SOURCE_SHA256, TOP50_HOLD_HOOK_SOURCE_SHA256),
          'NATIVE_PENDING_CURRENT_HOOK_PIN_MISMATCH')
     tree = syntax(raw)
     phase = one([node for node in tree.body
