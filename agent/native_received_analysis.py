@@ -732,6 +732,7 @@ def observe(actor, delegated, value):
     analysis_terminal_ui=None
     posted_history = False
     observed_technical_idle = None
+    observed_legacy_idle = None
     technical_result = None
     with room.lock:
         try:
@@ -1092,6 +1093,12 @@ def observe(actor, delegated, value):
                     observed_technical_idle=read_idle_custody(actor,room,raw,native,_project_operation(capture),payload)
                 except (KeyError,TypeError,ValueError,OSError):
                     observed_technical_idle=None
+                if observed_technical_idle is None:
+                    from .native_legacy_unknown import idle_candidate
+                    try:
+                        observed_legacy_idle=idle_candidate(actor,room,raw,capture,payload)
+                    except (AttributeError,KeyError,TypeError,ValueError,OSError):
+                        observed_legacy_idle=None
         except BaseException as error:
             reason = str(error)
             capture['errors'].append(dict(exception_class=type(error).__name__,
@@ -1147,6 +1154,17 @@ def observe(actor, delegated, value):
                 terminal=None
             if terminal is not None:
                 supported={**technical_result,'technical_terminal_receipt':terminal}
+                if len(canonical(supported))<=690000:
+                    technical_result=supported
+        if observed_legacy_idle is not None and not capture['errors'] and technical_result is None:
+            from .native_legacy_unknown import retain_idle_pair
+            projected=_observation_result(capture, saved, generic=True)
+            try:
+                legacy_idle=retain_idle_pair(actor,room.store.root,observed_legacy_idle,projected)
+            except (AttributeError,KeyError,TypeError,ValueError,OSError):
+                legacy_idle=None
+            if legacy_idle is not None:
+                supported={**projected,'legacy_unknown_idle_pair':legacy_idle}
                 if len(canonical(supported))<=690000:
                     technical_result=supported
         if screening:
