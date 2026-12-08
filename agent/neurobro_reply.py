@@ -47,6 +47,95 @@ _TECHNICAL = re.compile(
     r'\b(?:screenshot|gambar|csv|lampiran)\b[^.!?\n]{0,60}'
     r'\b(?:salah|berbeda|bukan)\b)', re.I)
 
+
+# These narrow, positive statements/caveats do not say data is unreadable.
+# Apply only to an authored analysis HOLD, with an explicit readable witness.
+_READABLE_ANALYSIS_INPUT = re.compile(
+    r'\b(?:(?:keempat|semua|seluruh)\s+)?lampiran(?:\s+(?:baru|terbaru|ini|saat\s+ini))?'
+    r'\s+(?:(?:sudah|kini|sekarang|dapat|bisa)\s+)*terbaca\b'
+    r'|\bchart\s+dan\s+(?:kedua\s+)?csv\s+(?:(?:sudah|kini|sekarang|dapat|bisa)\s+)*terbaca\b',
+    re.I)
+_ANALYSIS_INPUT_NONCOMPLAINTS = tuple(re.compile(p, re.I) for p in (
+    # A live screenshot quote isn't the closed candle's final price.
+    r'\b(?:kuotasi|harga)\s+(?:pada\s+)?screenshot(?:\s+sekitar)?'
+    r'\s+\$?\d+(?:[.,]\d+)*\s+bukan\s+(?:nilai\s+)?close\s+candle\s+(?:yang\s+)?sudah\s+final\b',
+    # A live price/closed CSV difference does not imply a data error.
+    r'\bclose\s+csv\s+tidak\s+dengan\s+sendirinya\s+menandakan\s+data\s+salah\b',
+    # "No discrepancy is visible" is the opposite of file unreadability.
+    r'\btidak\s+terlihat\s+ketidakcocokan\s+ohlc\b',
+    r'\bscreenshot\s+dapat\s+diambil\s+pada\s+momen\s+berbeda\b',
+))
+_CURRENT_INPUT_EXCEPTION = re.compile(
+    r'\bkecuali\s+(?:(?:kedua|salah\s+satu|file|berkas)\s+)*'
+    r'(?:csv|chart|screenshot|gambar|lampiran)\b'
+    r'|\b(?:csv|chart|screenshot|gambar|lampiran)\b[^.!?\n]{0,40}'
+    r'\b(?:tidak|belum|tak)\s+(?:(?:dapat|bisa)\s+)?(?:dibaca|divalidasi|dicocokkan)\b',
+    re.I)
+_WAITING_MARKET_CONFIRMATION = re.compile(
+    r'\bcandle(?:\s+(?:15m|1h|terbaru|terakhir|berjalan)){0,3}\s+belum\s+(?:tertutup|tutup|selesai)\b'
+    r'|\bbelum\s+(?:memberi(?:kan)?|mendapat|ada)\s+'
+    r'(?:konfirmasi\s+(?:entry|setup)|setup\s+terkonfirmasi)\b'
+    r'|\bbelum\s+mengonfirmasi\s+(?:entry|setup)\b', re.I)
+_TOP50_ANALYSIS_PROMPT_SHA256 = 'c56acdf2816e9aced208b7d29ab636b95389db7be00a1bf6abe9122e598aa231'
+_ATTACHMENT_FALLBACK_QUESTION = 'Bagian mana dari lampiran yang belum terbaca atau tidak konsisten?'
+
+
+def _is_top50_analysis(payload):
+    context = payload.get('context')
+    if not isinstance(context, dict):
+        return False
+    symbol, operation, prompt = context.get('symbol'), payload.get('operation'), payload.get('prompt')
+    return (type(symbol) is type(operation) is type(prompt) is str
+        and re.fullmatch(r'[A-Z0-9]{2,24}USDT', symbol) is not None
+        and operation.endswith(':analysis-v9:' + symbol)
+        and hashlib.sha256(prompt.replace(symbol, '[COIN]').encode()).hexdigest() == _TOP50_ANALYSIS_PROMPT_SHA256)
+
+
+def generic_attachment_question(question):
+    if not isinstance(question, str):
+        return False
+    first = ' '.join(question.strip().split('\n', 1)[0].split())
+    return first.casefold() == _ATTACHMENT_FALLBACK_QUESTION.casefold()
+
+
+def _analysis_hold_summary(value):
+    return (type(value) is dict and set(value) == {'COIN', 'ARAH', 'ENTRY', 'TP', 'SL'}
+        and type(value['COIN']) is str and re.fullmatch(PAIR, value['COIN'], re.I) is not None
+        and type(value['ARAH']) is str and value['ARAH'].upper() == 'HOLD'
+        and all(value[key] is None for key in ('ENTRY', 'TP', 'SL')))
+
+
+def _technical_analysis_text(text, *, hold=False):
+    if hold and _READABLE_ANALYSIS_INPUT.search(text):
+        if _CURRENT_INPUT_EXCEPTION.search(text):
+            return True
+        for pattern in _ANALYSIS_INPUT_NONCOMPLAINTS:
+            text = pattern.sub(' ', text)
+    return _TECHNICAL.search(text) is not None
+
+
+def analysis_input_unreadable(reply, *, readable_hold_caveats=False):
+    """Classify only author bytes; never change a transcript or receipt digest."""
+    if not readable_hold_caveats:
+        return _TECHNICAL.search(reply) is not None
+    try:
+        tail = _json_tail(reply)
+    except ReplyIncomplete:
+        tail = None
+    if tail is None or not _analysis_hold_summary(tail[0]):
+        return _TECHNICAL.search(reply) is not None
+    return _technical_analysis_text(clean(tail[1]), hold=True)
+
+
+def confirmed_readable_market_hold(reply, requested):
+    """A same-coin present market HOLD after readability, not unresolved price/RR."""
+    return (isinstance(reply, str) and isinstance(requested, str)
+        and _READABLE_ANALYSIS_INPUT.search(clean(reply)) is not None
+        and _WAITING_MARKET_CONFIRMATION.search(clean(reply)) is not None
+        and not analysis_input_unreadable(reply, readable_hold_caveats=True)
+        and author_market_hold(reply, requested, readable_hold_caveats=True))
+
+
 _SCREENING_ENTRY_CAVEAT = re.compile(
     r'\bdata(?:\s+(?:pasar|yang\s+(?:ada|tersedia)|saat\s+ini)){0,2}'
     r'\s+(?:belum|tidak)\s+cukup(?=\s+untuk\s+(?:'
@@ -264,16 +353,16 @@ def _json_tail(reply, *, preserve_keys=False):
     return None
 
 
-def _explanation_scope(prefix, *, screening=False):
+def _explanation_scope(prefix, *, screening=False, analysis_hold=False):
     text = clean(prefix) if prefix.strip() else ''
-    unreadable = screening_input_unreadable(text) if screening else _TECHNICAL.search(text) is not None
+    unreadable = screening_input_unreadable(text) if screening else _technical_analysis_text(text, hold=analysis_hold)
     if unreadable:
         raise ReplyIncomplete('NEUROBRO_INPUT_UNREADABLE')
     finals = list(_FINAL.finditer(text))
     return text[finals[-1].start():] if finals else text
 
 
-def _public_json_tail(reply, phase):
+def _public_json_tail(reply, phase, *, readable_hold_caveats=False):
     tail = _json_tail(reply)
     if tail is None:
         return None
@@ -297,7 +386,8 @@ def _public_json_tail(reply, phase):
     elif phase == 'PENDING_REVIEW':
         if not {'COIN', 'KEPUTUSAN'} <= set(value):
             raise ReplyIncomplete('NEUROBRO_JSON_PHASE_MISMATCH')
-    _explanation_scope(prefix, screening=phase == 'SCREENING')  # Keep actual material complaints.
+    _explanation_scope(prefix, screening=phase == 'SCREENING',
+                       analysis_hold=readable_hold_caveats and phase == 'ANALYSIS' and _analysis_hold_summary(value))
     return value, prefix
 
 
@@ -381,9 +471,9 @@ def _screening_description_scope(scope, selected):
     return prefix + separator + re.sub(r'\balternatif\b', '', line, flags=re.I)
 
 
-def _final_json_analysis(reply):
+def _final_json_analysis(reply, *, readable_hold_caveats=False):
     """Project an authored final public summary into the established ABI."""
-    tail = _public_json_tail(reply, 'ANALYSIS')
+    tail = _public_json_tail(reply, 'ANALYSIS', readable_hold_caveats=readable_hold_caveats)
     if tail is None:
         return None
     value, prefix = tail
@@ -394,7 +484,7 @@ def _final_json_analysis(reply):
         raise ReplyIncomplete('NEUROBRO_JSON_SUMMARY_INVALID')
     direction = value['ARAH'].upper()
     selected = symbol(value['COIN'])
-    scope = _explanation_scope(prefix)
+    scope = _explanation_scope(prefix, analysis_hold=readable_hold_caveats and _analysis_hold_summary(value))
     # Retain the existing final-heading boundary: it may supersede older
     # scenarios, but a competing decision/level in this final scope cannot be
     # silently overridden by the machine-readable version of that decision.
@@ -443,13 +533,13 @@ def _final_json_analysis(reply):
         + '\n'.join(key + ': ' + levels[key] for key in ('ENTRY', 'TP', 'SL')))
 
 
-def analysis_coin_block(reply, requested):
-    summary = _final_json_analysis(reply)
+def analysis_coin_block(reply, requested, *, readable_hold_caveats=False):
+    summary = _final_json_analysis(reply, readable_hold_caveats=readable_hold_caveats)
     return coin_block(reply if summary is None else summary, requested)
 
 
-def parse_analysis_reply(reply, requested):
-    block = analysis_coin_block(reply, requested)
+def parse_analysis_reply(reply, requested, *, readable_hold_caveats=False):
+    block = analysis_coin_block(reply, requested, readable_hold_caveats=readable_hold_caveats)
     if _TECHNICAL.search(block):
         raise ReplyIncomplete('NEUROBRO_INPUT_UNREADABLE')
     block = _inline_summary_fields(block)
@@ -508,7 +598,7 @@ def _non_entry_direction_clause(clause):
                for part in re.split(r',\s*sedangkan\s+', clause, flags=re.I))
 
 
-def author_market_hold(reply, requested):
+def author_market_hold(reply, requested, *, readable_hold_caveats=False):
     """Prove a present authored HOLD without vetoing future market scenarios.
 
     Parsing still owns the current coin/final-summary, input and direction
@@ -519,20 +609,20 @@ def author_market_hold(reply, requested):
     if not isinstance(reply, str) or not isinstance(requested, str):
         return False
     try:
-        if parse_analysis_reply(reply, requested)['side'] != 'HOLD':
+        if parse_analysis_reply(reply, requested, readable_hold_caveats=readable_hold_caveats)['side'] != 'HOLD':
             return False
-        tail = _public_json_tail(reply, 'ANALYSIS')
+        tail = _public_json_tail(reply, 'ANALYSIS', readable_hold_caveats=readable_hold_caveats)
         if tail is not None:
             # JSON is another presentation of the authored decision, not
             # proof that contrary unlabelled prose can be discarded. Keep
             # ambiguous present direction cues with the existing semantic
             # review; clear HOLD and separate future reassessment stay final.
-            scope = _explanation_scope(tail[1])
+            scope = _explanation_scope(tail[1], analysis_hold=readable_hold_caveats and _analysis_hold_summary(tail[0]))
             for clause in re.split(r'[;|\n]|[.!?](?=\s|$)', scope):
                 if (_TRADE_SIDE.search(clause) and not _future_reassessment_clause(clause)
                         and not _non_entry_direction_clause(clause)):
                     return False
-        block = _inline_summary_fields(analysis_coin_block(reply, requested))
+        block = _inline_summary_fields(analysis_coin_block(reply, requested, readable_hold_caveats=readable_hold_caveats))
     except ReplyIncomplete:
         return False
     # A final coin-qualified summary is stronger than an earlier narrative
@@ -1143,7 +1233,8 @@ def parse_reply_for_payload(reply, payload):
         allowed = {'symbol', 'side', 'entry_price', 'limit_entry', 'stop_loss', 'take_profit', 'risk_reward'}
         if not {'symbol', 'side', 'stop_loss', 'take_profit', 'risk_reward'} <= fields <= allowed:
             raise ReplyIncomplete('NEUROBRO_SCHEMA_UNVERIFIED')
-        parsed = parse_analysis_reply(reply, (payload.get('context') or {}).get('symbol'))
+        parsed = parse_analysis_reply(reply, (payload.get('context') or {}).get('symbol'),
+            readable_hold_caveats=_is_top50_analysis(payload))
     output = {key: parsed[key] for key in required}
     # The real native HTTP encoder emits JSON numbers, and the worker restores
     # decimal values from their JSON lexemes. Never let a float silently shift

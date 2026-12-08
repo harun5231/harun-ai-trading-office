@@ -232,7 +232,13 @@ def _approval(proof,payload,context_sha,output,*,require_mini=False,sealed_final
             and (bool(question.strip()) if action=='CLARIFY' else question==''))
         if action=='CLARIFY':
             if review_top50:
-                return False  # A retained question isn't permission to close this coin.
+                from agent.neurobro_reply import (confirmed_readable_market_hold,
+                    generic_attachment_question)
+                # The original Mini CLARIFY receipt remains immutable.
+                # The exact authored, currently readable market HOLD wins
+                # only over the generic attachment question.
+                return (output['side']=='HOLD' and generic_attachment_question(question)
+                    and confirmed_readable_market_hold(final['text'],payload['context']['symbol']))
             # Mirror the existing native hook's clear_market_hold policy. The
             # actual Mini CLARIFY action/question remain immutable; a present
             # unconditional author HOLD needs no speculative sizing discussion.
@@ -240,6 +246,9 @@ def _approval(proof,payload,context_sha,output,*,require_mini=False,sealed_final
             return (output['side']=='HOLD' and not re.search(
                 r'\b(?:jika|apabila|bersyarat|alternatif|skenario)\b',
                 coin_block(final['text'],payload['context']['symbol']),re.I))
+        if review_top50 and output['side']=='HOLD' and action=='COMPLETE':
+            from agent.neurobro_reply import confirmed_readable_market_hold
+            return confirmed_readable_market_hold(final['text'],payload['context']['symbol'])
         need(action==('HOLD' if output['side']=='HOLD' else 'COMPLETE'),
             'NEUROBRO_DECISION_CONFLICT')
         return True
@@ -253,7 +262,7 @@ def _approval(proof,payload,context_sha,output,*,require_mini=False,sealed_final
 
 def validate_observation(provider,envelope,payload,created,*,now,retained=False,repair=False,
         require_approval=False,require_mini=False,sealed_final=False):
-    from agent.neurobro_reply import parse_reply_for_payload, ReplyIncomplete, _TECHNICAL
+    from agent.neurobro_reply import parse_reply_for_payload, ReplyIncomplete, analysis_input_unreadable
     need(type(envelope) is dict and envelope.get('kind')==KIND and envelope.get('operation_completed') is False
         and envelope.get('operation')==payload['operation'] and envelope.get('request_sha256')==payload['request_sha256'])
     proof=envelope.get('observation');raw=wire(proof)
@@ -314,7 +323,8 @@ def validate_observation(provider,envelope,payload,created,*,now,retained=False,
         if len(unique)==1:reviewed['rows'][index]['attachments']=list(next(iter(unique)))
     # Apply the parser to the ENTIRE current authored response as well as the
     # selected coin. A technical complaint cannot disappear behind its footer.
-    technical=_TECHNICAL.search(rows[-1]['text']) is not None
+    technical=analysis_input_unreadable(rows[-1]['text'],
+        readable_hold_caveats=_top50_mini_review(payload))
     output=None;reason='NEUROBRO_INPUT_UNREADABLE' if technical else None
     if not technical:
         # The shared browser projection emits JSON numbers. Re-enter the same
