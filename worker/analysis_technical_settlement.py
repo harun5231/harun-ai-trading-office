@@ -44,7 +44,7 @@ def _no_intent(db, operation):
                       (operation, operation)).fetchone() is None
 
 
-def _rank(db, cycle, operation, *, pending):
+def _rank(db, cycle, operation, *, pending, outcome=OUTCOME):
     operation_row = json.loads(cycle["data"])
     binding = operation_row.get("top50_rank")
     # After advancing, the same cycle row may hold a newer live rank.
@@ -72,22 +72,22 @@ def _rank(db, cycle, operation, *, pending):
     if pending or context["next_idx"] == n - 1:
         _assert(binding == expected and context["next_idx"] == n - 1)
     else:
-        _assert(context["next_idx"] >= n and context["outcomes"][key] == OUTCOME)
+        _assert(context["next_idx"] >= n and context["outcomes"][key] == outcome)
     return expected, anchor, context["next_idx"]
 
 
-def _validate_terminal_rows(db, operation, old, old_grant, committed):
+def _validate_terminal_rows(db, operation, old, old_grant, committed, *, state=STATE, grant_state=GRANT_STATE):
     cycle_id = old["robot_cycles"]["id"]
     current = _snapshot(db, operation, cycle_id)
     old_api = old["api_requests"]; old_job = old["robot_jobs"]; old_candidate = old["robot_candidates"]
-    new_candidate = (dict(old_candidate, failure_code=STATE) if old_candidate is not None else None)
-    _assert(current["api_requests"] == dict(old_api, state=STATE, failure_code=STATE)
+    new_candidate = (dict(old_candidate, failure_code=state) if old_candidate is not None else None)
+    _assert(current["api_requests"] == dict(old_api, state=state, failure_code=state)
              and current["robot_jobs"] == dict(old_job, state="REQUEST_REJECTED")
              and current["robot_candidates"] == new_candidate
              and current["research_browser_requests"] == old["research_browser_requests"]
              and current["research_browser_responses"] is None and _no_intent(db, operation)
              and _row(db, "analysis_continuation_grants", "grant_id", old_grant["grant_id"])
-                 == dict(old_grant, state=GRANT_STATE, updated=committed)
+                 == dict(old_grant, state=grant_state, updated=committed)
              and active_grant(db, operation) is None)
     return current
 
