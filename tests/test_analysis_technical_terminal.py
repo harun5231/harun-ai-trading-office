@@ -80,7 +80,7 @@ class TechnicalTerminalTests(unittest.TestCase):
             **{k:envelope[k] for k in ("capture_name","capture_sha256","observation_sha256")},
             readback_at=readback,first_idle_at=first_idle,idle_rechecked_at=recheck,
             exclusive_actor_read=True,activity="IDLE_NO_PENDING_SEND",admission=self.admitted,first_send=self.sent,stopped=stop)
-        return self.file(".technical-terminal.json",seal)
+        return self.file("." + envelope["capture_sha256"] + ".technical-terminal.json",seal)
 
     def test_nominal_multi_pair_correction_then_repeats_does_not_write(self):
         count=self.db.total_changes
@@ -116,7 +116,7 @@ class TechnicalTerminalTests(unittest.TestCase):
             with self.assertRaises(Review):
                 target.validate_technical_terminal(self.fx.provider,self.current,evidence,now=self.challenge)
         forged=self.evidence();forged["value"]["stopped"]["value"]["reply_sha256"]="0"*64
-        forged=self.file(".technical-terminal.json",forged["value"])
+        forged=self.file("." + self.current["capture_sha256"] + ".technical-terminal.json",forged["value"])
         with self.assertRaises(Review):
             target.validate_technical_terminal(self.fx.provider,self.current,forged,now=self.challenge)
 
