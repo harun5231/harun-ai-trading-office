@@ -731,6 +731,8 @@ def observe(actor, delegated, value):
     terminal_ui=None
     analysis_terminal_ui=None
     posted_history = False
+    observed_technical_idle = None
+    technical_result = None
     with room.lock:
         try:
             raw.operation_deadline = raw.clock() + 25
@@ -1084,6 +1086,12 @@ def observe(actor, delegated, value):
                         and scope.get('verified')is True and scope.get('reply_complete')is True):
                     _seal_sent_room(actor,room,raw,payload,capture,snapshot,screening=screening)
             _gate(actor); capture['stage'] = 'OBSERVED_WITHOUT_COMPLETION'
+            if generic and not screening:
+                from .native_analysis_technical import read_idle_custody
+                try:
+                    observed_technical_idle=read_idle_custody(actor,room,raw,native,_project_operation(capture),payload)
+                except (KeyError,TypeError,ValueError,OSError):
+                    observed_technical_idle=None
         except BaseException as error:
             reason = str(error)
             capture['errors'].append(dict(exception_class=type(error).__name__,
@@ -1130,6 +1138,17 @@ def observe(actor, delegated, value):
                 capture['continuation_not_sent_error'] = dict(exception_class=type(error).__name__,
                     reason=code if re.fullmatch('[A-Z][A-Z0-9_]{0,119}',code) else None)
         saved = _save(room.store.root, capture)
+        if observed_technical_idle is not None and not capture['errors']:
+            from .native_analysis_technical import terminal_from_idle
+            technical_result=_observation_result(capture,saved,generic=True)
+            try:
+                terminal=terminal_from_idle(actor,room,technical_result['observation'],technical_result,payload,observed_technical_idle)
+            except (KeyError,TypeError,ValueError,OSError):
+                terminal=None
+            if terminal is not None:
+                supported={**technical_result,'technical_terminal_receipt':terminal}
+                if len(canonical(supported))<=690000:
+                    technical_result=supported
         if screening:
             from .native_received_screening import retain_ended_capture
             try:
@@ -1143,7 +1162,7 @@ def observe(actor, delegated, value):
                 claim_history_search(room.store.root, payload, progress['started_at'], target_observed=True)
             except (OSError, ValueError):
                 pass  # The immutable observed result already exists.
-    return _observation_result(capture, saved, generic=generic)
+    return technical_result if technical_result is not None else _observation_result(capture, saved, generic=generic)
 
 
 def _observation_result(capture, saved, *, generic):
