@@ -184,9 +184,9 @@ def _top50_mini_review(payload):
         and payload.get('prompt') == prompt(symbol))
 
 
-def _approval(proof,payload,context_sha,output,*,require_mini=False):
+def _approval(proof,payload,context_sha,output,*,require_mini=False,sealed_final=False):
     """Keep any real current Mini decision, or prove a final author HOLD."""
-    review_top50 = _top50_mini_review(payload)
+    review_top50 = not sealed_final and _top50_mini_review(payload)
     result_fields={'schema_version','ok','request_id','conversation_id','phase','reply_sha256',
         'authority','trading_authority','decision','needs_followup','reason'}
     final=proof['rows'][-1];reply_sha=sha(final['text'])
@@ -252,7 +252,7 @@ def _approval(proof,payload,context_sha,output,*,require_mini=False):
 
 
 def validate_observation(provider,envelope,payload,created,*,now,retained=False,repair=False,
-        require_approval=False,require_mini=False):
+        require_approval=False,require_mini=False,sealed_final=False):
     from agent.neurobro_reply import parse_reply_for_payload, ReplyIncomplete, _TECHNICAL
     need(type(envelope) is dict and envelope.get('kind')==KIND and envelope.get('operation_completed') is False
         and envelope.get('operation')==payload['operation'] and envelope.get('request_sha256')==payload['request_sha256'])
@@ -343,7 +343,8 @@ def validate_observation(provider,envelope,payload,created,*,now,retained=False,
     need(not technical,'NEUROBRO_INPUT_UNREADABLE')
     need(reason is None,reason)
     setup(output,payload['context']['symbol'],require_declared_rr=False,require_gross_rr=False)
-    approved=_approval(reviewed,payload,context_sha,output,require_mini=require_mini)
+    approved=_approval(reviewed,payload,context_sha,output,require_mini=require_mini,
+        sealed_final=sealed_final and retained and output['side']=='HOLD')
     need(approved or stale and not (require_approval or require_mini or _top50_mini_review(payload)),
         'ANALYSIS_MINI_APPROVAL_NOT_RETAINED')
     result={key:payload[key] for key in ('operation','marker','request_sha256')}
@@ -881,7 +882,9 @@ def _resumable_cached_analysis(provider,operation,*,now):
         and data['queue'].count(symbol)==1 and type(data.get('seen')) is list and symbol not in data['seen'])
     payload={**body,'request_sha256':request_hash};proof=json.loads(journal['proof'])
     result,received,stale=validate_observation(provider,proof,payload,api['created'],
-        now=journal['created'],retained=True)
+        now=journal['created'],retained=True,sealed_final=True)
+    # Compatibility here is only for a no-order result whose native receipt,
+    # COMPLETE API response and RESUME_CACHED journal are already persisted.
     need(not stale and canonical_output(result['output'],body['output_schema'])==api['output']
         and result['assistant_text']==receipt['assistant_text']
         and sha(receipt['assistant_text'])==receipt['assistant_sha256']
