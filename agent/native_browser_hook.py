@@ -21,7 +21,8 @@ from .native_file_upload import NativeDataFileDelivery, enabled as data_file_mod
 from .native_data_files import final_json_prompt
 from .neurobro_reply import (ReplyIncomplete, parse_reply_for_payload,
                             screening_interpretation, author_market_hold, screening_excluded_followup,
-                            screening_clarification_question)
+                            screening_clarification_question, confirmed_readable_market_hold,
+                            generic_attachment_question)
 from .llm import web_prompt_allowed
 
 
@@ -34,6 +35,10 @@ OWNER_DIALOGUE_TIMEOUT_SECONDS = 900
 
 # Request only after an observed author reply needs its final setup clarified.
 # No price examples: executable values must be supplied by Neurobro itself.
+_SNAPSHOT_UTC_CLARIFICATION = (
+    'Sebutkan timestamp UTC dan candle tertutup terakhir yang benar-benar cocok '
+    'antara chart dan CSV untuk masing-masing timeframe, serta bagian yang belum tervalidasi.')
+
 FINAL_SETUP_JSON_REQUEST = (
     'Jika keputusanmu sudah final, balas JSON singkat: COIN, ARAH, ENTRY, TP, SL. '
     'ARAH LONG/SHORT/HOLD; untuk HOLD harga null.')
@@ -606,6 +611,8 @@ class DelegatedDOMBridge:
             phase = _phase(payload, required)
             # For Top 50 a parsed HOLD is evidence, not permission to skip Mini.
             # Historical non-Top-50 operations retain their previous behavior.
+            readable_market_hold = (review_top50 and phase == 'ANALYSIS'
+                and confirmed_readable_market_hold(answer, (payload.get('context') or {}).get('symbol')))
             terminal_market_hold = (not review_top50 and phase == 'ANALYSIS'
                 and author_market_hold(answer, (payload.get('context') or {}).get('symbol')))
             if terminal_market_hold:
@@ -705,7 +712,7 @@ class DelegatedDOMBridge:
                     parsed_setup = phase == 'ANALYSIS' and parsed.get('side') in ('LONG','SHORT')
                 except (ReplyIncomplete,KeyError):
                     progress_guard = True
-                if progress_guard:
+                if progress_guard and not readable_market_hold:
                     from .native_analysis_receipt import refuse_reviewed_no_progress
                     def render_prior(question):
                         from .native_analysis_receipt import question_was_answered
@@ -741,8 +748,28 @@ class DelegatedDOMBridge:
                     payload, request, self.bridge.page.url)
                 validate_request(request, now=self.wall_clock())
                 receipt_turns = request['conversation_context']['turns']
+            retained_hold_review = None
+            if readable_market_hold and self.daily_room is not None:
+                # Reuse only an existing receipt for this same native
+                # transcript, room, source context, reply and exact request.
+                from .native_analysis_receipt import read_reviews
+                matching = [entry['value'] for entry in read_reviews(self.daily_room.store.root, payload)
+                    if entry['value'].get('request_id') == request['request_id']]
+                if matching:
+                    if len(matching) != 1:
+                        unknown()
+                    retained_hold_review = matching[0]
+                    if (retained_hold_review.get('context_sha256') != _digest(active_context)
+                            or retained_hold_review.get('transcript_sha256') != _digest(observed_turns)
+                            or not 0 < retained_hold_review.get('observed_at', 0) <= self.wall_clock()
+                            or {key:value for key,value in retained_hold_review['request'].items()
+                                if key != 'deadline_epoch'} != {key:value for key,value in request.items()
+                                if key != 'deadline_epoch'}):
+                        unknown()
             stored=self.client.completed_screening(request)if lookup else None
-            if stored is not None:
+            if retained_hold_review is not None:
+                response=validate_result(retained_hold_review['response'],request)
+            elif stored is not None:
                 response=validate_result(stored['result'],request);model_operation=stored['operation']
             else:
                 if claim is not None:
@@ -758,8 +785,9 @@ class DelegatedDOMBridge:
             gate()
             if transcript() != observed_turns:
                 unknown()
-            sealed_review=None
-            if phase in ('ANALYSIS','SCREENING','PENDING_REVIEW') and self.daily_room is not None:
+            sealed_review=retained_hold_review
+            if (sealed_review is None and phase in ('ANALYSIS','SCREENING','PENDING_REVIEW')
+                    and self.daily_room is not None):
                 # Persist the actual accepted dialogue result before native
                 # final polling can be interrupted. Never synthesize approval
                 # while later recovering an uncertain browser outcome.
@@ -847,7 +875,7 @@ class DelegatedDOMBridge:
             if complete and natural_parsed and phase == 'ANALYSIS' and (
                     action == 'HOLD' and output.get('side') != 'HOLD'
                     or action == 'COMPLETE' and output.get('side') == 'HOLD'
-                        and not terminal_market_hold):
+                        and not (terminal_market_hold or readable_market_hold)):
                 complete, output, parse_error = False, None, 'NEUROBRO_DECISION_CONFLICT'
             if (complete and natural_parsed and phase == 'PENDING_REVIEW'
                     and action in {'TAHAN', 'BATALKAN'} and action != output.get('decision')):
@@ -872,12 +900,18 @@ class DelegatedDOMBridge:
                     if parse_error == 'NEUROBRO_INPUT_UNREADABLE' else
                     'Ringkas COIN dan keputusan TAHAN/BATALKAN untuk order ini.'
                     if phase == 'PENDING_REVIEW' else FINAL_SETUP_JSON_REQUEST)
+                if (review_top50 and phase == 'ANALYSIS' and parse_error == 'NEUROBRO_INPUT_UNREADABLE'
+                        and re.search(r'\b(?:tidak|belum)\s+ada\s+data\s+lampiran\s+yang\s+tervalidasi\b',
+                                      answer, re.I)
+                        and re.search(r'\b(?:acuan|snapshot)\s+\d{2}:\d{2}\s+UTC\b',answer,re.I)):
+                    required_question = _SNAPSHOT_UTC_CLARIFICATION
             legacy_complete = complete and self.prompt_cache is None and not natural_parsed and parse_error not in {
                 'NEUROBRO_INPUT_UNREADABLE', 'NEUROBRO_DECISION_CONFLICT', 'NEUROBRO_SETUP_CONDITIONAL'} and (
                     phase != 'ANALYSIS' or output.get('side') == 'HOLD')
             clear_market_hold = (phase == 'ANALYSIS' and natural_parsed and complete
                 and parse_error is None and output.get('side') == 'HOLD'
-                and terminal_market_hold)
+                and (terminal_market_hold or (readable_market_hold and action == 'CLARIFY'
+                     and generic_attachment_question(response['decision']['question']))))
             # A clear author market HOLD ends this coin's analysis. Keep the
             # actual Mini CLARIFY receipt intact; future setup/size questions
             # cannot turn Neurobro's present no-entry decision into a debate.
@@ -924,6 +958,11 @@ class DelegatedDOMBridge:
                             'dalam bentuk COIN: simbol USDT Perpetual.')
             if phase == 'SCREENING':
                 question = final_json_prompt(payload, question)
+            if (review_top50 and generic_attachment_question(question)
+                    and any(generic_attachment_question(row.get('text')) for row in observed_turns[2::2])):
+                # Formatting, markers or refreshed file receipts cannot make
+                # this already-answered generic prompt productive after restart.
+                raise ReplyIncomplete('NEUROBRO_CLARIFICATION_NO_PROGRESS')
             if review_top50 and any(row.get('text') == question or
                     row.get('text', '').startswith(question + '\n') for row in observed_turns[2::2]):
                 raise ReplyIncomplete('NEUROBRO_CLARIFICATION_NO_PROGRESS')
