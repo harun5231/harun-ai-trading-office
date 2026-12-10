@@ -165,6 +165,16 @@ class MiniUnknownSettlementTests(unittest.TestCase):
         reviewed['transcript_sha256'] = 'e'*64
         self.assertFalse(target._current_review(proof, self.grant))
 
+    def test_owner_risk_can_change_while_the_noexec_observation_is_pending(self):
+        self.db.execute("UPDATE robot_settings SET risk='7' WHERE id=1")
+        self.assertEqual(self.observe(self.capture(NOW+910, 'a'), NOW+912), 'WAITING')
+        self.db.execute("UPDATE robot_settings SET risk='9' WHERE id=1")
+        self.assertEqual(self.observe(self.capture(NOW+958, 'b'), NOW+960), 'SETTLED')
+        self.assertEqual(tuple(self.db.execute('SELECT enabled,risk FROM robot_settings').fetchone()), (1, '9'))
+        journal = self.db.execute('SELECT preimage FROM analysis_response_recoveries').fetchone()
+        self.assertEqual(json.loads(journal['preimage'])['robot_settings']['risk'], '9')
+        self.assertEqual(technical_terminal_outcome(self.provider, self.binding), OUTCOME)
+
 
 if __name__ == '__main__':
     unittest.main()

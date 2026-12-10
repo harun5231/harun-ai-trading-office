@@ -56,7 +56,6 @@ def _state(provider, row, payload, audit):
             and before['robot_cycles'] == json.loads(row['admitted_cycle'])
             and before['research_browser_requests'] == original['research_browser_requests']
             and before['robot_candidates'] == original['robot_candidates']
-            and before['robot_settings'] == original['robot_settings']
             and before['robot_settings']['enabled'] == 1
             and before['research_browser_responses'] is None and _no_intent(db, operation))
     binding, anchor, _ = _rank(db, before['robot_cycles'], operation, pending=True)
