@@ -75,7 +75,7 @@ jobs:
           assert re.fullmatch(r'[0-9a-f]{40}',os.environ['SOURCE_COMMIT'])
           assert re.fullmatch(r'[0-9a-f]{64}',os.environ['CONTRACT_SHA'])
           assert re.fullmatch(r'[0-9a-f]{64}',os.environ['DIALOGUE_SHA'])
-          assert os.environ['DIALOGUE_SHA']=='2404e57a74474bab55fec3c0abeb2d33fc7f530f8ac8e59acc93bde476af4869'
+          assert os.environ['DIALOGUE_SHA']=='97673aa1c2862c994005388b3f19c519be85e266af0f6af8754ac065a8daca4d'
           assert os.environ['LLM_SHA']=='730e242b878c14c86582449af72f36cee315ba31a256650fd88292f855f6e33b'
           assert os.environ['PROMPT_SHA']=='419ce2902b2c10bece30182a4347ce749e2f386bcd13f273de110baa603186aa'
           with open('dialogue-agent-image.json','w') as output:

@@ -20,8 +20,8 @@ BASE_SHA256 = '4700ad77d5e7d05857d3eb1bc8f14c5d3cb3731e36fbbec80025a378b9c42ca7'
 UTC_PATCH = 'b06fdf08abee9feeedc686f5ef5b25aa717ea03f'
 UTC_SOURCE_SHA256 = '8ff6f3d25a4dc72c644b101205620196b4f6c202b0e32af947fbd1cc948fbcde'
 V5_SOURCE_SHA256 = 'de20014917614a913b24a61b13ad1dcdb2eac6b74d92806d972f5c31c10c86aa'
-SOURCE_SHA256 = '2404e57a74474bab55fec3c0abeb2d33fc7f530f8ac8e59acc93bde476af4869'
-CANONICAL_SERVICE_SHA256 = '9418053bec5303355b5dc8b4a5e40558f14ec64b95cc26c7b40f625533ece83b'
+SOURCE_SHA256 = '97673aa1c2862c994005388b3f19c519be85e266af0f6af8754ac065a8daca4d'
+CANONICAL_SERVICE_SHA256 = 'bfaaa3833fa2afa0b2ef5dd7dbdde1c6eb9951248ef9f08152f980d5596e712d'
 PROMPT_SOURCE_SHA256 = '419ce2902b2c10bece30182a4347ce749e2f386bcd13f273de110baa603186aa'
 GENERATED = Path('deploy/.mini-dialogue-runtime/agent/dialogue_service.py')
 GENERATED_LLM = Path('deploy/.mini-dialogue-runtime/agent/llm.py')
@@ -170,6 +170,26 @@ def build_v5_source(root=ROOT):
     return raw
 
 
+def apply_reviewed_analysis_guards(source, reviewed):
+    names = ('_number_values', '_without_discussion_structure', 'prepare_analysis_decision')
+    changes = {node.name: ast.get_source_segment(reviewed, node) for node in ast.parse(reviewed).body
+               if isinstance(node, ast.FunctionDef) and node.name in names}
+    if set(changes) != set(names):
+        raise ValueError('MINI_ANALYSIS_GUARDS_UNVERIFIED')
+    for name in names[:2]:
+        nodes = [node for node in ast.parse(source).body
+                 if isinstance(node, ast.FunctionDef) and node.name == name]
+        if len(nodes) != 1:
+            raise ValueError('MINI_ANALYSIS_GUARD_PREIMAGE_UNVERIFIED')
+        source = source.replace(ast.get_source_segment(source, nodes[0]), changes[name], 1)
+    insert = 'def validate_result(value, request):'
+    execute = "                value = validate_decision({'action':decision.action,"
+    if source.count(insert) != 1 or source.count(execute) != 1:
+        raise ValueError('MINI_ANALYSIS_GUARD_CALLER_UNVERIFIED')
+    source = source.replace(insert, changes['prepare_analysis_decision'] + '\n\n\n' + insert, 1)
+    return source.replace(execute, execute.replace('validate_decision', 'prepare_analysis_decision'), 1)
+
+
 def apply_context_privacy_policy(raw,root=ROOT):
     if sha256(raw)!=V5_SOURCE_SHA256:
         raise ValueError('MINI_V6_PARENT_CHANGED')
@@ -181,7 +201,7 @@ def apply_context_privacy_policy(raw,root=ROOT):
     names=('validate_conversation_context','dialogue_operation_memo','dialogue_model_history','compose_recovery_payload')
     if any(name not in functions for name in names):raise ValueError('MINI_V6_HELPERS_CHANGED')
     source=source.replace('def validate_request(', '\n\n'.join(functions[name]for name in names)+'\n\n\ndef validate_request(',1)
-    for name in('validate_request','validate_decision','validate_web_question','_without_discussion_structure'):
+    for name in('validate_request','validate_decision','validate_web_question'):
         nodes=[node for node in ast.parse(source).body if isinstance(node,ast.FunctionDef)and node.name==name]
         if len(nodes)!=1:raise ValueError('MINI_V6_VALIDATOR_TARGET_CHANGED')
         source=source.replace(ast.get_source_segment(source,nodes[0]),functions[name],1)
@@ -214,7 +234,7 @@ def apply_context_privacy_policy(raw,root=ROOT):
         source=source.replace(before,after,1)
     if any(isinstance(node,ast.ImportFrom)and 'hermes'in(node.module or'')for node in ast.parse(source).body):
         raise ValueError('MINI_HERMES_IMPORT_REFUSED')
-    return source.encode()
+    return apply_reviewed_analysis_guards(source, current).encode()
 
 
 def build_source(root=ROOT):
