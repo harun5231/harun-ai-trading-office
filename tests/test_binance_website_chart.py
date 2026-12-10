@@ -136,6 +136,8 @@ class WebsiteCaptureFixtureTests(unittest.TestCase):
         self.snapshot=convert_native_market_context(self.native_context,now=NOW)
         self.context=SimpleNamespace(pages=[]);self.calls=[];self.frame='15m';self.hover_x=1200
         self.empty_indicator_reads=0;self.configure_ok=True
+        self.capture_clock = 10
+        self.document_delay = 0
         def chunk(kind,data):return struct.pack('>I',len(data))+kind+data+struct.pack('>I',binascii.crc32(kind+data)&0xffffffff)
         scan=(b'\0'+bytes((12,20,30))*1920)*1080
         self.png=(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',1920,1080,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(scan))+chunk(b'IEND',b''))
@@ -158,7 +160,11 @@ class WebsiteCaptureFixtureTests(unittest.TestCase):
             self.calls.append(method)
             if method=='new_page':
                 page=SimpleNamespace(context=self.context);self.context.pages.append(page);return page
-            if method=='goto':return {'status':200,'url':url_for(args[0])}
+            if method=='goto':
+                if self.capture_clock + self.document_delay >= deadline:
+                    raise TimeoutError('public document did not reach DOMContentLoaded in time')
+                self.capture_clock += self.document_delay
+                return {'status':200,'url':url_for(args[0])}
             if method=='observe':
                 opened=None
                 if self.hover_x<25:
@@ -174,7 +180,8 @@ class WebsiteCaptureFixtureTests(unittest.TestCase):
             return None
         self.capture_now = NOW+1
         self.capture=install_website_capture(self.namespace,expected_source=SOURCE,expected_capture=original,
-            images_key='paths',phase_map={p:p for p in PHASES},rpc=rpc,monotonic=lambda:10,wall_clock=lambda:self.capture_now)
+            images_key='paths',phase_map={p:p for p in PHASES},rpc=rpc,
+            monotonic=lambda:self.capture_clock,wall_clock=lambda:self.capture_now)
 
     def tearDown(self):self.directory.cleanup()
 
@@ -224,6 +231,19 @@ class WebsiteCaptureFixtureTests(unittest.TestCase):
         self.assertEqual(self.calls.count('new_page'),1)
         self.assertEqual(self.calls.count('configure_volume_only'),2)
         self.assertIn('dismiss_tour',self.calls)
+
+    def test_slow_document_uses_navigation_budget_without_extending_capture_deadline(self):
+        self.document_delay = 12
+        with self.assertRaises(self.namespace['ChartUnavailable']):
+            self.capture(self.context, self.native_context, 'SHORT_DEADLINE', 'a' * 64,
+                         archive_root=self.root, deadline=26)
+        self.assertNotIn('screenshot', self.calls)
+        self.assertEqual(self.context.pages, [])
+        result = self.capture(self.context, self.native_context, 'SLOW_DOCUMENT', 'b' * 64,
+                              archive_root=self.root, deadline=80)
+        self.assertEqual([row['timeframe'] for row in result['evidence']], ['15m', '1h'])
+        self.assertEqual(self.capture_clock, 22)
+        self.assertEqual(self.context.pages, [])
 
     def test_failed_official_indicator_configuration_never_archives_a_chart(self):
         self.configure_ok=False

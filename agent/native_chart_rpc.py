@@ -16,7 +16,7 @@ import re
 import struct
 import time
 
-from .native_chart_capture import IMAGE_READY, VIEWPORT, _html
+from .native_chart_capture import IMAGE_READY, VIEWPORT, WEBSITE_NAVIGATION_SECONDS, _html
 
 
 class NativeChartRPCUnavailable(ValueError):
@@ -190,7 +190,8 @@ def make_website_rpc(*, expected_playwright_version, monotonic=time.monotonic):
               and method in methods and not kwargs)
         kind, impl_kind = (BrowserContext, ImplContext) if method == 'new_page' else (Page, ImplPage)
         _need(type(resource) is kind and type(resource._impl_obj) is impl_kind)
-        remaining = min(10.0, deadline-now)
+        budget = WEBSITE_NAVIGATION_SECONDS if method == 'goto' else 10.0
+        remaining = min(budget, deadline-now)
         impl = resource._impl_obj
 
         async def action():

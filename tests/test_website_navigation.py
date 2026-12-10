@@ -2,6 +2,7 @@
 import asyncio
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from agent import native_chart_rpc as rpc
 
 URL = 'https://www.binance.com/en/futures/BTCUSDT'
@@ -73,6 +74,41 @@ class WebsiteNavigationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(rpc.NativeChartRPCUnavailable):
             await rpc.navigate_website(page, URL, timeout_ms=100)
         self.assertEqual(page.listeners, [])
+
+
+class WebsiteNavigationRPCBudgetTests(unittest.TestCase):
+    def test_rpc_allows_slow_main_document_but_honors_shorter_deadline(self):
+        try:
+            from playwright import sync_api
+            from playwright._impl import _page
+        except ImportError:
+            self.skipTest('Playwright SDK is required for its RPC adapter')
+
+        class SlowDocument(Page):
+            async def wait_for_load_state(self, state, timeout):
+                if timeout < 12_000:
+                    raise TimeoutError('public document did not reach DOMContentLoaded in time')
+                await super().wait_for_load_state(state, timeout)
+
+        class SyncPage:
+            def __init__(self, impl):
+                self._impl_obj = impl
+
+            def _sync(self, coro):
+                return asyncio.run(coro)
+
+        with patch.object(sync_api, 'Page', SyncPage), patch.object(_page, 'Page', SlowDocument), \
+                patch.object(rpc, 'version', return_value='1.2.3'):
+            website = rpc.make_website_rpc(expected_playwright_version='1.2.3', monotonic=lambda: 10)
+            ready = SlowDocument([(200, URL, True)])
+            self.assertEqual(website(SyncPage(ready), 'goto', 80, 'BTCUSDT'), {'status': 200, 'url': URL})
+            self.assertTrue(ready.loaded)
+            self.assertEqual(ready.listeners, [])
+            short = SlowDocument([(200, URL, True)])
+            with self.assertRaises(TimeoutError):
+                website(SyncPage(short), 'goto', 21, 'BTCUSDT')
+            self.assertFalse(short.loaded)
+            self.assertEqual(short.listeners, [])
 
 
 if __name__ == '__main__':
