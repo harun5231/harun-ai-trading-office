@@ -10,12 +10,14 @@ import os
 import re
 import secrets
 import time
+from datetime import datetime
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 from .native_daily_room import identities
 from .native_analysis_technical import descriptor_file, marked_attempt
 from .native_received_analysis import _gate, _project_operation, native_digest, text_sha
-from .neurobro_reply import analysis_input_unreadable
+from .neurobro_reply import analysis_input_unreadable, confirmed_readable_market_hold
 
 KIND = 'NATIVE_ANALYSIS_CONTINUATION_UNKNOWN_IDLE_V1'
 FENCE = 'NATIVE_ANALYSIS_CONTINUATION_UNKNOWN_IDLE_PAIR_V1'
@@ -23,6 +25,7 @@ PROCESS_EPOCH = secrets.token_hex(32)
 IDLE_MIN = 45
 FRESH_MAX = 35
 SHA = re.compile(r'[a-f0-9]{64}')
+WIB = ZoneInfo('Asia/Jakarta')
 
 
 def _empty_owned_composer(raw):
@@ -93,10 +96,21 @@ def idle_candidate(actor, room, raw, capture, payload):
     # author response always takes ordinary recovery, even if it is later stale.
     if scope.get('verified')is True and scope.get('reply_complete')is True:
         return None
-    if (len(suffix)%2==0 and (suffix[-1].get('role')!='assistant'
-        or suffix[-1].get('complete')is not True
-        or not analysis_input_unreadable(suffix[-1]['text'],readable_hold_caveats=True))):
-        return None
+    if len(suffix)%2==0:
+        last=suffix[-1]
+        if last.get('role')!='assistant' or last.get('complete')is not True:
+            return None
+        if not analysis_input_unreadable(last['text'],readable_hold_caveats=True):
+            # An attributable result still goes through normal recovery. A
+            # same-coin readable HOLD behind an unverified old transcript can
+            # support only the native idle expiry, with UNKNOWN preserved.
+            observation_day=datetime.fromtimestamp(capture['observed_at'],WIB).date().isoformat()
+            if not (scope.get('verified')is False
+                and scope.get('reply_complete')is True
+                and scope.get('reason')=='OPERATION_TRANSCRIPT_UNVERIFIED'
+                and capture['room']['day']==payload['operation'][:10]<observation_day
+                and confirmed_readable_market_hold(last['text'],payload['operation'].rsplit(':',1)[-1])):
+                return None
     if any(r.get('role')!=('assistant' if i%2 else 'user') for i,r in enumerate(suffix)):
         return None
     # This matches user-post ordering and prohibits any other operation in
