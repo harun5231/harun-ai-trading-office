@@ -281,6 +281,16 @@ def question_was_answered(payload,turns,*,context,rendered_question,intents):
     return False
 
 
+def _posted_ranked_clarification(posted, question, symbol):
+    from .native_data_files import CONTEXT_SEPARATOR
+    attachment_footer = (
+        f'{symbol} — Binance Futures USDT Perpetual. '
+        'Lampiran: chart asli 1H/15M dan CSV masing-masing 200 candle tertutup. '
+        'Jika bahan belum terbaca, sebutkan bagian yang perlu diperbaiki.')
+    return type(posted) is str and (posted == question or posted.startswith((
+        question + CONTEXT_SEPARATOR, question + '\n\n' + attachment_footer + '\n\n')))
+
+
 def refuse_reviewed_no_progress(root,payload,turns,*,context,intents,render_question,conversation_id=None,
         parsed_setup=False):
     """Avoid another paid interpretation of a proven redundant clarification.
@@ -290,7 +300,9 @@ def refuse_reviewed_no_progress(root,payload,turns,*,context,intents,render_ques
     """
     from .dialogue_service import (DialogueError,validate_result,validate_conversation_context,
         validate_web_question)
+    from .native_data_files import _owner_top50
     phase,_,_=_phase_kind(payload)
+    ranked_analysis = phase == 'ANALYSIS' and _owner_top50(payload)
     reviews = read_reviews(root, payload)
     if (phase == 'SCREENING' and not reviews and not intents and len(turns) == 2
             and turns[0].get('role') == 'user' and turns[1].get('role') == 'assistant'
@@ -334,8 +346,18 @@ def refuse_reviewed_no_progress(root,payload,turns,*,context,intents,render_ques
             if not extends_prior and (prior is None or semantic(prior)!=semantic(turns)):continue
         try:question=validate_web_question(decision['question'],request)
         except DialogueError:continue  # Historical private questions are never new WEB authority.
-        rendered=render_question(question)
-        if question_was_answered(payload,turns,context=context,rendered_question=rendered,intents=intents):
+        if ranked_analysis:
+            # A matching turn has already passed its original Send checks.
+            # Check the posted bytes and intent without rendering old candles
+            # through the current market-data gate.
+            posted_questions = (row.get('text') for row in turns[::2])
+            answered = any(question_was_answered(payload,turns,context=context,
+                rendered_question=posted,intents=intents) for posted in posted_questions
+                if _posted_ranked_clarification(posted,question,context['symbol']))
+        else:
+            rendered=render_question(question)
+            answered = question_was_answered(payload,turns,context=context,rendered_question=rendered,intents=intents)
+        if answered:
             if not same and not extends_prior:
                 raise ValueError('NATIVE_DIALOGUE_REVIEW_LINEAGE_UNVERIFIED')
             raise ValueError('NEUROBRO_CLARIFICATION_NO_PROGRESS')
