@@ -32,7 +32,7 @@ V5_DISCUSSION_SOURCE = 'def _without_discussion_structure(question):\n    """Ign
 V5_DISCUSSION_SHA256 = 'bc9c9b2ca6921eef2bd7f99244fe72b9858943f2eb4c5c6899eb2f69bfb7c7fa'
 UNCHANGED_SOURCES = {
     'agent/memory.py': '0fc28cf527a27e653cd9992946afbbba14bb2ed276833c06d1f9e88634dfb272',
-    'agent/dialogue_client.py': 'cc92764d1dd1d82f199357747644dfa7ac1027bac8a5b4b46a1453047bebe0f1',
+    'agent/dialogue_client.py': '4b8bd10400fd5d6737eddcd66427e2f75c7481533af66b30d9b2d6a5bed76f7d',
     'agent/native_status_bridge.py': 'f6ad632038414188572d5de9a53c5d71ac2cd6d5cf7f08c559e6300787bede9c',
 }
 

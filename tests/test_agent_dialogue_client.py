@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +17,10 @@ from agent import dialogue_client as c
 from agent import dialogue_service as d
 from agent.llm import OpenAIDialogue
 from agent.memory import Memory
+from agent.native_analysis_receipt import digest, persist_review, prefix
+from agent import native_chart_followup as followup
+from agent.native_market_context import convert_native_market_context
+from tests.test_agent_closed_candles_200 import native_context_200
 
 
 def request(index=0):
@@ -23,6 +29,24 @@ def request(index=0):
         'conversation_id':'native-cycle:uds','phase':'SCREENING','reply':text,
         'reply_sha256':hashlib.sha256(text.encode()).hexdigest(),'market_context':None,
         'gate':{'robot_on':True,'native_dispatch_verified':True},'deadline_epoch':time.time()+80}
+
+
+def top50_review_request(reply='BTCUSDT. Perlu kejelasan kondisi chart sebelum keputusan.'):
+    now = time.time()
+    prompt = (Path(__file__).resolve().parents[1] / 'worker/top50_analysis_prompt.txt').read_text().strip()
+    payload = {'operation': '2026-12-10:robot-v9:0:analysis-v9:BTCUSDT', 'request_sha256': 'a' * 64,
+               'context': native_context_200(now), 'prompt': prompt.replace('[COIN]', 'BTCUSDT')}
+    turns = [{'role': 'user', 'id': 'user-a', 'text': 'Analisa BTCUSDT.', 'attachments': ['chart.png']},
+             {'role': 'assistant', 'id': 'assistant-a', 'text': reply, 'complete': True}]
+    value = dict(request(), phase='ANALYSIS', analysis_snapshot=True, reply=reply,
+                 reply_sha256=hashlib.sha256(reply.encode()).hexdigest(),
+                 conversation_id='neurobro:2026-12-10:0123456789abcdef0123456789abcdef',
+                 conversation_context={'native_operation': payload['operation'],
+                                       'native_request_sha256': payload['request_sha256'], 'turns': turns},
+                 market_context=convert_native_market_context(payload['context'], now=now))
+    value['request_id'] = digest(dict(operation=payload['operation'], request_sha256=payload['request_sha256'],
+        reply_sha256=value['reply_sha256'], phase=value['phase'], transcript_sha256=digest(turns)))
+    return payload, value, turns
 
 
 class DialogueClientTests(unittest.TestCase):
@@ -75,6 +99,103 @@ class DialogueClientTests(unittest.TestCase):
         self.assertEqual(len(self.calls),1)
         self.assertFalse(first['trading_authority'])
         self.assertEqual(stat.S_IMODE(self.socket.lstat().st_mode),0o660)
+
+    def seed_native_analysis_review(self):
+        payload, value, turns = top50_review_request()
+        research = self.base / 'profile' / 'research'
+        research.mkdir(mode=0o700, parents=True)
+        room = SimpleNamespace(store=SimpleNamespace(root=research), _connection=object(),
+                               _payload=payload, conversation_id=value['conversation_id'])
+        delegated = SimpleNamespace(daily_room=room, client=self.client)
+        with patch.object(followup, 'importlib', SimpleNamespace(import_module=lambda name: None)), \
+                patch.object(followup, 'ActorCharts'), \
+                patch('agent.native_browser_hook.install_native_bridge', return_value=delegated):
+            self.assertIs(followup.install_actor_bridge(object(), actor=object(), archive_root=research,
+                                                       expected_playwright_version='1.55.0'), delegated)
+
+        def clarify(model_request):
+            self.calls.append(model_request)
+            return {'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text',
+                'text': json.dumps({'action': 'CLARIFY', 'symbols': [],
+                                    'question': 'Apakah bahan chart dapat dibaca?'})}]}]}
+
+        self.engine.model.transport = clarify
+        result = self.client.request(value)
+        persist_review(research, payload, value, result, turns, context=payload['context'], observed_at=time.time())
+        return research, payload, value, result
+
+    def test_exact_native_analysis_review_bypasses_unavailable_mini_memo(self):
+        research, payload, value, result = self.seed_native_analysis_review()
+        self.memory.db.execute("UPDATE operations SET state='UNKNOWN', result=NULL WHERE operation_id=?",
+                               ('delegated-model:' + value['request_id'],))
+        plain = c.DialogueClient(self.socket, self.token, caller_uid=os.geteuid(), server_uid=os.geteuid())
+        fresh = dict(value, deadline_epoch=time.time() + 60)
+        with self.assertRaisesRegex(d.DialogueError, 'OPERATION_UNKNOWN'):
+            plain.request(fresh)
+        filename = research / (prefix(payload) + value['request_id'] + '.json')
+        before = filename.read_bytes()
+        with patch.object(c.socket, 'socket') as connection:
+            self.assertEqual(self.client.request(fresh), result)
+            connection.assert_not_called()
+        self.assertEqual(filename.read_bytes(), before)
+        self.assertEqual(len(self.calls), 1)
+        self.assertFalse(result['trading_authority'])
+
+    def test_native_review_different_answer_uses_transport_but_same_id_mismatch_fails_closed(self):
+        _, _, value, _ = self.seed_native_analysis_review()
+        changed = copy.deepcopy(value)
+        changed['market_context']['mark_price'] = '65001.125'
+        with patch.object(c.socket, 'socket') as connection:
+            with self.assertRaisesRegex(d.DialogueError, 'OPERATION_UNKNOWN'):
+                self.client.request(changed)
+            connection.assert_not_called()
+        _, fresh, _ = top50_review_request('BTCUSDT. Ulangi konteks chart yang terbaru.')
+        fresh['market_context'] = value['market_context']
+        self.assertNotEqual(fresh['request_id'], value['request_id'])
+        result = self.client.request(fresh)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(result['request_id'], fresh['request_id'])
+
+    def test_native_review_reuses_fresh_followup_with_same_author_text_and_distinct_transcript(self):
+        research, payload, value, _ = self.seed_native_analysis_review()
+        followup_request = copy.deepcopy(value)
+        turns = followup_request['conversation_context']['turns']
+        turns.extend([{'role': 'user', 'id': 'user-b', 'text': 'Apakah bahan chart dapat dibaca?'},
+                      {'role': 'assistant', 'id': 'assistant-b', 'text': value['reply'], 'complete': True}])
+        now = time.time()
+        followup_context = native_context_200(now)
+        followup_context['mark_price']['price'] = '65001.125'
+        followup_request['market_context'] = convert_native_market_context(followup_context, now=now)
+        followup_request['request_id'] = digest(dict(operation=payload['operation'], request_sha256=payload['request_sha256'],
+            reply_sha256=value['reply_sha256'], phase=value['phase'], transcript_sha256=digest(turns)))
+        self.assertNotEqual(followup_request['request_id'], value['request_id'])
+        actual = self.client.request(followup_request)
+        persist_review(research, payload, followup_request, actual, turns, context=followup_context, observed_at=time.time())
+        with patch.object(c.socket, 'socket') as connection:
+            self.assertEqual(self.client.request(dict(followup_request, deadline_epoch=time.time() + 60)), actual)
+            connection.assert_not_called()
+        self.assertEqual(len(self.calls), 2)
+
+    def test_native_review_requires_caller_and_immutable_positive_result(self):
+        research, payload, value, _ = self.seed_native_analysis_review()
+        filename = research / (prefix(payload) + value['request_id'] + '.json')
+        before = json.loads(filename.read_bytes())
+        with patch.object(c.socket, 'socket') as connection:
+            with patch.object(c.os, 'geteuid', return_value=os.geteuid() + 1):
+                with self.assertRaisesRegex(d.DialogueError, 'AUTHENTICATION_FAILED'):
+                    self.client.request(value)
+            bad = copy.deepcopy(before)
+            bad['response']['trading_authority'] = True
+            filename.write_text(d.canonical(bad))
+            with self.assertRaisesRegex(d.DialogueError, 'MODEL_RESULT_INVALID'):
+                self.client.request(value)
+            bad = copy.deepcopy(before)
+            bad['request']['conversation_context']['turns'][0]['attachments'] = []
+            filename.write_text(d.canonical(bad))
+            with self.assertRaisesRegex(d.DialogueError, 'OPERATION_UNKNOWN'):
+                self.client.request(value)
+            connection.assert_not_called()
+        self.assertEqual(len(self.calls), 1)
 
     def test_analysis_compose_avoids_paid_work_across_15m_and_hourly_cutoffs(self):
         from agent.native_market_context import convert_native_market_context
