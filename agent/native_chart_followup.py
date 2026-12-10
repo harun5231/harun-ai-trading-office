@@ -511,8 +511,18 @@ def install_actor_bridge(bridge, *, actor, archive_root, expected_playwright_ver
     charts = importlib.import_module(type(bridge).__module__.split('.')[0]+'.charts')
     callback = ActorCharts(actor, charts, archive_root=archive_root,
                            expected_playwright_version=expected_playwright_version)
-    return install_native_bridge(bridge, fresh_charts=callback,
+    delegated = install_native_bridge(bridge, fresh_charts=callback,
         followup_receipt=ReceiptStore(archive_root), archive_root=archive_root)
+    room = delegated.daily_room
+    need(room is not None and room.store.root == Path(archive_root))
+
+    def active_scope():
+        if room._connection is None:
+            return None
+        return room._payload, room.conversation_id
+
+    delegated.client.bind_native_analysis_receipts(archive_root, active_scope)
+    return delegated
 
 
 def verify_website_capture(charts, result, context, payload, *, archive_root, now, gate):

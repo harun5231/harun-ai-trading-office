@@ -1,5 +1,6 @@
 """Bounded UDS-only reasoning client; callers retain all dispatch authority."""
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -9,7 +10,7 @@ import time
 
 from .dialogue_service import (DialogueError, MAX_BODY, MAX_RESPONSE, PUBLIC_ERRORS,
     canonical, decode_json, need, peer_uid, private_secret, receive,
-    validate_request, validate_result, validate_screening_lookup_request,
+    validate_conversation_context, validate_request, validate_result, validate_screening_lookup_request,
     validate_screening_lookup_result, SCREENING_RECEIPT_LOOKUP)
 
 
@@ -22,6 +23,14 @@ class DialogueClient:
     def __init__(self, socket_path, token_file, *, caller_uid=10001, server_uid=10002):
         self.path,self.token_file = Path(socket_path),str(token_file)
         self.caller_uid,self.server_uid = caller_uid,server_uid
+        self._native_analysis_receipts = None
+
+    def bind_native_analysis_receipts(self, archive_root, active_scope):
+        """Bind read-only review reuse to this browser actor's active room."""
+        root = Path(archive_root)
+        need(self._native_analysis_receipts is None and root.is_absolute() and callable(active_scope),
+             'DIALOGUE_AUTHENTICATION_FAILED')
+        self._native_analysis_receipts = root, active_scope
 
     def request(self, value):
         try:
@@ -49,6 +58,59 @@ class DialogueClient:
         except (OSError,ValueError,UnicodeError,TypeError,RecursionError):
             raise DialogueError('DIALOGUE_UNAVAILABLE') from None
 
+    def _completed_native_analysis(self, request):
+        if self._native_analysis_receipts is None or request.get('analysis_snapshot') is not True:
+            return None
+        from .native_analysis_receipt import KIND, MAX_REVIEW_BYTES, digest, prefix
+        from .native_chart_followup import _directory, _private_file
+        from .native_data_files import _owner_top50
+
+        root, active_scope = self._native_analysis_receipts
+        active = active_scope()
+        need(type(active) is tuple and len(active) == 2, 'DIALOGUE_OPERATION_UNKNOWN')
+        payload, room = active
+        context = request['conversation_context']
+        identity = {'operation': context['native_operation'], 'request_sha256': context['native_request_sha256']}
+        need(type(payload) is dict and _owner_top50(payload) and room == request['conversation_id']
+             and all(payload.get(key) == expected for key, expected in identity.items()), 'DIALOGUE_OPERATION_UNKNOWN')
+        turns = validate_conversation_context(request)
+        transcript = digest(turns)
+        expected_id = digest(dict(identity, reply_sha256=request['reply_sha256'],
+                                 phase=request['phase'], transcript_sha256=transcript))
+        need(expected_id == request['request_id'], 'DIALOGUE_OPERATION_ID_MISMATCH')
+        name = prefix(payload) + expected_id + '.json'
+        directory = _directory(root)
+        try:
+            try:
+                os.stat(name, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                return None
+            raw = _private_file(directory, name, MAX_REVIEW_BYTES)
+        finally:
+            os.close(directory)
+        receipt = json.loads(raw)
+        bindings = dict(identity, schema_version=1, kind=KIND, payload_sha256=digest(payload),
+                        request_id=expected_id, reply_sha256=request['reply_sha256'], transcript_sha256=transcript,
+                        conversation_id=room, phase='ANALYSIS')
+        need(type(receipt) is dict and canonical(receipt).encode() == raw and set(receipt) == bindings.keys() | {
+                'request', 'response', 'observed_at', 'context_sha256'}
+             and all(type(receipt[key]) is type(value) and receipt[key] == value for key, value in bindings.items()),
+             'DIALOGUE_OPERATION_UNKNOWN')
+        old_request = receipt['request']
+        observed = receipt['observed_at']
+        context_sha = receipt['context_sha256']
+        need(type(observed) in (int, float) and 0 < observed <= time.time()
+             and type(context_sha) is str and re.fullmatch(r'[a-f0-9]{64}', context_sha)
+             and (len(turns) != 2 or context_sha == digest(payload['context']))
+             and type(old_request) is dict and set(old_request) == set(request)
+             and type(old_request.get('deadline_epoch')) in (int, float)
+             and math.isfinite(old_request['deadline_epoch']) and 0 < old_request['deadline_epoch'] <= observed + 90
+             and canonical({key: value for key, value in old_request.items() if key != 'deadline_epoch'})
+                 == canonical({key: value for key, value in request.items() if key != 'deadline_epoch'}),
+             'DIALOGUE_OPERATION_UNKNOWN')
+        validate_request(request)
+        return validate_result(receipt['response'], request)
+
     def _request(self, value, *, screening_lookup=False):
         value = validate_request(decode_json(canonical(value).encode()))
         if value['phase'] == 'COMPOSE_ANALYSIS':
@@ -64,6 +126,10 @@ class DialogueClient:
         if screening_lookup:
             validate_screening_lookup_request(value)
         need(os.geteuid() == self.caller_uid, 'DIALOGUE_AUTHENTICATION_FAILED')
+        if not screening_lookup:
+            completed = self._completed_native_analysis(value)
+            if completed is not None:
+                return completed
         path = self.path
         need(path.is_absolute(), 'DIALOGUE_AUTHENTICATION_FAILED')
         for parent in path.parents:
