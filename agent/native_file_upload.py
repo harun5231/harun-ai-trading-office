@@ -215,10 +215,11 @@ def recover_interrupted_png_upload(bridge, native, payload):
 
 
 class NativeDataFileDelivery:
-    def __init__(self, bridge, native, gate, *, wall_clock=time.time, archive_root=None):
+    def __init__(self, bridge, native, gate, *, wall_clock=time.time, archive_root=None, retain_review_context=False):
         self.bridge, self.native, self.gate = bridge, native, gate
         self.wall_clock = wall_clock
         self.archive_root = archive_root
+        self.retain_review_context = retain_review_context
         self.original_upload = bridge._upload
         self.original_answer = bridge._answer
         reader = getattr(bridge, '_harun_file_turn_reader', None)
@@ -405,7 +406,7 @@ class NativeDataFileDelivery:
                 if is_analysis(payload):
                     record['prepared_material_receipt'] = retain_prepared(self.archive_root, payload,
                         bound, list(self.bridge.uploaded_names), files, self.native.user_prompt(payload),
-                        observed_at=self.wall_clock())
+                        observed_at=self.wall_clock(), retain_context=self.retain_review_context)
             return bound
         finally:
             try:

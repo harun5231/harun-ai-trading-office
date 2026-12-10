@@ -205,10 +205,10 @@ class CompletedStaleScreeningResumeTests(unittest.TestCase):
             def local_only(*args, **kwargs):
                 calls.append(args[0]); return self.local_reply(*args, **kwargs)
             self.case.provider.ask = local_only
-            self.assertEqual(self.run_tick()['wait_reason'], 'SCREENING_COMPLETE_ANALYSIS_PENDING')
-            self.assertEqual(calls, [self.cycle + ':screening:1:1'])
+            self.assertEqual(self.run_tick()['wait_reason'], 'TOP50_MARKET_DATA_UNAVAILABLE')
+            self.assertEqual(calls, [])
             self.assertEqual(self.source_rows(), source)
-            self.assertEqual(json.loads(self.db.execute('SELECT data FROM robot_cycles').fetchone()[0])['queue'], ['BCHUSDT'])
+            self.assertEqual(json.loads(self.db.execute('SELECT data FROM robot_cycles').fetchone()[0])['queue'], [])
 
     def test_next_completed_stale_replacement_keeps_verified_predecessor_due(self):
         self.make_historical_stall()
@@ -323,19 +323,18 @@ class CompletedStaleScreeningResumeTests(unittest.TestCase):
         def new_coin(*args, **kwargs):
             asks.append((args[0], args[4])); return self.local_reply(*args, **kwargs)
         self.case.provider.ask = new_coin
-        self.assertEqual(self.run_tick()['wait_reason'], 'SCREENING_COMPLETE_ANALYSIS_PENDING')
-        self.assertEqual(len(asks), 1)
-        self.assertIn('SUIUSDT', asks[0][1]['excluded_symbols'])
+        self.assertEqual(self.run_tick()['wait_reason'], 'TOP50_MARKET_DATA_UNAVAILABLE')
+        self.assertEqual(asks, [])
         self.assertEqual(self.source_rows(), source)
 
     def test_fresh_cached_receipt_advances_without_another_provider_call(self):
         self.clock = fixtures.NOW + 1
         before = self.source_rows()
-        self.assertEqual(self.run_tick()['wait_reason'], 'SCREENING_COMPLETE_ANALYSIS_PENDING')
+        self.assertEqual(self.run_tick()['wait_reason'], 'LEGACY_SCREENING_RECONCILED')
         for table in before.keys() - {'robot_jobs'}:
             self.assertEqual(self.row(table), before[table])
         data = json.loads(self.db.execute('SELECT data FROM robot_cycles').fetchone()[0])
-        self.assertEqual(data['queue'], ['SUIUSDT'])
+        self.assertEqual(data['queue'], [])
         self.assertEqual(self.db.execute('SELECT count(*) FROM screening_response_recoveries').fetchone()[0], 0)
 
     def test_fresh_next_receipt_after_retirement_is_consumed_without_old_seal_blocking(self):
@@ -343,12 +342,12 @@ class CompletedStaleScreeningResumeTests(unittest.TestCase):
         self.assertEqual(self.run_tick()['wait_reason'], 'SCREENING_RECEIVED_STALE_REPLACEMENT_PENDING')
         source = self.source_rows(); next_operation = self.next_receipt_without_apply()
         self.clock += 1
-        self.assertEqual(self.run_tick()['wait_reason'], 'SCREENING_COMPLETE_ANALYSIS_PENDING')
+        self.assertEqual(self.run_tick()['wait_reason'], 'LEGACY_SCREENING_RECONCILED')
         self.assertEqual(self.source_rows(), source)
         self.assertEqual(self.db.execute('SELECT state FROM robot_jobs WHERE operation=?',
             (next_operation,)).fetchone()[0], 'COMPLETE')
         data = json.loads(self.db.execute('SELECT data FROM robot_cycles').fetchone()[0])
-        self.assertEqual((data['screen'], data['queue']), (1, ['BCHUSDT']))
+        self.assertEqual((data['screen'], data['queue']), (1, []))
         self.assertNotIn('replacement_due', data)
 
     def test_corrupted_retirement_seal_does_not_hide_as_cycle_complete(self):
@@ -459,8 +458,8 @@ class CompletedStaleScreeningResumeTests(unittest.TestCase):
             def new_only(*args, **kwargs):
                 calls.append(args[0]); return self.local_reply(*args, **kwargs)
             self.case.provider.ask = new_only
-            self.assertEqual(self.run_tick()['wait_reason'], 'SCREENING_COMPLETE_ANALYSIS_PENDING')
-            self.assertEqual(calls, [self.cycle + ':screening:1:1'])
+            self.assertEqual(self.run_tick()['wait_reason'], 'TOP50_MARKET_DATA_UNAVAILABLE')
+            self.assertEqual(calls, [])
             self.assertEqual(self.source_rows(), source)
             self.assertEqual(dict(reopened.execute('SELECT * FROM screening_response_recoveries '
                 'WHERE operation=?', (self.operation,)).fetchone()), primary)

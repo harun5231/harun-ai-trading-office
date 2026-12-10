@@ -1074,11 +1074,11 @@ class PendingReviewTests(unittest.TestCase):
 
     def test_current_verified_hook_artifact_sends_pending_phase_to_delegate(self):
         from scripts.patch_native_pending_review import (verify_current_pending_hook,
-                                                        CURRENT_HOOK_SOURCE_SHA256)
+                                                        TOP50_READABLE_HOLD_HOOK_SOURCE_SHA256)
         from tests.test_native_browser_hook import Bridge, client, native
         raw = (Path(__file__).resolve().parents[1] / 'agent/native_browser_hook.py').read_bytes()
         derived, receipt = verify_current_pending_hook(raw)
-        self.assertEqual(hashlib.sha256(raw).hexdigest(), CURRENT_HOOK_SOURCE_SHA256)
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), TOP50_READABLE_HOLD_HOOK_SOURCE_SHA256)
         self.assertEqual(derived, raw)
         self.assertFalse(receipt['source_changed'])
         module = types.ModuleType('agent._pending_hook_offline_fixture')
@@ -1105,7 +1105,7 @@ class PendingReviewTests(unittest.TestCase):
         self.assertEqual(result['assistant_text'], json.dumps(output))
         self.assertEqual(bridge.clicks, 1)
         self.assertEqual(bridge.messages[0]['text'], payload['prompt'])
-        self.assertEqual(hashlib.sha256(raw).hexdigest(), CURRENT_HOOK_SOURCE_SHA256)
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), TOP50_READABLE_HOLD_HOOK_SOURCE_SHA256)
 
 
 if __name__ == '__main__':

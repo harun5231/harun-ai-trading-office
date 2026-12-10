@@ -21,7 +21,8 @@ from .native_file_upload import NativeDataFileDelivery, enabled as data_file_mod
 from .native_data_files import final_json_prompt
 from .neurobro_reply import (ReplyIncomplete, parse_reply_for_payload,
                             screening_interpretation, author_market_hold, screening_excluded_followup,
-                            screening_clarification_question)
+                            screening_clarification_question, confirmed_readable_market_hold,
+                            generic_attachment_question)
 from .llm import web_prompt_allowed
 
 
@@ -34,6 +35,10 @@ OWNER_DIALOGUE_TIMEOUT_SECONDS = 900
 
 # Request only after an observed author reply needs its final setup clarified.
 # No price examples: executable values must be supplied by Neurobro itself.
+_SNAPSHOT_UTC_CLARIFICATION = (
+    'Sebutkan timestamp UTC dan candle tertutup terakhir yang benar-benar cocok '
+    'antara chart dan CSV untuk masing-masing timeframe, serta bagian yang belum tervalidasi.')
+
 FINAL_SETUP_JSON_REQUEST = (
     'Jika keputusanmu sudah final, balas JSON singkat: COIN, ARAH, ENTRY, TP, SL. '
     'ARAH LONG/SHORT/HOLD; untuk HOLD harga null.')
@@ -263,6 +268,8 @@ class DelegatedDOMBridge:
                 followup_intents=copy.deepcopy(_received['followup_intents']),
                 bound_charts=copy.deepcopy(_received['bound_charts']))
         payload_digest = _digest(payload)
+        from .native_data_files import _owner_top50
+        review_top50 = _owner_top50(payload)
         from .native_evaluation_protocol import is_evaluation_schema
         historical = is_evaluation_schema(payload.get('output_schema'))
         evaluation = None
@@ -602,18 +609,13 @@ class DelegatedDOMBridge:
             if type(required) is not list or any(type(key) is not str for key in required):
                 unknown()
             phase = _phase(payload, required)
-            # An authored present market HOLD terminates this coin. A later
-            # re-entry condition or candle boundary is not an invitation to
-            # ask for an actionable setup. Transcript/attachment and technical
-            # input guards remain the source of this non-order decision.
-            terminal_market_hold = (phase == 'ANALYSIS' and author_market_hold(
-                answer, (payload.get('context') or {}).get('symbol')))
+            # For Top 50 a parsed HOLD is evidence, not permission to skip Mini.
+            # Historical non-Top-50 operations retain their previous behavior.
+            readable_market_hold = (review_top50 and phase == 'ANALYSIS'
+                and confirmed_readable_market_hold(answer, (payload.get('context') or {}).get('symbol')))
+            terminal_market_hold = (not review_top50 and phase == 'ANALYSIS'
+                and author_market_hold(answer, (payload.get('context') or {}).get('symbol')))
             if terminal_market_hold:
-                # The actual authored final HOLD needs no further paid review,
-                # fresh setup request, or fabricated Mini approval. transcript()
-                # above has verified this operation's submitted attachment
-                # witnesses. Keep the native final receipt/author text intact;
-                # a closed candle advancing cannot turn no-entry into an order.
                 state.update(phase='ACCEPT', reviewed=True,
                     accepted_reply_sha256=hashlib.sha256(answer.encode()).hexdigest(),
                     accepted_output=parse_reply_for_payload(answer, payload))
@@ -623,6 +625,18 @@ class DelegatedDOMBridge:
                 # failure can obscure it; this receipt never authorizes trading.
                 evaluation.note_reply(answer,observed_turns)
             active_context = state['fresh']['context'] if state['fresh'] is not None else payload.get('context')
+            if review_top50 and _received is not None and state['fresh'] is None and state['followup_intents']:
+                # A recovered answer belongs to the latest posted four-file turn,
+                # not to the market snapshot from the first message.
+                active_context = _received.get('latest_review_context')
+                if type(active_context) is not dict or _digest(active_context) != state['followup_intents'][-1]['followup_context_sha256']:
+                    unknown()
+            stale_review = False
+            def refresh_for_setup():
+                reference = {'symbol': active_context['symbol'],
+                    'observed_at': active_context['fetched_at'], 'server_time_ms': active_context['server_time']}
+                send_followup('Aku kirim chart 1H/15M dan CSV terbaru untuk coin yang sama. '
+                    'Perbarui keputusan berdasarkan kondisi terkini.', reference, observed_turns, answer, phase)
             if phase in ('ANALYSIS', 'PENDING_REVIEW'):
                 observed = active_context.get('fetched_at') if isinstance(active_context, dict) else None
                 received_refresh = (_received is not None and state['fresh'] is None)
@@ -640,7 +654,8 @@ class DelegatedDOMBridge:
                 # The recovered first turn still has its original current
                 # materials. Let Mini resolve a parsed HOLD before requesting
                 # fresh charts. Existing conflict and input checks still apply.
-                if series_changed or (received_refresh and not review_received_hold):
+                stale_review = review_top50 and (series_changed or received_refresh)
+                if not review_top50 and (series_changed or (received_refresh and not review_received_hold)):
                     # The reply is known, not an uncertain Send. Refresh before
                     # accepting a market decision from old charts; timestamps
                     # remain their real production values throughout.
@@ -656,7 +671,8 @@ class DelegatedDOMBridge:
                     send_followup(question,
                         reference, observed_turns, answer, phase)
                     return
-            market = None if phase in ('SCREENING', 'POST_TRADE_EVALUATION') else self.converter(active_context, now=self.wall_clock())
+            market = None if phase in ('SCREENING', 'POST_TRADE_EVALUATION') else self.converter(
+                 active_context, now=active_context['fetched_at'] if review_top50 else self.wall_clock())
             operation = payload.get('operation')
             request_sha = payload.get('request_sha256')
             if type(operation) is not str or type(request_sha) is not str:
@@ -672,6 +688,8 @@ class DelegatedDOMBridge:
                 'reply_sha256': reply_sha, 'market_context': market,
                 'gate': {'robot_on': True, 'native_dispatch_verified': True},
                 'deadline_epoch': self.wall_clock() + min(90.0, until - self.clock())}
+            if review_top50:
+                request['analysis_snapshot'] = True
             if phase in ('SCREENING','ANALYSIS','PENDING_REVIEW')and all(
                     row.get('role')==('user'if index%2==0 else'assistant')
                     for index,row in enumerate(observed_turns)):
@@ -694,7 +712,7 @@ class DelegatedDOMBridge:
                     parsed_setup = phase == 'ANALYSIS' and parsed.get('side') in ('LONG','SHORT')
                 except (ReplyIncomplete,KeyError):
                     progress_guard = True
-                if progress_guard:
+                if progress_guard and not readable_market_hold:
                     from .native_analysis_receipt import refuse_reviewed_no_progress
                     def render_prior(question):
                         from .native_analysis_receipt import question_was_answered
@@ -730,8 +748,28 @@ class DelegatedDOMBridge:
                     payload, request, self.bridge.page.url)
                 validate_request(request, now=self.wall_clock())
                 receipt_turns = request['conversation_context']['turns']
+            retained_hold_review = None
+            if readable_market_hold and self.daily_room is not None:
+                # Reuse only an existing receipt for this same native
+                # transcript, room, source context, reply and exact request.
+                from .native_analysis_receipt import read_reviews
+                matching = [entry['value'] for entry in read_reviews(self.daily_room.store.root, payload)
+                    if entry['value'].get('request_id') == request['request_id']]
+                if matching:
+                    if len(matching) != 1:
+                        unknown()
+                    retained_hold_review = matching[0]
+                    if (retained_hold_review.get('context_sha256') != _digest(active_context)
+                            or retained_hold_review.get('transcript_sha256') != _digest(observed_turns)
+                            or not 0 < retained_hold_review.get('observed_at', 0) <= self.wall_clock()
+                            or {key:value for key,value in retained_hold_review['request'].items()
+                                if key != 'deadline_epoch'} != {key:value for key,value in request.items()
+                                if key != 'deadline_epoch'}):
+                        unknown()
             stored=self.client.completed_screening(request)if lookup else None
-            if stored is not None:
+            if retained_hold_review is not None:
+                response=validate_result(retained_hold_review['response'],request)
+            elif stored is not None:
                 response=validate_result(stored['result'],request);model_operation=stored['operation']
             else:
                 if claim is not None:
@@ -747,8 +785,9 @@ class DelegatedDOMBridge:
             gate()
             if transcript() != observed_turns:
                 unknown()
-            sealed_review=None
-            if phase in ('ANALYSIS','SCREENING','PENDING_REVIEW') and self.daily_room is not None:
+            sealed_review=retained_hold_review
+            if (sealed_review is None and phase in ('ANALYSIS','SCREENING','PENDING_REVIEW')
+                    and self.daily_room is not None):
                 # Persist the actual accepted dialogue result before native
                 # final polling can be interrupted. Never synthesize approval
                 # while later recovering an uncertain browser outcome.
@@ -823,16 +862,20 @@ class DelegatedDOMBridge:
                             'assistant_sha256':reply_sha,'room':{'day':day,'room_id':room_id,
                                 'url':self.bridge.page.url},'turns':copy.deepcopy(receipt_turns),
                             'observed_at':sealed_review['observed_at'],'review_receipt':copy.deepcopy(entries[0])}
+            if review_top50 and phase == 'ANALYSIS' and not natural_parsed:
+                output = None
             complete = type(output) is dict and set(required).issubset(output)
             expected_symbol = (payload.get('context') or {}).get('symbol')
             if complete and phase in ('ANALYSIS', 'PENDING_REVIEW') and output.get('symbol') != expected_symbol:
                 output, complete, parse_error = None, False, 'NEUROBRO_FOREIGN_COIN'
             required_question = screening_question
             action = response['decision']['action']
+            if review_top50 and response['reason'] != 'DIALOGUE_DECISION':
+                raise ReplyIncomplete('NEUROBRO_CLARIFICATION_NO_PROGRESS')
             if complete and natural_parsed and phase == 'ANALYSIS' and (
                     action == 'HOLD' and output.get('side') != 'HOLD'
                     or action == 'COMPLETE' and output.get('side') == 'HOLD'
-                        and not terminal_market_hold):
+                        and not (terminal_market_hold or readable_market_hold)):
                 complete, output, parse_error = False, None, 'NEUROBRO_DECISION_CONFLICT'
             if (complete and natural_parsed and phase == 'PENDING_REVIEW'
                     and action in {'TAHAN', 'BATALKAN'} and action != output.get('decision')):
@@ -857,15 +900,26 @@ class DelegatedDOMBridge:
                     if parse_error == 'NEUROBRO_INPUT_UNREADABLE' else
                     'Ringkas COIN dan keputusan TAHAN/BATALKAN untuk order ini.'
                     if phase == 'PENDING_REVIEW' else FINAL_SETUP_JSON_REQUEST)
+                if (review_top50 and phase == 'ANALYSIS' and parse_error == 'NEUROBRO_INPUT_UNREADABLE'
+                        and re.search(r'\b(?:tidak|belum)\s+ada\s+data\s+lampiran\s+yang\s+tervalidasi\b',
+                                      answer, re.I)
+                        and re.search(r'\b(?:acuan|snapshot)\s+\d{2}:\d{2}\s+UTC\b',answer,re.I)):
+                    required_question = _SNAPSHOT_UTC_CLARIFICATION
             legacy_complete = complete and self.prompt_cache is None and not natural_parsed and parse_error not in {
                 'NEUROBRO_INPUT_UNREADABLE', 'NEUROBRO_DECISION_CONFLICT', 'NEUROBRO_SETUP_CONDITIONAL'} and (
                     phase != 'ANALYSIS' or output.get('side') == 'HOLD')
             clear_market_hold = (phase == 'ANALYSIS' and natural_parsed and complete
                 and parse_error is None and output.get('side') == 'HOLD'
-                and terminal_market_hold)
+                and (terminal_market_hold or (readable_market_hold and action == 'CLARIFY'
+                     and generic_attachment_question(response['decision']['question']))))
             # A clear author market HOLD ends this coin's analysis. Keep the
             # actual Mini CLARIFY receipt intact; future setup/size questions
             # cannot turn Neurobro's present no-entry decision into a debate.
+            if (review_top50 and stale_review and complete and output.get('side') in ('LONG', 'SHORT')
+                    and action == 'COMPLETE' and not response['needs_followup']):
+                # Reviewing historical attachments never makes a setup current.
+                refresh_for_setup()
+                return
             if required_question is None and (not response['needs_followup'] or legacy_complete or clear_market_hold):
                 state.update(phase='ACCEPT', accepted_reply_sha256=reply_sha,
                     accepted_output=copy.deepcopy(output) if complete else None)
@@ -904,6 +958,14 @@ class DelegatedDOMBridge:
                             'dalam bentuk COIN: simbol USDT Perpetual.')
             if phase == 'SCREENING':
                 question = final_json_prompt(payload, question)
+            if (review_top50 and generic_attachment_question(question)
+                    and any(generic_attachment_question(row.get('text')) for row in observed_turns[2::2])):
+                # Formatting, markers or refreshed file receipts cannot make
+                # this already-answered generic prompt productive after restart.
+                raise ReplyIncomplete('NEUROBRO_CLARIFICATION_NO_PROGRESS')
+            if review_top50 and any(row.get('text') == question or
+                    row.get('text', '').startswith(question + '\n') for row in observed_turns[2::2]):
+                raise ReplyIncomplete('NEUROBRO_CLARIFICATION_NO_PROGRESS')
             if (question in state['asked_questions']or phase=='SCREENING'and any(
                     row.get('role')==observed_turns[0].get('role')
                     and _same_text(row.get('text'),question)for row in observed_turns)):
@@ -1003,7 +1065,8 @@ class DelegatedDOMBridge:
         elif file_mode:
             delivery = NativeDataFileDelivery(self.bridge, self.native, gate,
                 wall_clock=self.wall_clock,
-                archive_root=self.daily_room.store.root if self.daily_room is not None else None).install()
+                archive_root=self.daily_room.store.root if self.daily_room is not None else None,
+                retain_review_context=review_top50).install()
             if _received is not None:
                 # install() clears this operation's registry. Re-register the
                 # already observed turns so the native reader checks their two

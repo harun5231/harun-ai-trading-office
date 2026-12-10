@@ -205,7 +205,7 @@ class ScreeningResponseRecoveryTests(unittest.TestCase):
         self.assertEqual(data['queue'], [])
         snapshot = self.snapshot(); self.recover(); self.assertEqual(self.snapshot(), snapshot)
 
-    def test_current_next_operation_uses_existing_coordinator_replacement_path(self):
+    def test_cached_reconciliation_never_submits_a_new_replacement_prompt(self):
         from tests.test_native_screening_recovery import coordinator_class
         from worker.neuroapi import ResearchPaused
         self.db.execute('UPDATE api_requests SET created=?', (NOW - 1801,))
@@ -224,9 +224,9 @@ class ScreeningResponseRecoveryTests(unittest.TestCase):
         robot.pause_reason = lambda: 'UNAVAILABLE'
         robot.provider_pause_reason = lambda error, day: 'UNAVAILABLE'
         data = json.loads(self.row('robot_cycles')['data'])
-        robot.screen(DAY + ':robot-v9:0', data, 2, {'running_symbols':[]}, DAY, False)
-        self.assertEqual([row[0] for row in observed], [DAY + ':robot-v9:0:screening:1:2'])
-        self.assertNotEqual(observed[0][0], OP)
+        outcome=robot.screen(DAY + ':robot-v9:0', data, 2, {'running_symbols':[]}, DAY, False)
+        self.assertEqual(outcome['wait_reason'],'LEGACY_SCREENING_DISABLED')
+        self.assertEqual(observed, [])
         self.assertEqual(self.row('api_requests')['attempts'], 1)
         self.assertEqual(self.row('api_requests')['created'], NOW - 1801)
 

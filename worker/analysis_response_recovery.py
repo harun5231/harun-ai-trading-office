@@ -174,8 +174,19 @@ def _material(proof,payload,provider,created):
     return charts,context_sha,stale
 
 
-def _approval(proof,payload,context_sha,output,*,require_mini=False):
+def _top50_mini_review(payload):
+    # The installed worker and browser have separate layers; use the worker's
+    # already installed exact owner prompt, not a browser-only helper.
+    from .top50_screening import prompt
+    symbol = (payload.get('context') or {}).get('symbol')
+    return (isinstance(symbol, str) and re.fullmatch(r'[A-Z0-9]{2,24}USDT', symbol)
+        and (payload.get('operation') or '').endswith(':analysis-v9:' + symbol)
+        and payload.get('prompt') == prompt(symbol))
+
+
+def _approval(proof,payload,context_sha,output,*,require_mini=False,sealed_final=False):
     """Keep any real current Mini decision, or prove a final author HOLD."""
+    review_top50 = not sealed_final and _top50_mini_review(payload)
     result_fields={'schema_version','ok','request_id','conversation_id','phase','reply_sha256',
         'authority','trading_authority','decision','needs_followup','reason'}
     final=proof['rows'][-1];reply_sha=sha(final['text'])
@@ -220,6 +231,14 @@ def _approval(proof,payload,context_sha,output,*,require_mini=False):
         need(result['needs_followup'] is (action=='CLARIFY')
             and (bool(question.strip()) if action=='CLARIFY' else question==''))
         if action=='CLARIFY':
+            if review_top50:
+                from agent.neurobro_reply import (confirmed_readable_market_hold,
+                    generic_attachment_question)
+                # The original Mini CLARIFY receipt remains immutable.
+                # The exact authored, currently readable market HOLD wins
+                # only over the generic attachment question.
+                return (output['side']=='HOLD' and generic_attachment_question(question)
+                    and confirmed_readable_market_hold(final['text'],payload['context']['symbol']))
             # Mirror the existing native hook's clear_market_hold policy. The
             # actual Mini CLARIFY action/question remain immutable; a present
             # unconditional author HOLD needs no speculative sizing discussion.
@@ -227,6 +246,9 @@ def _approval(proof,payload,context_sha,output,*,require_mini=False):
             return (output['side']=='HOLD' and not re.search(
                 r'\b(?:jika|apabila|bersyarat|alternatif|skenario)\b',
                 coin_block(final['text'],payload['context']['symbol']),re.I))
+        if review_top50 and output['side']=='HOLD' and action=='COMPLETE':
+            from agent.neurobro_reply import confirmed_readable_market_hold
+            return confirmed_readable_market_hold(final['text'],payload['context']['symbol'])
         need(action==('HOLD' if output['side']=='HOLD' else 'COMPLETE'),
             'NEUROBRO_DECISION_CONFLICT')
         return True
@@ -234,13 +256,13 @@ def _approval(proof,payload,context_sha,output,*,require_mini=False):
     # Mirror that no-entry decision after verifying the same material and room.
     # A retained current Mini decision above still owns its existing checks.
     from agent.neurobro_reply import _public_json_tail,author_market_hold
-    return (not require_mini and output['side']=='HOLD' and _public_json_tail(final['text'],'ANALYSIS') is not None
+    return (not review_top50 and not require_mini and output['side']=='HOLD' and _public_json_tail(final['text'],'ANALYSIS') is not None
         and author_market_hold(final['text'],payload['context']['symbol']))
 
 
 def validate_observation(provider,envelope,payload,created,*,now,retained=False,repair=False,
-        require_approval=False,require_mini=False):
-    from agent.neurobro_reply import parse_reply_for_payload, ReplyIncomplete, _TECHNICAL
+        require_approval=False,require_mini=False,sealed_final=False):
+    from agent.neurobro_reply import parse_reply_for_payload, ReplyIncomplete, analysis_input_unreadable
     need(type(envelope) is dict and envelope.get('kind')==KIND and envelope.get('operation_completed') is False
         and envelope.get('operation')==payload['operation'] and envelope.get('request_sha256')==payload['request_sha256'])
     proof=envelope.get('observation');raw=wire(proof)
@@ -301,7 +323,8 @@ def validate_observation(provider,envelope,payload,created,*,now,retained=False,
         if len(unique)==1:reviewed['rows'][index]['attachments']=list(next(iter(unique)))
     # Apply the parser to the ENTIRE current authored response as well as the
     # selected coin. A technical complaint cannot disappear behind its footer.
-    technical=_TECHNICAL.search(rows[-1]['text']) is not None
+    technical=analysis_input_unreadable(rows[-1]['text'],
+        readable_hold_caveats=_top50_mini_review(payload))
     output=None;reason='NEUROBRO_INPUT_UNREADABLE' if technical else None
     if not technical:
         # The shared browser projection emits JSON numbers. Re-enter the same
@@ -330,8 +353,10 @@ def validate_observation(provider,envelope,payload,created,*,now,retained=False,
     need(not technical,'NEUROBRO_INPUT_UNREADABLE')
     need(reason is None,reason)
     setup(output,payload['context']['symbol'],require_declared_rr=False,require_gross_rr=False)
-    approved=_approval(reviewed,payload,context_sha,output,require_mini=require_mini)
-    need(approved or stale and not (require_approval or require_mini),'ANALYSIS_MINI_APPROVAL_NOT_RETAINED')
+    approved=_approval(reviewed,payload,context_sha,output,require_mini=require_mini,
+        sealed_final=sealed_final and retained and output['side']=='HOLD')
+    need(approved or stale and not (require_approval or require_mini or _top50_mini_review(payload)),
+        'ANALYSIS_MINI_APPROVAL_NOT_RETAINED')
     result={key:payload[key] for key in ('operation','marker','request_sha256')}
     result.update(output=output,assistant_text=rows[-1]['text'],chart_evidence=charts,
         response_id='dom-'+sha(room['url']+'\n'+payload['marker']+'\n'+rows[-1]['text']))
@@ -867,7 +892,9 @@ def _resumable_cached_analysis(provider,operation,*,now):
         and data['queue'].count(symbol)==1 and type(data.get('seen')) is list and symbol not in data['seen'])
     payload={**body,'request_sha256':request_hash};proof=json.loads(journal['proof'])
     result,received,stale=validate_observation(provider,proof,payload,api['created'],
-        now=journal['created'],retained=True)
+        now=journal['created'],retained=True,sealed_final=True)
+    # Compatibility here is only for a no-order result whose native receipt,
+    # COMPLETE API response and RESUME_CACHED journal are already persisted.
     need(not stale and canonical_output(result['output'],body['output_schema'])==api['output']
         and result['assistant_text']==receipt['assistant_text']
         and sha(receipt['assistant_text'])==receipt['assistant_sha256']
@@ -889,7 +916,9 @@ def _consume_cached_analysis(coordinator,operation,today,account):
     job=before['robot_jobs'];cycle=before['robot_cycles'];symbol=job['symbol'];hold=result['output']['side']=='HOLD'
     if not hold and not aged:
         from .account_state import MANUAL_ONLY_SYMBOLS
-        need(symbol not in coordinator.exposed_symbols(account) and symbol not in MANUAL_ONLY_SYMBOLS,
+        from .top50_screening import ranked_operation
+        need(symbol not in coordinator.exposed_symbols(account)
+             and (ranked_operation(data,operation,symbol) or symbol not in MANUAL_ONLY_SYMBOLS),
             'ROBOT_SYMBOL_EXPOSED')
         # This native cached path retains every Risk Manager/execution guard.
         # Its COMPLETE request is already proved above; it cannot Send again.
@@ -976,7 +1005,25 @@ def resume_uncertain_analysis(coordinator,today,account,*,only_operation=None):
             coordinator.neuro.require_key()
             need(journal is not None and journal['phase']=='PREPARED' and journal['proof_sha256']==sha(journal['proof']))
             envelope=json.loads(journal['proof'])
-        else:envelope=observe(operation)
+        else:
+            envelope=observe(operation)
+            terminal=(envelope.get('technical_terminal_receipt') if isinstance(envelope,dict) else None)
+            if terminal is not None:
+                from .analysis_technical_settlement import settle_technical_terminal
+                need(envelope.get('operation')==operation and envelope.get('request_sha256')==api['body_hash'])
+                settle_technical_terminal(coordinator.neuro,envelope,terminal,now=time.time(),
+                    permitted=lambda:coordinator.allowed(today))
+                return coordinator.store.report('WAITING',account,
+                    wait_reason='ANALYSIS_TECHNICAL_NOEXEC_REPLACEMENT_PENDING')
+            legacy_idle=(envelope.get('legacy_unknown_idle_pair') if isinstance(envelope,dict) else None)
+            if legacy_idle is not None:
+                from .analysis_unknown_settlement import settle_unknown_expiry
+                need(type(legacy_idle) is dict and set(legacy_idle)=={'kind','actor_epoch','first','latest'}
+                    and legacy_idle['kind']=='NATIVE_ANALYSIS_CONTINUATION_UNKNOWN_IDLE_PAIR_V1'
+                    and envelope.get('operation')==operation and envelope.get('request_sha256')==api['body_hash'])
+                settle_unknown_expiry(coordinator.neuro,envelope,legacy_idle['first'],legacy_idle['latest'],
+                    now=time.time(),actor_epoch=legacy_idle['actor_epoch'],permitted=lambda:coordinator.allowed(today))
+                return coordinator.store.report('WAITING',account,wait_reason='ANALYSIS_UNKNOWN_REPLACEMENT_PENDING')
         if only_operation is not None:
             need(type(envelope) is dict and envelope.get('operation')==operation
                 and envelope.get('request_sha256')==api['body_hash'])

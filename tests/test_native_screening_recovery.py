@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from worker import top50_screening
 from worker.core import D, Review
 from worker.account_state import screening_contract, screening_replacement_context, MANUAL_ONLY_SYMBOLS
 from worker.neuroapi import selections
@@ -39,7 +40,7 @@ def coordinator_class():
         REPLACEMENT_SCREENING=REPLACEMENT_SCREENING,
         MANUAL_ONLY_SYMBOLS=MANUAL_ONLY_SYMBOLS,selections=selections,day=lambda:DAY,
         account_state=lambda account,store,today:account,
-        source_evidence=lambda db,operation:{'fixture':True})
+        top50_screening=top50_screening,source_evidence=lambda db,operation:{'fixture':True})
     exec(compile(ast.Module(body=[cls],type_ignores=[]),str(SOURCE),'exec'),scope)
     return scope['Coordinator']
 
@@ -156,25 +157,19 @@ class NativeScreeningRecoveryTests(unittest.TestCase):
         self.assertEqual(self.requests,[])
         self.assertEqual(self.db.execute('SELECT count(*) FROM robot_candidates').fetchone()[0],0)
 
-    def test_native_invalid_choice_survives_restart_and_original_tick_selects_new_one_coin(self):
+    def test_native_invalid_choice_restart_enters_top50_with_one_slot(self):
         case,native_day=self.seed_native_choice();self.recover_native_choice(native_day)
         old_operation=self.operation
         successor=object.__new__(coordinator_class());successor.__dict__.update(self.robot.__dict__);self.robot=successor
         pending=importlib.import_module('agent.native_pending_review')
-        with patch.object(pending,'review_then_advance',return_value=None),patch.dict(self.robot._tick.__globals__,{'day':lambda:native_day}):
-            result=self.robot._tick()
-        self.assertEqual(result['wait_reason'],'SCREENING_COMPLETE_ANALYSIS_PENDING')
-        self.assertEqual(len(self.requests),1)
-        request=self.requests[0]
-        self.assertEqual(request['operation'],self.cycle+':screening:1:1')
-        self.assertNotEqual(request['operation'],old_operation)
-        self.assertEqual(request['prompt'],REPLACEMENT_SCREENING.format(count=1))
-        self.assertEqual(request['context']['requested_count'],1)
-        self.assertIn('PEPEUSDT',request['context']['excluded_symbols'])
-        self.assertIn('LTCUSDT',request['context']['excluded_symbols'])
-        self.assertEqual(json.loads(self.row('robot_cycles','id')['data'])['queue'],['BTCUSDT'])
-        self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
-        self.assertEqual(self.db.execute('SELECT state FROM order_intents WHERE id=?',(self.carry_id,)).fetchone()[0],'POSITION_PROTECTED')
+        before=self.frozen()
+        with patch.object(pending,'review_then_advance',return_value=None), \
+                patch.dict(self.robot._tick.__globals__,{'day':lambda:native_day}), \
+                patch.object(top50_screening,'step',return_value={'next':'TOP50'}) as next_rank:
+            self.assertEqual(self.robot._tick(),{'next':'TOP50'})
+        next_rank.assert_called_once_with(self.robot,native_day,self.account,1)
+        self.assertEqual(self.requests,[])
+        self.assertEqual(self.frozen(),before)
 
     def test_native_looking_json_without_internal_marker_is_not_a_natural_receipt(self):
         case,native_day=self.seed_native_choice()
@@ -233,33 +228,31 @@ class NativeScreeningRecoveryTests(unittest.TestCase):
         self.assertEqual(self.requests,[])
         self.assertEqual(self.db.execute('SELECT count(*) FROM robot_candidates').fetchone()[0],0)
 
-    def test_normal_tick_after_restart_uses_new_replacement_operation_and_original_prompt(self):
+    def test_normal_tick_after_restart_never_sends_legacy_replacement(self):
         self.recover()
         # Recreating the Coordinator leaves all progress in SQLite, not memory.
         successor=object.__new__(coordinator_class());successor.__dict__.update(self.robot.__dict__);self.robot=successor
         pending=importlib.import_module('agent.native_pending_review')
-        with patch.object(pending,'review_then_advance',return_value=None):result=self.robot._tick()
-        self.assertEqual(result['wait_reason'],'SCREENING_COMPLETE_ANALYSIS_PENDING')
-        self.assertEqual(len(self.requests),1)
-        request=self.requests[0]
-        self.assertEqual(request['operation'],self.cycle+':screening:1:2')
-        self.assertEqual(request['prompt'],REPLACEMENT_SCREENING.format(count=2))
-        self.assertIn('MPLXUSDT',request['context']['excluded_symbols'])
-        self.assertEqual(request['context']['requested_count'],2)
-        self.assertNotEqual(request['operation'],self.operation)
-        data=json.loads(self.row('robot_cycles','id')['data'])
-        self.assertNotIn('replacement_due',data)
-        self.assertEqual(data['queue'],self.next_symbols)
-        self.assertEqual(self.row('api_requests')['state'],'REJECTED_RESPONSE_VALIDATION')
-        self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],0)
+        before=self.frozen()
+        with patch.object(pending,'review_then_advance',return_value=None), \
+                patch.dict(self.robot._tick.__globals__,{'day':lambda:DAY}), \
+                patch.object(top50_screening,'step',return_value={'next':'TOP50'}) as next_rank:
+            self.assertEqual(self.robot._tick(),{'next':'TOP50'})
+        next_rank.assert_called_once_with(self.robot,DAY,self.account,2)
+        self.assertEqual(self.requests,[])
+        self.assertEqual(self.frozen(),before)
 
-    def test_normal_replacement_uses_actual_one_slot_capacity(self):
+    def test_recovered_cycle_passes_actual_one_slot_to_ranker(self):
         self.recover();self.account['available_slots']=1;self.next_symbols=['PENDLEUSDT']
         pending=importlib.import_module('agent.native_pending_review')
-        with patch.object(pending,'review_then_advance',return_value=None):self.robot._tick()
-        self.assertEqual(self.requests[0]['operation'],self.cycle+':screening:1:1')
-        self.assertEqual(self.requests[0]['prompt'],REPLACEMENT_SCREENING.format(count=1))
-        self.assertEqual(self.requests[0]['context']['requested_count'],1)
+        before=self.frozen()
+        with patch.object(pending,'review_then_advance',return_value=None), \
+                patch.dict(self.robot._tick.__globals__,{'day':lambda:DAY}), \
+                patch.object(top50_screening,'step',return_value={'next':'TOP50'}) as next_rank:
+            self.assertEqual(self.robot._tick(),{'next':'TOP50'})
+        next_rank.assert_called_once_with(self.robot,DAY,self.account,1)
+        self.assertEqual(self.requests,[])
+        self.assertEqual(self.frozen(),before)
 
     def test_valid_coins_are_not_reclassified_or_queued_from_review(self):
         self.catalog['MPLXUSDT']={};before=self.frozen()

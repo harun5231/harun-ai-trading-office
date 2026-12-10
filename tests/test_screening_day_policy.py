@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from agent.native_pending_review import screening_day_exclusions
 from worker import robot as public
+from worker import top50_screening
 from worker.neuroapi import SETUP_SCHEMA, canonical_output
 from worker.new_setup_policy import stale_unsubmitted
 
@@ -28,7 +29,7 @@ def coordinator_class(native):
     cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'Coordinator')
     names = {'screen', 'replaceable_result', 'replacement_count', '_tick'}
     methods = [node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name in names]
-    namespace = dict(vars(public), stale_unsubmitted=stale_unsubmitted)
+    namespace = dict(vars(public), stale_unsubmitted=stale_unsubmitted, top50_screening=top50_screening)
     exec(compile(ast.Module(body=methods, type_ignores=[]), '<native-day-policy>', 'exec'), namespace)
     return type('NativeDayPolicyCoordinator', (public.Coordinator,), {name: namespace[name] for name in names})
 
@@ -94,6 +95,14 @@ class ScreeningDayPolicyTests(unittest.TestCase):
                 self.hold(robot, TODAY, 'FILUSDT')
                 cycle, data = self.cycle(robot, TODAY, 1)
                 account = {'running_symbols': [], 'open_entry_symbols': []}
+                if native:
+                    self.assertEqual(robot.screen(cycle,data,1,account,TODAY,True)['wait_reason'],
+                        'LEGACY_SCREENING_DISABLED')
+                    self.assertEqual(robot.screen(cycle,data,1,account,TODAY,False)['wait_reason'],
+                        'LEGACY_SCREENING_DISABLED')
+                    self.assertEqual(calls,[])
+                    self.assertEqual(data['queue'],[])
+                    continue
                 replies.extend([['FILUSDT'], ['ATOMUSDT']])
                 self.assertEqual(robot.screen(cycle, data, 1, account, TODAY, True)['wait_reason'],
                     'SCREENING_NO_ELIGIBLE_SYMBOLS')
@@ -117,6 +126,12 @@ class ScreeningDayPolicyTests(unittest.TestCase):
                 cycle, data = self.cycle(robot, TODAY, 1, seen=['SUIUSDT'])
                 account = {'running_symbols': ['BTCUSDT'], 'open_entry_symbols': ['ETHUSDT', 'TRXUSDT'],
                     'limit_entry_symbols': ['ETHUSDT']}
+                if native:
+                    self.assertEqual(robot.screen(cycle,data,1,account,TODAY,False)['wait_reason'],
+                        'LEGACY_SCREENING_DISABLED')
+                    self.assertEqual(calls,[])
+                    self.assertEqual(data['queue'],[])
+                    continue
                 replies.append(['ATOMUSDT'])
                 self.assertEqual(robot.screen(cycle, data, 1, account, TODAY, False)['wait_reason'],
                     'SCREENING_COMPLETE_ANALYSIS_PENDING')
@@ -137,6 +152,12 @@ class ScreeningDayPolicyTests(unittest.TestCase):
                 self.assertEqual(screening_day_exclusions(robot, TODAY), set())
                 self.assertEqual(screening_day_exclusions(robot, YESTERDAY), {'SUIUSDT'})
                 self.assertIn('BTCUSDT', robot.exposed_symbols(account))
+                if native:
+                    self.assertEqual(robot.screen(cycle,data,1,account,TODAY,True)['wait_reason'],
+                        'LEGACY_SCREENING_DISABLED')
+                    self.assertEqual(calls,[])
+                    self.assertEqual(data['queue'],[])
+                    continue
                 replies.append(['SUIUSDT'])
                 self.assertEqual(robot.screen(cycle, data, 1, account, TODAY, True)['wait_reason'],
                     'SCREENING_COMPLETE_ANALYSIS_PENDING')
@@ -194,6 +215,13 @@ class ScreeningDayPolicyTests(unittest.TestCase):
             with self.subTest(native=native):
                 robot, replies, calls, cycle = self.persisted_queue(native)
                 before_api = [tuple(row) for row in robot.db.execute('SELECT * FROM api_requests')]
+                if native:
+                    with patch.object(top50_screening,'step',return_value={'next':'TOP50'}) as ranked:
+                        self.assertEqual(self.run_tick(robot),{'next':'TOP50'})
+                    self.assertEqual(ranked.call_args.args[3],1)
+                    self.assertEqual([tuple(row) for row in robot.db.execute('SELECT * FROM api_requests')],before_api)
+                    self.assertEqual(calls,[])
+                    continue
                 self.assertEqual(self.run_tick(robot)['failure_code'], 'ROBOT_DAY_EXCLUDED')
                 data = json.loads(robot.db.execute('SELECT data FROM robot_cycles WHERE id=?', (cycle,)).fetchone()[0])
                 results = robot.store.results(cycle)

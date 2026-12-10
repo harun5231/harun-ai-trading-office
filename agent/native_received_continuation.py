@@ -381,7 +381,16 @@ def _seed(capture,payload,grant):
     cached=capture['rendered_prompt_receipt']
     need(owned[0]['text']==cached['rendered_prompt']
         and cached['rendered_sha256']==sha(owned[0]['text'].encode()))
+    latest_review_context = None
     if intents:
+        current_intent = intents[-1]
+        contexts_for_turn = [entry['value']['review_native_context']
+            for entry in capture.get('prepared_materials', [])
+            if 'review_native_context' in entry['value']
+            and entry['value']['context_sha256'] == current_intent['followup_context_sha256']
+            and entry['value']['attachment_names'] == current_intent['followup_attachment_names']]
+        if contexts_for_turn and all(context == contexts_for_turn[0] for context in contexts_for_turn):
+            latest_review_context = contexts_for_turn[0]
         names=[intents[0]['initial_attachment_names']]+[intent['followup_attachment_names']for intent in intents]
         initial_charts=intents[0]['initial_chart_evidence'];bound=intents[-1]['followup_chart_evidence']
     else:
@@ -420,7 +429,7 @@ def _seed(capture,payload,grant):
     bound_contexts=[dict(relative_row=item['global_row']-physical_start,rows=item['rows'],receipt=item['receipt'])for item in contexts]
     return dict(rows=owned,full_rows=original,offset=physical_start,manual_contexts=bound_contexts,record=capture['room'],prompt=cached['rendered_prompt'],
         turn_names=names,followup_intents=intents,completed_intents=completed,bound_charts=bound,
-        initial_chart_evidence=initial_charts)
+        initial_chart_evidence=initial_charts,latest_review_context=latest_review_context)
 
 
 def _write(root,name,value):
@@ -563,5 +572,12 @@ def continue_received(actor,delegated,value):
                 reason=str(error)if re.fullmatch('[A-Z][A-Z0-9_]{0,119}',str(error))else None)
             saved=_write(room.store.root,base+'.closed-not-sent.json',receipt)
             return {**receipt,'disposition':{**saved,'value':receipt}}
+        if sent:
+            from .native_analysis_technical import record_stop_if_verified
+            try:
+                record_stop_if_verified(actor,delegated,payload,base,error)
+            except Exception:
+                # Preserve UNKNOWN if the exact native terminal cannot be proved.
+                pass
         raise
     finally:raw.operation_deadline,raw._operation_contract,raw.uploaded_names=old

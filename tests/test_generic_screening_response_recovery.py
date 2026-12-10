@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from worker.core import Review
-from worker.account_state import screening_contract
+from worker.account_state import screening_contract, screening_replacement_context
 from agent.native_data_files import final_json_prompt
 from agent.native_screening_recovery import clarification
 from worker import screening_response_recovery as recovery
@@ -294,10 +294,8 @@ class GenericScreeningResponseRecoveryTests(unittest.TestCase):
                 patch.object(native_robot,'account_state',return_value={}), \
                 patch('agent.native_pending_review.review_then_advance',return_value=None):
             following=robot._tick()
-        self.assertEqual(following['wait_reason'],'NEUROBRO_RESEARCH_PAUSED')
-        self.assertEqual(asks[0][0],CYCLE+':screening:10:1')
-        self.assertEqual(asks[0][1]['requested_count'],1)
-        self.assertIn('SUIUSDT',asks[0][1]['excluded_symbols'])
+        self.assertEqual(following['wait_reason'],'TOP50_MARKET_DATA_UNAVAILABLE')
+        self.assertEqual(asks,[])
         self.assertEqual(self.row('api_requests')['attempts'],1)
         return robot,native_robot,asks
 
@@ -306,7 +304,7 @@ class GenericScreeningResponseRecoveryTests(unittest.TestCase):
 
     def test_native_hold_then_stale_replacement_keeps_search_running_with_sealed_proof(self):
         robot,native_robot,asks=self.native_hold_replacement_case()
-        operation=CYCLE+':screening:10:1';self.context=asks[0][1]
+        operation=CYCLE+':screening:10:1';self.context=screening_replacement_context(1, set(json.loads(self.row('robot_cycles')['data'])['seen']) | {'HYPEUSDT'}, {})
         self.body,serialized,self.request_hash=self.source.request_body(operation,
             'Pilih satu coin pengganti lain.',self.body['output_schema'],self.context)
         self.payload={**self.body,'request_sha256':self.request_hash};self.catalog['FILUSDT']={}
@@ -327,9 +325,8 @@ class GenericScreeningResponseRecoveryTests(unittest.TestCase):
                 patch.object(native_robot,'account_state',return_value={}), \
                 patch('agent.native_pending_review.review_then_advance',return_value=None):
             following=robot._tick()
-        self.assertEqual(following['wait_reason'],'NEUROBRO_RESEARCH_PAUSED')
-        self.assertEqual(asks[-1][0],CYCLE+':screening:11:1')
-        self.assertIn('SUIUSDT',asks[-1][1]['excluded_symbols'])
+        self.assertEqual(following['wait_reason'],'TOP50_MARKET_DATA_UNAVAILABLE')
+        self.assertEqual(asks,[])
         self.assertEqual(self.db.execute('SELECT state FROM api_requests WHERE operation=?',(operation,)).fetchone()[0],
             recovery.RECEIVED_TERMINAL)
 

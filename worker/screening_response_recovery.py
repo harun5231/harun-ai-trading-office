@@ -326,8 +326,11 @@ ANALYSIS_HOLD_ENDED_RETURN_HOOK = 'e460ec40ff4a5e0e0fd1d9de14116c1f2ba294a5f1f69
 HUMAN_GATE_READ_TIMEOUT = 'HUMAN_GATE_UI_READ_TIMEOUT'
 SCREENING_SCOPE_ENDED_RETURN_HOOK = 'a0753ea7d05824a802a2705c2d9ffe3b6ee39cc119f8019ebb42d0746e331d2b'
 SCREENING_FOLLOWUP_ENDED_RETURN_HOOK = '32b8460ca29746fe4655b3056f9b5d437d7928fa6fb4436f85d568e353b0ed64'
+TOP50_HOLD_ENDED_RETURN_HOOK = '7722411f37364f9df72ad81cbdaf0d589df3db287964c7500d1dac0d66bd7e8a'
+TOP50_READABLE_HOLD_ENDED_RETURN_HOOK = '91bb15aa9c02d4da74ea7009036cffb0d29422fce018e42aa113c72e64a81d99'
+SCREENING_FOLLOWUP_ENDED_HOOKS = frozenset((SCREENING_FOLLOWUP_ENDED_RETURN_HOOK, TOP50_HOLD_ENDED_RETURN_HOOK, TOP50_READABLE_HOLD_ENDED_RETURN_HOOK))
 ANALYSIS_ENDED_RETURN_HOOKS = frozenset((ANALYSIS_COMPOSE_ENDED_RETURN_HOOK, ANALYSIS_HOLD_ENDED_RETURN_HOOK,
-    SCREENING_SCOPE_ENDED_RETURN_HOOK, SCREENING_FOLLOWUP_ENDED_RETURN_HOOK))
+    SCREENING_SCOPE_ENDED_RETURN_HOOK, *SCREENING_FOLLOWUP_ENDED_HOOKS))
 ENDED_RETURN_SOURCES = frozenset(((ENDED_RETURN_PRODUCER, ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, PREVIOUS_ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, CONTEXT_ENDED_RETURN_HOOK),
@@ -338,7 +341,9 @@ ENDED_RETURN_SOURCES = frozenset(((ENDED_RETURN_PRODUCER, ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, ANALYSIS_COMPOSE_ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, ANALYSIS_HOLD_ENDED_RETURN_HOOK),
     (ENDED_RETURN_PRODUCER, SCREENING_SCOPE_ENDED_RETURN_HOOK),
-    (ENDED_RETURN_PRODUCER, SCREENING_FOLLOWUP_ENDED_RETURN_HOOK)))
+    (ENDED_RETURN_PRODUCER, SCREENING_FOLLOWUP_ENDED_RETURN_HOOK),
+    (ENDED_RETURN_PRODUCER, TOP50_HOLD_ENDED_RETURN_HOOK),
+    (ENDED_RETURN_PRODUCER, TOP50_READABLE_HOLD_ENDED_RETURN_HOOK)))
 RECEIVED_NATIVE_SOURCE = '30ea13cd51706b1db65620cdfb5f8db6dec1c9b3b8a20c9b7ca1d6c9db07f72e'
 RECEIVED_SCHEMA = '''CREATE TABLE IF NOT EXISTS screening_response_recoveries(
  operation TEXT PRIMARY KEY,request_sha256 TEXT NOT NULL,proof_sha256 TEXT NOT NULL,
@@ -1481,7 +1486,7 @@ def _ended_screening_return(proof, payload, created, *, max_age, archived_price_
         # The native repeat-question guard fires before another WEB Send. The
         # authored final and all exact Mini reviews remain in the NOEXEC seal.
         reason = 'NEUROBRO_CLARIFICATION_NO_PROGRESS'
-        _require(entry['hook_source_sha256'] == SCREENING_FOLLOWUP_ENDED_RETURN_HOOK
+        _require(entry['hook_source_sha256'] in SCREENING_FOLLOWUP_ENDED_HOOKS
             and value['phase'] == 'FOLLOWUP_SENT' and 'gate_failure' not in value
             and chain[1]['class'] == 'ReplyIncomplete' and chain[1]['reason'] == reason
             and chain[1]['message_sha256'] == _sha(reason) and chain[1]['message_characters'] == len(reason)
@@ -1612,7 +1617,7 @@ def _validate_ended_human_gate_timeout(proof, entry):
     """Recognize the native post-Send status read that ended before review."""
     ended = entry['value']
     _require(entry['hook_source_sha256'] in (ANALYSIS_HOLD_ENDED_RETURN_HOOK, SCREENING_SCOPE_ENDED_RETURN_HOOK,
-        SCREENING_FOLLOWUP_ENDED_RETURN_HOOK)
+        *SCREENING_FOLLOWUP_ENDED_HOOKS)
         and ended['phase'] == 'INITIAL' and 'gate_failure' not in ended
         and proof.get('room_initial_state') == 'BOUND'
         and proof['room_witness'].get('journal_url_matches') is True
@@ -2391,7 +2396,7 @@ def _screening_locator_timeout(proof, payload, created):
     chain = ended['chain']
     _require(ended['phase'] == 'INITIAL' and 'gate_failure' not in ended
         and entry['hook_source_sha256'] in (ANALYSIS_HOLD_ENDED_RETURN_HOOK, SCREENING_SCOPE_ENDED_RETURN_HOOK,
-            SCREENING_FOLLOWUP_ENDED_RETURN_HOOK)
+            *SCREENING_FOLLOWUP_ENDED_HOOKS)
         and type(chain) is list and len(chain) == 3)
     for item, kind in zip(chain, ('OutcomeUnknown', 'TimeoutError', 'TimeoutError')):
         _require(type(item) is dict and set(item) == {'class', 'reason', 'frames',

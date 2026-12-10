@@ -14,6 +14,7 @@ from .core import D,Review,day,now,risk_check,preflight,RISK_MODEL,NORMALIZED_RE
 from .account_state import (account_state,screening_contract,screening_replacement_context,
     MANUAL_ONLY_SYMBOLS,MAX_REPLACEMENTS)
 from .robot_store import RobotStore
+from . import top50_screening
 from .order_gateway import OrderGateway,GatewayUnavailable,NOT_CONNECTED,build_intent,require_implementation
 from .neuroapi import SETUP_SCHEMA,SETUP_SCHEMA_V4,ResearchPaused,selections,setup
 from .prompts import ANALYSIS,REPLACEMENT_SCREENING
@@ -437,7 +438,8 @@ class Coordinator:
         # Otherwise yesterday's blocked intent could stop today's research.
         if row['cycle'].split(':',1)[0]!=today or not 0<=time.time()-plan['rules_checked_at']<=300:
             return self.reject_intent(row,account,'STALE_ORDER_INTENT')
-        if row['symbol'] in self.exposed_symbols(account) or row['symbol'] in MANUAL_ONLY_SYMBOLS:
+        if row['symbol'] in self.exposed_symbols(account) or (
+                row['symbol'] in MANUAL_ONLY_SYMBOLS and not top50_screening.ranked_candidate(self,row)):
             return self.reject_intent(row,account,'ROBOT_SYMBOL_EXPOSED')
         try:require_implementation(self.gateway)
         except GatewayUnavailable:
@@ -463,7 +465,8 @@ class Coordinator:
         account=account_state(self.account_factory(),self.store,today)
         self.store.report_account(account)
         if not self.allowed(today):return self.store.report('WAITING',account,wait_reason=self.pause_reason())
-        if row['symbol'] in self.exposed_symbols(account) or row['symbol'] in MANUAL_ONLY_SYMBOLS:
+        if row['symbol'] in self.exposed_symbols(account) or (
+                row['symbol'] in MANUAL_ONLY_SYMBOLS and not top50_screening.ranked_candidate(self,row)):
             return self.reject_intent(row,account,'ROBOT_SYMBOL_EXPOSED')
         if not self.execution_slots(account,today):return self.store.report('WAITING',account,wait_reason='ROBOT_CAPACITY_FULL')
         if D(self.store.settings()['risk_target_usdt'])!=D(plan['risk_target_usdt']):
@@ -761,70 +764,7 @@ class Coordinator:
         if self.unresolved_research():
             return self.store.report('REJECTED',account,'ROBOT_REQUEST_NEEDS_REVIEW')
         self.neuro.require_key() # Configuration failure claims no paid operation.
-        prefix=today+':robot-v9:'
-        cycle=prefix+str(self.store.entries(today))
-        old=self.db.execute('SELECT * FROM robot_cycles WHERE id=?',(cycle,)).fetchone()
-        if not old or old['state']!='NEEDS_REVIEW':
-            # A first fill changes the epoch. Finish older paid queues first,
-            # including COMPLETE rows written by the previous capacity bug.
-            # Exhausted budgets/HOLD rounds are never reopened here.
-            prior=list(self.db.execute("SELECT * FROM robot_cycles WHERE day=? AND state IN ('ACTIVE','COMPLETE') AND id LIKE ? ORDER BY entry_epoch,rowid",(today,prefix+'%')))
-            for row in prior:
-                if self.unfinished_cycle(row):
-                    old=row;cycle=row['id'];break
-            if not old:
-                old=next((row for row in prior if row['state']=='ACTIVE'),None)
-                if old:cycle=old['id']
-        if not old:
-            if self.db.execute("SELECT 1 FROM robot_candidates WHERE status IN ('READY_FOR_EXECUTION','EXECUTION_BLOCKED','NEEDS_REVIEW') LIMIT 1").fetchone():return self.store.report('WAITING',account,wait_reason='ROBOT_CYCLE_COMPLETE')
-            if not self.allowed(today):return self.store.report('WAITING',account,wait_reason=self.pause_reason())
-            data=dict(target=available,queue=[],seen=[],screen=-1,replacements=0,round_symbols=[])
-            self.db.execute('INSERT INTO robot_cycles VALUES(?,?,?,?,?)',(cycle,today,self.store.entries(today),'ACTIVE',json.dumps(data)))
-        else:
-            data=json.loads(old['data'])
-            if old['state']=='NEEDS_REVIEW':return self.store.report('REJECTED',account,'ROBOT_REQUEST_NEEDS_REVIEW')
-            if old['state']=='COMPLETE' and self.unfinished_cycle(old):self.save_cycle(cycle,data)
-        results=self.store.results(cycle)
-        ready=sum(r['status'] in ('READY_FOR_EXECUTION','EXECUTION_BLOCKED','ENTRY_PENDING','POSITION_PROTECTED','PROTECTION_INCOMPLETE','CLOSED') for r in results)
-        unsent=self.db.execute("SELECT symbol FROM robot_candidates WHERE status IN ('READY_FOR_EXECUTION','EXECUTION_BLOCKED')")
-        ready_unexposed=sum(r['symbol'] not in self.exposed_symbols(account) for r in unsent)
-        technical=sum(r['status']=='REJECTED' and not self.replaceable_result(r) for r in results)
-        # Other rejected research opportunities use budget, not a live account slot.
-        # Ready intents reserve current free slots; the original target stays fixed.
-        # A matching running position already occupies its real account slot.
-        budget=self.research_budget(data,results)
-        if budget<=0:
-            self.save_cycle(cycle,data,'COMPLETE')
-            return blocked or self.store.report('WAITING' if ready else 'REJECTED',account,wait_reason='ROBOT_CYCLE_COMPLETE')
-        remaining=min(available-ready_unexposed,budget)
-        if remaining<=0:
-            self.save_cycle(cycle,data)
-            return blocked or self.store.report('WAITING',account,wait_reason='ROBOT_CAPACITY_FULL')
-        if not self.allowed(today):return self.store.report('WAITING',account,wait_reason=self.pause_reason())
-        if data['queue']:
-            symbol=data['queue'][0]
-            operation=cycle+':'+VERSION+':'+symbol
-            unstarted=not any(self.db.execute('SELECT 1 FROM '+table+' WHERE '+key+'=?',(operation,)).fetchone()
-                for table,key in (('api_requests','operation'),('robot_jobs','operation'),
-                    ('robot_candidates','id'),('order_intents','candidate_id')))
-            if unstarted:
-                from agent.native_pending_review import screening_day_exclusions
-                if symbol in screening_day_exclusions(self,today):
-                    return self.reject_queued_symbol(cycle,data,symbol,account,'ROBOT_DAY_EXCLUDED')
-            if symbol in self.exposed_symbols(account) or symbol in MANUAL_ONLY_SYMBOLS:
-                # Account conflicts are technical rejections, never replacement triggers.
-                return self.reject_queued_symbol(cycle,data,symbol,account,'ROBOT_SYMBOL_EXPOSED')
-            return self.analyze(cycle,data,symbol,account,today)
-        initial=data['screen']==-1
-        # HOLD and replaceable local rejections request other unseen coins while capacity remains.
-        # Only the latest round triggers screening; other failures consume budget.
-        replaceable=self.replacement_count(data,results,cycle)
-        if not initial and not replaceable:
-            self.save_cycle(cycle,data,'COMPLETE')
-            return blocked or self.store.report('REJECTED' if technical else 'INSUFFICIENT_ACTIONABLE_SETUPS',account,wait_reason='ROBOT_CYCLE_COMPLETE')
-        # A proved replacement trigger searches the actual remaining capacity;
-        # a prior temporarily unknown answer does not hide another free slot.
-        return self.screen(cycle,data,remaining,account,today,initial)
+        return top50_screening.step(self,today,account,available)
     def claim(self,operation,cycle,kind,symbol,today,target=None,*,data=None,context=None):
         self.db.execute('BEGIN IMMEDIATE')
         try:
@@ -842,10 +782,6 @@ class Coordinator:
         self.db.execute("DELETE FROM robot_jobs WHERE operation=? AND state='PENDING' AND NOT EXISTS (SELECT 1 FROM api_requests WHERE operation=?)",(operation,operation))
     def screen(self,cycle,data,count,account,today,initial):
         if not self.allowed(today):return self.store.report('WAITING',account,wait_reason=self.pause_reason())
-        from agent.native_pending_review import screening_day_exclusions
-        day_exclusions=screening_day_exclusions(self,today)
-        catalog=self.market.catalog();prompt,schema=screening_contract(count)
-        if not initial:prompt=REPLACEMENT_SCREENING.format(count=count)
         index=data['screen']+1;operation=cycle+':screening:'+str(index)+':'+str(count)
         # A paid response received before a crash is drained without rebuilding
         # its historical request body or sending another provider request.
@@ -853,21 +789,18 @@ class Coordinator:
             (cycle,'SCREENING',cycle+':screening:'+str(index)+':1',cycle+':screening:'+str(index)+':2')))
         if len(matching)>1:return self.store.report('REJECTED',account,'ROBOT_REQUEST_NEEDS_REVIEW')
         if matching:
-            operation=matching[0]['operation'];count=int(operation.rsplit(':',1)[1]);_,schema=screening_contract(count)
+            operation=matching[0]['operation'];count=int(operation.rsplit(':',1)[1])
         try:cached=self.completed_research(operation,cycle,'SCREENING',None)
         except Exception:return self.store.report('REJECTED',account,'ROBOT_REQUEST_NEEDS_REVIEW')
-        if not cached and not self.claim(operation,cycle,'SCREENING',None,today):return self.store.report('WAITING',account,wait_reason=self.pause_reason())
+        if not cached:
+            return self.store.report('WAITING',account,wait_reason='LEGACY_SCREENING_DISABLED')
+        catalog=self.market.catalog()
         self.store.report('SCREENING',account)
         if not self.allowed(today):
             self.unclaim_unsent_research(operation)
             return self.store.report('WAITING',account,wait_reason=self.pause_reason())
         try:
-            context=None if initial else screening_replacement_context(count,
-                set(data['seen'])|day_exclusions|self.exposed_symbols(account)|MANUAL_ONLY_SYMBOLS,account)
-            value=(self.completed_value(cached,lambda v:selections(v,catalog,count)) if cached else
-                self.neuro.ask(operation,prompt,schema,lambda v:selections(v,catalog,count),context,catalog=catalog,
-                    continue_if=lambda:self.allowed(today)))
-            coins=selections(value,catalog,count)
+            value=self.completed_value(cached,lambda v:selections(v,catalog,count))
             from .screening_response_recovery import completed_screening_market_hold
             if completed_screening_market_hold(self.db,operation):
                 # Preserve accepted custody; the ordinary next tick performs
@@ -875,19 +808,14 @@ class Coordinator:
                 return self.store.report('WAITING',account,wait_reason='SCREENING_HOLD_RECONCILING')
             data['screen']=index
             if not initial:data['replacements']+=1
-            exposed=self.exposed_symbols(account)
-            eligible=[s for s in coins if s not in data['seen'] and s not in day_exclusions and s not in exposed and s not in MANUAL_ONLY_SYMBOLS]
-            rejected=[s for s in coins if s not in eligible]
-            for symbol in rejected:
-                if symbol not in data['seen']:data['seen'].append(symbol)
-            data['queue']=eligible
-            data['round_symbols']=eligible
+            data['queue']=[]
+            data['round_symbols']=[]
             data.pop('replacement_due',None)
             self.db.execute('BEGIN IMMEDIATE')
             self.save_cycle(cycle,data,'ACTIVE')
             self.db.execute("UPDATE robot_jobs SET state='COMPLETE' WHERE operation=?",(operation,))
             self.db.execute('COMMIT')
-            return self.store.report('WAITING',account,wait_reason='SCREENING_COMPLETE_ANALYSIS_PENDING' if eligible else 'SCREENING_NO_ELIGIBLE_SYMBOLS')
+            return self.store.report('WAITING',account,wait_reason='LEGACY_SCREENING_RECONCILED')
         except ResearchPaused as error:
             self.unclaim_unsent_research(operation)
             return self.store.report('WAITING',account,wait_reason=self.provider_pause_reason(error,today))
@@ -936,7 +864,8 @@ class Coordinator:
         try:
             validate=lambda v:setup(v,symbol,require_declared_rr=False,require_gross_rr=False)
             value=(self.completed_value(cached,validate) if cached else
-                self.neuro.ask(operation,ANALYSIS,SETUP_SCHEMA_V4 if policy else SETUP_SCHEMA,validate,context,
+                self.neuro.ask(operation,top50_screening.prompt(symbol) if top50_screening.ranked_operation(data,operation,symbol) else ANALYSIS,
+                    SETUP_SCHEMA_V4 if policy else SETUP_SCHEMA,validate,context,
                     continue_if=lambda:self.allowed(today)))
             if policy==DYNAMIC_RISK_MODEL:
                 # Even HOLD must be a current, hash-bound market decision;

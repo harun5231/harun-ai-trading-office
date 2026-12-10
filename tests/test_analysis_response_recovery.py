@@ -154,11 +154,14 @@ class AnalysisResponseRecoveryTests(unittest.TestCase):
         self.db.execute('UPDATE robot_cycles SET data=?',(json.dumps(self.data),))
         module,coordinator=self.coordinator();coordinator.neuro.require_key=lambda:None
         self.provider.observe_received_analysis=lambda operation:envelope
-        coordinator.screen=lambda cycle,data,count,account,today,initial:dict(count=count,seen=data['seen'])
+        coordinator.screen=self.forbid
         with patch.object(module,'day',return_value=DAY),patch.object(module.time,'time',return_value=NOW+1011), \
                 patch.object(module,'account_state',return_value={}),patch('agent.native_pending_review.review_then_advance',return_value=None):
             self.assertEqual(coordinator._tick()['wait_reason'],'ANALYSIS_UNKNOWN_REPLACEMENT_PENDING')
-            self.assertEqual(coordinator._tick(),{'count':1,'seen':['BTCUSDT']})
+            with patch.object(module.top50_screening,'step',return_value={'next':'TOP50'}) as ranked:
+                self.assertEqual(coordinator._tick(),{'next':'TOP50'})
+                ranked.assert_called_once_with(coordinator,DAY,{},2)
+                self.assertEqual(json.loads(self.row('robot_cycles')['data'])['seen'],['BTCUSDT'])
         self.assertEqual(self.row('api_requests'),dict(old,state=UNKNOWN_TERMINAL))
         self.assertEqual(self.row('research_browser_requests'),request)
         self.assertTrue(received_nonexecuted(self.db,self.row('robot_candidates')))
@@ -209,11 +212,14 @@ class AnalysisResponseRecoveryTests(unittest.TestCase):
         module,coordinator=self.coordinator()
         self.provider.observe_received_analysis=lambda operation:envelope
         coordinator.neuro.require_key=lambda:None
-        coordinator.screen=lambda cycle,data,count,account,today,initial:dict(count=count,seen=data['seen'])
+        coordinator.screen=self.forbid
         with patch.object(module,'day',return_value=DAY),patch.object(module.time,'time',return_value=NOW+1011), \
                 patch.object(module,'account_state',return_value={}),patch('agent.native_pending_review.review_then_advance',return_value=None):
             self.assertEqual(coordinator._tick()['wait_reason'],'ANALYSIS_UNKNOWN_REPLACEMENT_PENDING')
-            self.assertEqual(coordinator._tick(),{'count':1,'seen':['BTCUSDT']})
+            with patch.object(module.top50_screening,'step',return_value={'next':'TOP50'}) as ranked:
+                self.assertEqual(coordinator._tick(),{'next':'TOP50'})
+                ranked.assert_called_once_with(coordinator,DAY,{},2)
+                self.assertEqual(json.loads(self.row('robot_cycles')['data'])['seen'],['BTCUSDT'])
         self.assertEqual(self.row('api_requests'),dict(old,state=UNKNOWN_TERMINAL))
         self.assertEqual(self.row('robot_jobs'),dict(job,state='REQUEST_REJECTED'))
         self.assertEqual(self.row('research_browser_requests'),request)
@@ -626,12 +632,13 @@ class AnalysisResponseRecoveryTests(unittest.TestCase):
         self.db.execute('INSERT INTO robot_candidates VALUES(?,?,?,?,?,?)',
             (CYCLE+':analysis-v9:ETHUSDT',CYCLE,'ETHUSDT','HOLD',None,None))
         module,coordinator=self.coordinator();calls=[]
-        coordinator.screen=lambda cycle,data,count,account,today,initial:(calls.append(count)or{'count':count})
+        coordinator.screen=self.forbid
         with patch.object(module,'day',return_value=DAY),patch.object(module.time,'time',return_value=NOW+150), \
                 patch.object(module,'account_state',return_value={}), \
                 patch('agent.native_pending_review.review_then_advance',return_value=None):
-            result=coordinator._tick()
-        self.assertEqual(result,{'count':2});self.assertEqual(calls,[2])
+            with patch.object(module.top50_screening,'step',return_value={'next':'TOP50'}) as ranked:
+                result=coordinator._tick()
+        self.assertEqual(result,{'next':'TOP50'});ranked.assert_called_once_with(coordinator,DAY,{},2)
 
     def test_only_sealed_failed_candidate_can_be_replaced(self):
         self.db.execute('BEGIN IMMEDIATE')
@@ -675,18 +682,19 @@ class AnalysisResponseRecoveryTests(unittest.TestCase):
         self.assertEqual(json.loads(self.row('robot_cycles')['data'])['queue'],['ETHUSDT'])
         self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
 
-    def test_actual_native_scheduler_screens_actual_two_free_slots_after_stale_recovery(self):
+    def test_actual_native_scheduler_passes_two_free_slots_to_top50_after_stale_recovery(self):
         envelope=self.fixture(stale=True,approval=False)
         self.assertEqual(recover_received_analysis(self.provider,envelope,now=NOW+301),'NOEXEC')
         data=json.loads(self.row('robot_cycles')['data']);data['queue']=[];data['round_symbols']=['BTCUSDT']
         self.db.execute('UPDATE robot_cycles SET data=?',(json.dumps(data),))
         module,coordinator=self.coordinator();calls=[]
-        coordinator.screen=lambda cycle,data,count,account,today,initial:(calls.append(count) or {'count':count})
+        coordinator.screen=self.forbid
         with patch.object(module,'day',return_value=DAY),patch.object(module.time,'time',return_value=NOW+302), \
                 patch.object(module,'account_state',return_value={}), \
                 patch('agent.native_pending_review.review_then_advance',return_value=None):
-            result=coordinator._tick()
-        self.assertEqual(result,{'count':2});self.assertEqual(calls,[2])
+            with patch.object(module.top50_screening,'step',return_value={'next':'TOP50'}) as ranked:
+                result=coordinator._tick()
+        self.assertEqual(result,{'next':'TOP50'});ranked.assert_called_once_with(coordinator,DAY,{},2)
 
     def test_initial_only_material_proves_posted_attachments_and_stale_nonexecution(self):
         from agent.native_analysis_material import retain_prepared,read_prepared
@@ -778,6 +786,23 @@ class AnalysisResponseRecoveryTests(unittest.TestCase):
             if item['value']['reply_sha256']==sha(reply)),decision)
         self.assertEqual(self.row('api_requests')['state'],'COMPLETE')
         self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
+
+    def test_top50_recovery_requires_exact_mini_hold_not_json_or_clarification(self):
+        from worker.analysis_response_recovery import _approval
+        reply='COIN: BTCUSDT\nARAH: HOLD\nRR di harga saat ini belum sesuai.'
+        for action,expected in (('NONE',False),('CLARIFY',False),('HOLD',True)):
+            with self.subTest(action=action):
+                kwargs={'approval':False} if action=='NONE' else {'mini_decision':
+                    dict(action=action,symbols=['BTCUSDT'],question='Adakah level limit yang layak?' if action=='CLARIFY' else '')}
+                proof=self.fixture(reply=reply+'\nKonteks: '+action,**kwargs)['observation']
+                intent=next(item['value']for name,item in proof['receipt_files'].items() if name.endswith('.intent.json'))
+                with patch('worker.analysis_response_recovery._top50_mini_review',return_value=True):
+                    self.assertIs(_approval(proof,self.payload,intent['followup_context_sha256'],
+                        {'side':'HOLD'}),expected)
+                    if action=='CLARIFY':
+                        self.assertTrue(_approval(proof,self.payload,intent['followup_context_sha256'],
+                            {'side':'HOLD'},sealed_final=True))
+
 
     def test_same_identity_complete_for_authored_hold_is_repairable_conflict(self):
         self.envelope=self.fixture(reply='COIN: BTCUSDT\nARAH: HOLD\nKeputusan pasar terkini.',

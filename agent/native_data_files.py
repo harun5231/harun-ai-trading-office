@@ -25,6 +25,19 @@ FINAL_JSON_REQUEST_ENDING = (
     'Setelah penjelasanmu, akhiri jawaban dengan satu JSON final sesuai format yang diminta.')
 
 
+TOP50_OWNER_PROMPT_SHA256 = "c56acdf2816e9aced208b7d29ab636b95389db7be00a1bf6abe9122e598aa231"
+
+def _owner_top50(payload):
+    context = payload.get('context')
+    if not isinstance(context, dict):
+        return False
+    symbol, operation, prompt = context.get('symbol'), payload.get('operation'), payload.get('prompt')
+    return (type(symbol) is type(operation) is type(prompt) is str
+        and re.fullmatch(r'[A-Z0-9]{2,24}USDT', symbol)
+        and operation.endswith(':analysis-v9:' + symbol)
+        and hashlib.sha256(prompt.replace(symbol,'[COIN]').encode()).hexdigest()==TOP50_OWNER_PROMPT_SHA256)
+
+
 def final_json_prompt(payload, rendered):
     """Add the public phase contract only at a NEW rendered-send boundary.
 
@@ -36,6 +49,12 @@ def final_json_prompt(payload, rendered):
     required = payload.get('output_schema', {}).get('required')
     _need(type(required) is list and all(type(name) is str for name in required))
     fields = set(required)
+    if {'symbol','side'} <= fields and _owner_top50(payload):
+        marker = payload.get('marker')
+        _need(type(marker) is str and marker and '\n' not in marker and rendered.count(marker)==1)
+        result = 'Acuan percakapan: ' + marker + '\n\n' + payload['prompt']
+        _need(len(result.encode('utf-8')) <= MAX_PROMPT_BYTES and web_prompt_allowed(result))
+        return result
     context = payload.get('context') or {}
     _need(type(context) is dict)
     if fields == {'symbols'}:
