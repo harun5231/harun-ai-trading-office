@@ -111,7 +111,18 @@ def _number_values(value):
     if type(value) not in (str, int, float, Decimal):
         return set()
     result = set()
-    for token in re.findall(r'(?<![A-Za-z0-9_])\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?', str(value), re.ASCII):
+    # Both separators and complete three-digit groups make the decimal mark unambiguous.
+    grouped = (r'(?<![A-Za-z0-9_.,])(?:[0-9]{1,3}(?:,[0-9]{3})+\.[0-9]+'
+               r'|[0-9]{1,3}(?:\.[0-9]{3})+,[0-9]+)(?![A-Za-z0-9_]|[.,][0-9])')
+
+    def normalize(match):
+        token = match.group()
+        if token.rfind('.') > token.rfind(','):
+            return token.replace(',', '')
+        return token.replace('.', '').replace(',', '.')
+
+    source = re.sub(grouped, normalize, str(value))
+    for token in re.findall(r'(?<![A-Za-z0-9_])\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?', source, re.ASCII):
         try:
             parsed = Decimal(token.replace(',', '.'))
         except InvalidOperation:
@@ -524,6 +535,41 @@ def validate_decision(value, request):
              'DIALOGUE_MODEL_RESULT_INVALID')
     need(action != 'COMPLETE' or phase in {'ANALYSIS', 'POST_TRADE_EVALUATION'}, 'DIALOGUE_MODEL_RESULT_INVALID')
     return value
+
+
+def prepare_analysis_decision(value, request):
+    """Keep already-authored questions when only a draft's extra numbers are refused."""
+    try:
+        return validate_decision(value, request)
+    except DialogueError as error:
+        if (str(error) != 'DIALOGUE_PRICE_PROPOSAL_REFUSED' or request['phase'] != 'ANALYSIS'
+                or request.get('analysis_snapshot') is not True or value['action'] != 'CLARIFY'
+                or validate_conversation_context(request) is None):
+            raise
+        question = value['question']
+        if not web_prompt_allowed(question):
+            raise
+        validate_position_size_discussion(question, request['phase'])
+        # Keep complete independently meaningful questions. Discarding only digits
+        # could change the meaning of a proposed level or a conditional setup.
+        retained = []
+        for sentence in re.split(r'(?<=[.!?])\s+|\n[ \t]*\n', question.strip()):
+            sentence = sentence.strip()
+            if (not re.fullmatch(r'(?is)(?:apa(?:kah)?|bagaimana|bisa(?:kah)?|adakah|mana|kapan|'
+                   r'di mana|seperti apa|jika|bila|kalau)\b[^!?]*\?', sentence)
+                    or re.search(r'\b(?:angka|harga|level|nilai|rentang|skenario|zona)\s+'
+                                 r'(?:itu|tersebut|di\s+atas|tadi)\b', sentence, re.I)):
+                continue
+            try:
+                if validate_web_question(sentence, request) == sentence and sentence not in retained:
+                    retained.append(sentence)
+            except DialogueError:
+                continue
+        if not retained:
+            raise
+        safe_question = '\n\n'.join(retained)
+        need(validate_web_question(safe_question, request) == safe_question, 'DIALOGUE_MODEL_RESULT_INVALID')
+        return validate_decision({**value, 'question': safe_question}, request)
 
 
 def validate_result(value, request):
@@ -1231,7 +1277,7 @@ class DialogueEngine:
                         and key_identity(self.key_file) == dispatched_key[0]
                         and self.model.evidence().get('verified') is True):
                     self._authenticated_key_identity = dispatched_key[0]
-                value = validate_decision({'action':decision.action,
+                value = prepare_analysis_decision({'action':decision.action,
                     'symbols':list(decision.symbols),'question':decision.question}, request)
                 result = {'schema_version':1, 'ok':True,
                     **{key:request[key] for key in ('request_id','conversation_id','phase','reply_sha256')},

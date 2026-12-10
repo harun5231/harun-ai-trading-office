@@ -1,11 +1,36 @@
 """Release safeguards for the fixed #2132 runtime, no registry or provider access."""
+import ast
 import json
+import tempfile
 import types
 import unittest
 from unittest.mock import patch
 from pathlib import Path
 
 from scripts import publish_top50_hold_206_mini as publisher
+from scripts import prepare_mini_dialogue_runtime as standard
+from tests.test_agent_dialogue_service import request as fixture_request
+
+
+def service_module(source):
+    module = types.ModuleType("agent.dialogue_service_offline_fixture")
+    module.__package__ = "agent"
+    exec(compile(source, publisher.SERVICE, "exec"), vars(module))
+    return module
+
+
+def top50_request(service):
+    reply = "ETHUSDT. Harga acuan 3211.45. Struktur masih perlu dinilai."
+    turns = [{"role": "user", "text": "Tinjau setup ETHUSDT."},
+             {"role": "assistant", "text": reply, "complete": True}]
+    identity = {"operation": "2026-12-10:robot-v9:0:analysis-v9:ETHUSDT", "request_sha256": "d" * 64,
+                "reply_sha256": publisher.digest(reply.encode()), "phase": "ANALYSIS",
+                "transcript_sha256": publisher.digest(service.canonical(turns).encode())}
+    return {"phase": "ANALYSIS", "analysis_snapshot": True, "reply": reply, "reply_sha256": identity["reply_sha256"],
+            "request_id": publisher.digest(service.canonical(identity).encode()),
+            "conversation_context": {"native_operation": identity["operation"],
+                                     "native_request_sha256": identity["request_sha256"], "turns": turns},
+            "market_context": {"symbol": "ETHUSDT", "mark_price": "3211.45"}}
 
 class PublicationScopeTests(unittest.TestCase):
     def test_exact_stage_overlays(self):
@@ -14,28 +39,29 @@ class PublicationScopeTests(unittest.TestCase):
         self.assertEqual({path: publisher.digest(data) for path,data in files.items()},
                          {path: publisher.AFTER[path] for path in files})
 
-    def test_structure_successor_changes_only_reviewed_helper(self):
+    def test_structure_successor_changes_only_reviewed_analysis_guards(self):
         [candidate_path] = publisher.discussion_structure_inputs()
         self.assertEqual(candidate_path, publisher.SERVICE)
         active = publisher.inputs()[candidate_path].decode()
         candidate = publisher.discussion_structure_inputs()[candidate_path].decode()
-        previous_helper = publisher.structure_helper(active)
-        successor_helper = publisher.structure_helper(candidate)
-        self.assertEqual(candidate.replace(successor_helper, previous_helper, 1), active)
+        active_functions, successor_functions = ({node.name: ast.get_source_segment(source, node)
+            for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)} for source in (active, candidate))
+        for name in ("_without_discussion_structure", "_number_values"):
+            candidate = candidate.replace(successor_functions[name], active_functions[name], 1)
+        candidate = candidate.replace(successor_functions["prepare_analysis_decision"] + "\n\n\n", "", 1)
+        candidate = candidate.replace("value = prepare_analysis_decision({'action':decision.action,",
+                                      "value = validate_decision({'action':decision.action,", 1)
+        self.assertEqual(candidate, active)
         publication = publisher.DISCUSSION_STRUCTURE
         self.assertEqual(publication.before, publisher.AFTER)
         self.assertEqual(publication.after, {**publication.before,
-                         candidate_path: publisher.digest(candidate.encode())})
+                         candidate_path: publisher.digest(publisher.discussion_structure_inputs()[candidate_path])})
+        self.assertEqual(publisher.discussion_structure_inputs()[candidate_path], standard.build_source())
 
     def test_installed_mini_rejects_previously_proven_grammar_and_successor_keeps_price_guard(self):
         service_path = publisher.SERVICE
-        modules = []
-        for source in (publisher.inputs()[service_path], publisher.discussion_structure_inputs()[service_path]):
-            module = types.ModuleType("agent.dialogue_service_offline_fixture")
-            module.__package__ = "agent"
-            exec(compile(source, service_path, "exec"), vars(module))
-            modules.append(module)
-        before, after = modules
+        before, after = map(service_module, (publisher.inputs()[service_path],
+                                              publisher.discussion_structure_inputs()[service_path]))
         fixture_path = Path(__file__).with_name("fixtures") / "mini_wif_compose_structural_numbers_20261126.json"
         for example in json.loads(fixture_path.read_text())["examples"]:
             authored = example["raw_decision"]
@@ -52,6 +78,75 @@ class PublicationScopeTests(unittest.TestCase):
                     unsafe = {**decision, "question": decision["question"] + " SL 123456.789."}
                     with self.assertRaisesRegex(after.DialogueError, "DIALOGUE_PRICE_PROPOSAL_REFUSED"):
                         after.validate_decision(unsafe, request)
+
+    def test_grouped_prices_match_exact_source_only(self):
+        service = service_module(publisher.discussion_structure_inputs()[publisher.SERVICE])
+        request = top50_request(service)
+        for price in ("3,211.45", "3.211,45"):
+            question = f"Apakah harga acuan {price} masih relevan untuk struktur?"
+            with self.subTest(price=price):
+                self.assertEqual(service.validate_web_question(question, request), question)
+        for price in ("3,211.46", "3.211,451", "3.21,45", "3,211", "3.211", "3,211.45.67", "３,２１１.４５"):
+            with self.subTest(price=price), self.assertRaisesRegex(service.DialogueError, "DIALOGUE_PRICE_PROPOSAL_REFUSED"):
+                service.validate_web_question(f"Apakah ENTRY {price} layak?", request)
+        request["reply"] = "ETHUSDT. Angka acuan 123456789.12."
+        for value in ("123,456,789.12", "123.456.789,12"):
+            self.assertEqual(service.validate_web_question(f"Apakah angka {value} sesuai sumber?", request),
+                             f"Apakah angka {value} sesuai sumber?")
+
+    def test_only_independent_authored_questions_survive_numeric_failure(self):
+        service = service_module(publisher.discussion_structure_inputs()[publisher.SERVICE])
+        request = top50_request(service)
+        first = "Apakah harga acuan 3.211,45 tetap layak setelah konfirmasi struktur?"
+        second = "Bagaimana menentukan SL dari titik invalidasi?"
+        unsafe = "Saya mengusulkan ENTRY 3.171,5 dan RR 17."
+        question = f"{unsafe}\n\n{first} {second} {first} Apakah level tersebut aman?"
+        raw = {"action": "CLARIFY", "symbols": ["ETHUSDT"], "question": question}
+        with self.assertRaisesRegex(service.DialogueError, "DIALOGUE_PRICE_PROPOSAL_REFUSED"):
+            service.validate_decision(raw, request)
+        accepted = service.prepare_analysis_decision(raw, request)
+        self.assertEqual(accepted, {**raw, "question": first + "\n\n" + second})
+        self.assertEqual(service.validate_decision(accepted, request), accepted)
+        self.assertEqual(service.validate_web_question(accepted["question"], request), accepted["question"])
+        self.assertEqual(raw["question"], question)
+        for invalid in ("Apakah ENTRY 3.171,5 baik?", unsafe + " Apakah level tersebut aman?",
+                        unsafe + " Berikan rekomendasi quantity. " + second):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(service.DialogueError, "DIALOGUE_PRICE_PROPOSAL_REFUSED"):
+                service.prepare_analysis_decision({**raw, "question": invalid}, request)
+
+    def test_receipt_reuses_prepared_clarification_without_another_model_call(self):
+        service = service_module(publisher.discussion_structure_inputs()[publisher.SERVICE])
+        request = top50_request(service)
+        # Use the full synthetic 400-candle request for service admission.
+        context = fixture_request(phase="ANALYSIS", reply=request["reply"])
+        request = {**context, **request, "market_context": {**context["market_context"], "symbol": "ETHUSDT"}}
+        source = "Bagaimana menentukan SL dari titik invalidasi?"
+        calls = []
+
+        def offline_transport(payload):
+            calls.append(payload)
+            decision = {"action": "CLARIFY", "symbols": ["ETHUSDT"],
+                        "question": "ENTRY contoh 987654.123. " + source}
+            return {"status": "completed", "output": [{"type": "message", "content": [
+                {"type": "output_text", "text": json.dumps(decision)}]}]}
+
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            key = base / "model.key"
+            key.write_text("synthetic-test-model-key-0123456789")
+            key.chmod(0o600)
+            memory = service.Memory(base / "agent.sqlite3")
+            try:
+                model = service.OpenAIDialogue(key, memory, transport=offline_transport)
+                engine = service.DialogueEngine(memory, key, model=model)
+                result = engine.process(request)
+                self.assertEqual(result["decision"]["question"], source)
+                self.assertFalse(result["trading_authority"])
+                self.assertEqual(engine.process({**request, "deadline_epoch": request["deadline_epoch"] + 1}), result)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(memory.db.execute("SELECT state FROM operations").fetchall(), [("DONE",)])
+            finally:
+                memory.close()
 
     def test_expected_config_change_is_provenance_only(self):
         revision = "1" * 40

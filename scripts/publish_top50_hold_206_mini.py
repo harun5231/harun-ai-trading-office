@@ -12,6 +12,11 @@ import sys
 import tempfile
 import zlib
 
+if __package__:
+    from .prepare_mini_dialogue_runtime import apply_reviewed_analysis_guards
+else:
+    from prepare_mini_dialogue_runtime import apply_reviewed_analysis_guards
+
 SMOKE_SHA = "ed33b9c5dd871aeb03e9a9e81040710e88c473287e770451a7efd28733573c09"
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,6 +50,7 @@ STRUCTURE_HELPER = "_without_discussion_structure"
 STRUCTURE_BEFORE = "1fa1fa4840c6f0ffc04834ae55584a6da5d5e7de02697834bcc3f2bc026d6c42"
 STRUCTURE_AFTER = "5c4260769eec1ddf6d4060281276f7e0b0ff17f724178eb6106929143f3df770"
 STRUCTURE_SERVICE = "2404e57a74474bab55fec3c0abeb2d33fc7f530f8ac8e59acc93bde476af4869"
+CLARIFICATION_SERVICE = "7d15fba88fc8317a627525efacbe457ef9b9f34613a1711f81a19445479e90d5"
 
 
 @dataclass(frozen=True)
@@ -71,7 +77,7 @@ DISCUSSION_STRUCTURE = Publication(
     "TOP50_MINI_DISCUSSION_STRUCTURE_V1", "dialogue-top50-structure",
     "sha256:605b49aae9ef848bc3c2acd3f810cae12f191975619539787483e908c2a0e2c4",
     "6793ef219ddc628868a0944c3fd0aed3fbd94c81", AFTER,
-    {**AFTER, SERVICE: STRUCTURE_SERVICE},
+    {**AFTER, SERVICE: CLARIFICATION_SERVICE},
     dict(office_fix_commit="4c85655d284c6ce49a1a68c2ac0bbfb71b37cbfb",
          replaced_source=SERVICE, replaced_source_sha256=AFTER[SERVICE]),
 )
@@ -112,15 +118,16 @@ def structure_helper(source):
 
 
 def discussion_structure_inputs():
-    """Restore only the reviewed #149 grammar on the installed #206 source."""
+    """Prepare the reviewed discussion guards on the installed #206 source."""
     retained = inputs()[SERVICE].decode()
+    reviewed_source = (ROOT / SERVICE).read_text()
     old = structure_helper(retained)
-    reviewed = structure_helper((ROOT / SERVICE).read_text())
+    reviewed = structure_helper(reviewed_source)
     need(retained.count(old) == 1 and digest(old.encode()) == STRUCTURE_BEFORE
          and digest(reviewed.encode()) == STRUCTURE_AFTER,
          "DISCUSSION_STRUCTURE_PREIMAGE_CHANGED")
-    candidate = retained.replace(old, reviewed, 1).encode()
-    need(digest(candidate) == STRUCTURE_SERVICE, "DISCUSSION_STRUCTURE_POSTIMAGE_CHANGED")
+    candidate = apply_reviewed_analysis_guards(retained, reviewed_source).encode()
+    need(digest(candidate) == CLARIFICATION_SERVICE, "DISCUSSION_STRUCTURE_POSTIMAGE_CHANGED")
     compile(candidate, SERVICE, "exec")
     return {SERVICE: candidate}
 

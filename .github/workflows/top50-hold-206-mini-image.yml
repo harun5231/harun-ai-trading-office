@@ -7,6 +7,7 @@ on:
       - 'deploy/top50-hold-206-runtime.json'
       - 'deploy/neurobro-dialogue.contract.json'
       - 'scripts/publish_top50_hold_206_mini.py'
+      - 'scripts/prepare_mini_dialogue_runtime.py'
       - 'scripts/smoke_top50_hold_206_mini.py'
       - 'tests/test_top50_hold_206_mini_publication.py'
       - 'tests/fixtures/mini_wif_compose_structural_numbers_20261126.json'
