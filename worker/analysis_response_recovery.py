@@ -1053,6 +1053,13 @@ def resume_uncertain_analysis(coordinator,today,account,*,only_operation=None):
             return coordinator.store.report('WAITING',account,wait_reason='ANALYSIS_CONTINUATION_REPLY_RECONCILING')
         active=active_grant(coordinator.db,operation)
         if active is not None and active['state']=='NOT_SENT':
+            from .analysis_mini_unknown_settlement import observe_mini_unknown
+            disposition=observe_mini_unknown(coordinator.neuro,envelope,active,now=time.time(),
+                permitted=lambda:coordinator.allowed(today))
+            if disposition is not None:
+                reason=('ANALYSIS_TECHNICAL_NOEXEC_REPLACEMENT_PENDING' if disposition=='SETTLED'
+                    else 'ANALYSIS_MINI_UNKNOWN_RECOVERY_PENDING')
+                return coordinator.store.report('WAITING',account,wait_reason=reason)
             # Its admitted queue is intentionally retained. Reconcile this
             # positive pre-upload failure before ordinary cached-job handling.
             grant=retry_not_sent(coordinator.neuro,envelope,permitted=continuation_permitted)
