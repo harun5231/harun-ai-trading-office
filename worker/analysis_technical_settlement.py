@@ -131,6 +131,9 @@ def technical_terminal_outcome(provider, binding):
     api = _row(provider.db, "api_requests", "operation", binding["operation"])
     if (journal is None or journal["phase"] != PHASE) and (api is None or api["state"] != STATE):
         return None
+    from .analysis_mini_unknown_settlement import PHASE as MINI_UNKNOWN_PHASE, settled_outcome
+    if journal is not None and journal["phase"] == MINI_UNKNOWN_PHASE:
+        return settled_outcome(provider, binding, journal)
     verified, checked, cursor, _ = _readback(provider, binding["operation"], journal,
                                              required_binding=binding)
     _assert(verified["provider_delivery_outcome"] == "UNKNOWN")
@@ -168,6 +171,15 @@ def settle_technical_terminal(provider, envelope, terminal_entry, *, now, permit
     raw = wire(dict(format="NATIVE_TECHNICAL_TERMINAL_SETTLEMENT_V1", validated=verified,
                     envelope=envelope, terminal_entry=terminal_entry, binding=binding,
                     grant_row=grant_row, unknown_return=audit, chart_max_age=provider.chart_max_age))
+    _commit_terminal_noexec(provider, operation, before, grant_row, audit, binding, anchor,
+                            raw, phase=PHASE, now=now, permitted=permitted)
+    return verified
+
+
+def _commit_terminal_noexec(provider, operation, before, grant_row, audit, binding, anchor,
+                            raw, *, phase, now, permitted):
+    db = provider.db
+    cycle_id = before["robot_cycles"]["id"]
     preimage = wire(before)
     db.execute("BEGIN IMMEDIATE")
     try:
@@ -180,10 +192,10 @@ def settle_technical_terminal(provider, envelope, terminal_entry, *, now, permit
                      (SELECT rowid FROM robot_jobs WHERE operation=?)""", (cycle_id, operation)).fetchone()
                  and _rank(db, before["robot_cycles"], operation, pending=True)[:2] == (binding, anchor))
         db.execute("INSERT INTO analysis_response_recoveries VALUES(?,?,?,?,?,?,?,?)",
-            (operation, verified["request_sha256"], sha(raw), raw, preimage, PHASE, now, now))
+            (operation, grant_row["request_sha256"], sha(raw), raw, preimage, phase, now, now))
         _assert(db.execute("""UPDATE api_requests SET state=?,failure_code=? WHERE operation=?
                    AND body_hash=? AND state='PENDING' AND output IS NULL AND attempts=1""",
-                   (STATE, STATE, operation, verified["request_sha256"])).rowcount == 1)
+                   (STATE, STATE, operation, grant_row["request_sha256"])).rowcount == 1)
         _assert(db.execute("""UPDATE robot_jobs SET state='REQUEST_REJECTED'
                    WHERE operation=? AND cycle=? AND state='PENDING'""",
                    (operation, cycle_id)).rowcount == 1)
@@ -192,12 +204,12 @@ def settle_technical_terminal(provider, envelope, terminal_entry, *, now, permit
                         WHERE id=? AND cycle=? AND status='REJECTED' AND plan IS NULL""",
                         (STATE, operation, cycle_id)).rowcount == 1)
         _assert(db.execute("""UPDATE analysis_continuation_grants SET state=?,updated=? WHERE grant_id=?
-                   AND state='UNKNOWN' AND result IS NULL AND updated=?""",
-                   (GRANT_STATE, now, grant_row["grant_id"], grant_row["updated"])).rowcount == 1)
+                   AND state=? AND result IS ? AND updated=?""",
+                   (GRANT_STATE, now, grant_row["grant_id"], grant_row["state"], grant_row["result"],
+                    grant_row["updated"])).rowcount == 1)
         _validate_terminal_rows(db, operation, before, grant_row, now)
         _assert(permitted() is True)
         db.execute("COMMIT")
     except BaseException:
         db.execute("ROLLBACK")
         raise
-    return verified

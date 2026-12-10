@@ -342,7 +342,7 @@ def validate_manual_context_receipts(provider,proof,payload):
     return descriptors
 
 
-def _lost_not_sent(provider,row,envelope,now):
+def _lost_not_sent(provider,row,envelope,now,*,live=True):
     """An actual latest native closure can recover a lost HTTP disposition."""
     import re
     grant=json.loads(row['grant']);payload,api=_body(provider,row['operation'])
@@ -402,12 +402,13 @@ def _lost_not_sent(provider,row,envelope,now):
                 need(proof['finished_at']>row['updated']
                     and proof['observed_at']>=row['updated'],
                     'ANALYSIS_CONTINUATION_CLOSURE_ALREADY_CONSUMED')
-    before=json.loads(row['preimage'])
-    need(_row(provider.db,'robot_cycles','id',before['robot_cycles']['id'])==json.loads(row['admitted_cycle'])
-        and _row(provider.db,'robot_candidates','id',row['operation'])==before['robot_candidates']
-        and _row(provider.db,'api_requests','operation',row['operation'])==dict(before['api_requests'],state='PENDING')
-        and _row(provider.db,'robot_jobs','operation',row['operation'])==dict(before['robot_jobs'],state='PENDING')
-        and not provider.db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?',(row['operation'],)).fetchone())
+    if live:
+        before=json.loads(row['preimage'])
+        need(_row(provider.db,'robot_cycles','id',before['robot_cycles']['id'])==json.loads(row['admitted_cycle'])
+            and _row(provider.db,'robot_candidates','id',row['operation'])==before['robot_candidates']
+            and _row(provider.db,'api_requests','operation',row['operation'])==dict(before['api_requests'],state='PENDING')
+            and _row(provider.db,'robot_jobs','operation',row['operation'])==dict(before['robot_jobs'],state='PENDING')
+            and not provider.db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?',(row['operation'],)).fetchone())
     return result
 
 
