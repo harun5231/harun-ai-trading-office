@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +18,7 @@ from agent import dialogue_service as d
 from agent.llm import OpenAIDialogue
 from agent.memory import Memory
 from agent.native_analysis_receipt import digest, persist_review, prefix
+from agent import native_chart_followup as followup
 from agent.native_market_context import convert_native_market_context
 from tests.test_agent_closed_candles_200 import native_context_200
 
@@ -102,7 +104,14 @@ class DialogueClientTests(unittest.TestCase):
         payload, value, turns = top50_review_request()
         research = self.base / 'profile' / 'research'
         research.mkdir(mode=0o700, parents=True)
-        self.client.bind_native_analysis_receipts(research, lambda: (payload, value['conversation_id']))
+        room = SimpleNamespace(store=SimpleNamespace(root=research), _connection=object(),
+                               _payload=payload, conversation_id=value['conversation_id'])
+        delegated = SimpleNamespace(daily_room=room, client=self.client)
+        with patch.object(followup, 'importlib', SimpleNamespace(import_module=lambda name: None)), \
+                patch.object(followup, 'ActorCharts'), \
+                patch('agent.native_browser_hook.install_native_bridge', return_value=delegated):
+            self.assertIs(followup.install_actor_bridge(object(), actor=object(), archive_root=research,
+                                                       expected_playwright_version='1.55.0'), delegated)
 
         def clarify(model_request):
             self.calls.append(model_request)
@@ -133,19 +142,39 @@ class DialogueClientTests(unittest.TestCase):
         self.assertFalse(result['trading_authority'])
 
     def test_native_review_different_answer_uses_transport_but_same_id_mismatch_fails_closed(self):
-        _, payload, value, _ = self.seed_native_analysis_review()
+        _, _, value, _ = self.seed_native_analysis_review()
         changed = copy.deepcopy(value)
         changed['market_context']['mark_price'] = '65001.125'
         with patch.object(c.socket, 'socket') as connection:
             with self.assertRaisesRegex(d.DialogueError, 'OPERATION_UNKNOWN'):
                 self.client.request(changed)
             connection.assert_not_called()
-        _, fresh, turns = top50_review_request('BTCUSDT. Ulangi konteks chart yang terbaru.')
+        _, fresh, _ = top50_review_request('BTCUSDT. Ulangi konteks chart yang terbaru.')
         fresh['market_context'] = value['market_context']
         self.assertNotEqual(fresh['request_id'], value['request_id'])
         result = self.client.request(fresh)
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(result['request_id'], fresh['request_id'])
+
+    def test_native_review_reuses_fresh_followup_with_same_author_text_and_distinct_transcript(self):
+        research, payload, value, _ = self.seed_native_analysis_review()
+        followup_request = copy.deepcopy(value)
+        turns = followup_request['conversation_context']['turns']
+        turns.extend([{'role': 'user', 'id': 'user-b', 'text': 'Apakah bahan chart dapat dibaca?'},
+                      {'role': 'assistant', 'id': 'assistant-b', 'text': value['reply'], 'complete': True}])
+        now = time.time()
+        followup_context = native_context_200(now)
+        followup_context['mark_price']['price'] = '65001.125'
+        followup_request['market_context'] = convert_native_market_context(followup_context, now=now)
+        followup_request['request_id'] = digest(dict(operation=payload['operation'], request_sha256=payload['request_sha256'],
+            reply_sha256=value['reply_sha256'], phase=value['phase'], transcript_sha256=digest(turns)))
+        self.assertNotEqual(followup_request['request_id'], value['request_id'])
+        actual = self.client.request(followup_request)
+        persist_review(research, payload, followup_request, actual, turns, context=followup_context, observed_at=time.time())
+        with patch.object(c.socket, 'socket') as connection:
+            self.assertEqual(self.client.request(dict(followup_request, deadline_epoch=time.time() + 60)), actual)
+            connection.assert_not_called()
+        self.assertEqual(len(self.calls), 2)
 
     def test_native_review_requires_caller_and_immutable_positive_result(self):
         research, payload, value, _ = self.seed_native_analysis_review()

@@ -521,7 +521,9 @@ def install_actor_bridge(bridge, *, actor, archive_root, expected_playwright_ver
             return None
         return room._payload, room.conversation_id
 
-    delegated.client.bind_native_analysis_receipts(archive_root, active_scope)
+    binder = getattr(delegated.client, 'bind_native_analysis_receipts', None)
+    if callable(binder):
+        binder(archive_root, active_scope)
     return delegated
 
 
