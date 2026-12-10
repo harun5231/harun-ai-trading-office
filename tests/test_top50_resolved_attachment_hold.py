@@ -1,5 +1,9 @@
 """Offline replay of a readable Top 50 market HOLD; never contacts Neurobro."""
+from contextlib import nullcontext
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -22,6 +26,81 @@ Harga sempat menyentuh $0,024962, lalu jatuh ke low $0,017608 dengan volume besa
 q=v+"\n\n"+foot
 
 class ResolvedAttachmentHoldTests(unittest.TestCase):
+    def test_clarification_matches_native_suffix_without_absorbing_a_new_question(self):
+        from agent.native_analysis_receipt import _posted_ranked_clarification
+        from agent.native_data_files import CONTEXT_SEPARATOR
+
+        question = 'Bisa pertegas titik invalidasi?'
+        symbol = 'BTCUSDT'
+        footer = ('BTCUSDT — Binance Futures USDT Perpetual. '
+                  'Lampiran: chart asli 1H/15M dan CSV masing-masing 200 candle tertutup. '
+                  'Jika bahan belum terbaca, sebutkan bagian yang perlu diperbaiki.')
+        suffix = '\n\n' + footer + '\n\n' + 'Akhiri jawaban dengan JSON.'
+        self.assertTrue(_posted_ranked_clarification(question, question, symbol))
+        self.assertTrue(_posted_ranked_clarification(question + suffix, question, symbol))
+        self.assertTrue(_posted_ranked_clarification(question + CONTEXT_SEPARATOR + '{}', question, symbol))
+        longer = question + '\n\n' + 'Jelaskan juga alasan level ENTRY.' + suffix
+        self.assertFalse(_posted_ranked_clarification(longer, question, symbol))
+
+    def test_received_clarification_reuses_review_after_chart_interval_changes(self):
+        from agent.dialogue_service import dialogue_operation_memo
+        from agent.native_analysis_receipt import digest, read_reviews
+
+        class ChartRefreshReached(Exception):
+            pass
+
+        case = native.NativeFreshFollowupTests()
+        case.harness()
+        day = '2026-12-10'
+        case.value.update(operation=day + ':robot-v9:0:analysis-v9:BTCUSDT',
+                          prompt=prompt('BTCUSDT'), output_schema=SETUP_SCHEMA_V4)
+        case.bridge.initial = 'BTCUSDT masih perlu konfirmasi struktur sebelum keputusan final.'
+        previous = case.bridge._turns
+        roles = {'native_user_role': 'user', 'native_assistant_role': 'assistant'}
+        case.bridge._turns = lambda: [dict(row, role=roles[row['role']]) for row in previous()]
+
+        def clarify(request):
+            result = {key: request[key] for key in ('request_id', 'conversation_id', 'phase', 'reply_sha256')}
+            return dict(result, schema_version=1, ok=True, authority='DIALOGUE_CONTROL_ONLY',
+                        trading_authority=False, needs_followup=True, reason='DIALOGUE_DECISION',
+                        decision=dict(action='CLARIFY', symbols=[], question=a._ATTACHMENT_FALLBACK_QUESTION))
+
+        model = Mock(side_effect=clarify)
+        memo = {}
+
+        def mini(request):
+            key = digest(dialogue_operation_memo(request))
+            if key not in memo:
+                memo[key] = model(request)
+            return memo[key]
+
+        case.reasoner.request.side_effect = mini
+        case.refresh.side_effect = ChartRefreshReached
+        with TemporaryDirectory() as base:
+            root = Path(base)
+            case.hook.daily_room = SimpleNamespace(conversation_id='neurobro:' + day + ':' + 'b' * 32,
+                                                    store=SimpleNamespace(root=root),
+                                                    operation=lambda _: nullcontext())
+            with self.assertRaises(native.OutcomeUnknown):
+                case.ask()
+            self.assertEqual(len(read_reviews(root, case.value)), 1)
+            self.assertEqual(case.refresh.call_count, 1)
+            rows = case.bridge._turns()
+            seed = dict(rows=rows, prompt=rows[0]['text'], turn_names=[rows[0]['attachments']],
+                        followup_intents=[], bound_charts=case.initial)
+            case.now += 3600
+            case.module.user_prompt = Mock(wraps=case.module.user_prompt)
+            case.bridge.operation_deadline = 80
+            case.bridge._operation_contract = case.bridge._dom_contract
+            with self.assertRaises(ChartRefreshReached):
+                case.hook._ask(case.value, case.gate, deadline=80, chart_evidence=case.initial, _received=seed)
+            case.module.user_prompt.assert_not_called()
+            model.assert_called_once()
+            self.assertEqual(case.reasoner.request.call_count, 2)
+            self.assertEqual(case.refresh.call_count, 2)
+            self.assertEqual(case.bridge.clicks, 1)
+            self.assertEqual(len(read_reviews(root, case.value)), 1)
+
     def test_real_replay_browser_and_restored_review_no_second_send(self):
         case=native.NativeFreshFollowupTests()
         case.harness()
@@ -38,9 +117,6 @@ class ResolvedAttachmentHoldTests(unittest.TestCase):
              'needs_followup':True,'reason':'DIALOGUE_DECISION'}
         case.reasoner.request=Mock(side_effect=outcome)
         case.hook.client=case.reasoner
-        from contextlib import nullcontext
-        from types import SimpleNamespace
-        from pathlib import Path
         from agent import native_analysis_receipt as receipts
         roles_room=pl['operation'][:10]
         room_id='a'*32
