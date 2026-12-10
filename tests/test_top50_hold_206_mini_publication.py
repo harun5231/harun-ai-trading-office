@@ -1,4 +1,6 @@
 """Release safeguards for the fixed #2132 runtime, no registry or provider access."""
+import json
+import types
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -11,6 +13,45 @@ class PublicationScopeTests(unittest.TestCase):
         self.assertEqual(set(files), set(publisher.AFTER) - {"agent/native_prompt_composition.py"})
         self.assertEqual({path: publisher.digest(data) for path,data in files.items()},
                          {path: publisher.AFTER[path] for path in files})
+
+    def test_structure_successor_changes_only_reviewed_helper(self):
+        [candidate_path] = publisher.discussion_structure_inputs()
+        self.assertEqual(candidate_path, publisher.SERVICE)
+        active = publisher.inputs()[candidate_path].decode()
+        candidate = publisher.discussion_structure_inputs()[candidate_path].decode()
+        previous_helper = publisher.structure_helper(active)
+        successor_helper = publisher.structure_helper(candidate)
+        self.assertEqual(candidate.replace(successor_helper, previous_helper, 1), active)
+        publication = publisher.DISCUSSION_STRUCTURE
+        self.assertEqual(publication.before, publisher.AFTER)
+        self.assertEqual(publication.after, {**publication.before,
+                         candidate_path: publisher.digest(candidate.encode())})
+
+    def test_installed_mini_rejects_previously_proven_grammar_and_successor_keeps_price_guard(self):
+        service_path = publisher.SERVICE
+        modules = []
+        for source in (publisher.inputs()[service_path], publisher.discussion_structure_inputs()[service_path]):
+            module = types.ModuleType("agent.dialogue_service_offline_fixture")
+            module.__package__ = "agent"
+            exec(compile(source, service_path, "exec"), vars(module))
+            modules.append(module)
+        before, after = modules
+        fixture_path = Path(__file__).with_name("fixtures") / "mini_wif_compose_structural_numbers_20261126.json"
+        for example in json.loads(fixture_path.read_text())["examples"]:
+            authored = example["raw_decision"]
+            for phase, action in (("COMPOSE_ANALYSIS", "PROMPT"), ("ANALYSIS", "CLARIFY")):
+                with self.subTest(phase=phase, operation=example["operation_id"]):
+                    self.assertEqual(publisher.digest(authored["question"].encode()), example["question_sha256"])
+                    request = {"phase": phase, "reply": example["original_request_evidence"]["reply"],
+                               "market_context": {"symbol": "WIFUSDT", "mark_price": "0.1343"}}
+                    decision = {**authored, "action": action}
+                    with self.assertRaisesRegex(before.DialogueError, "DIALOGUE_PRICE_PROPOSAL_REFUSED"):
+                        before.validate_decision(decision, request)
+                    accepted = after.validate_decision(decision, request)
+                    self.assertEqual(after.validate_web_question(accepted["question"], request), accepted["question"])
+                    unsafe = {**decision, "question": decision["question"] + " SL 123456.789."}
+                    with self.assertRaisesRegex(after.DialogueError, "DIALOGUE_PRICE_PROPOSAL_REFUSED"):
+                        after.validate_decision(unsafe, request)
 
     def test_expected_config_change_is_provenance_only(self):
         revision = "1" * 40
