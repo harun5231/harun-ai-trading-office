@@ -328,11 +328,24 @@ class TechnicalTerminalTests(unittest.TestCase):
         self.assertFalse(self.db.in_transaction)
 
     def test_legacy_native_producer_and_worker_agree_on_full_idle_suffix(self):
+        self.exercise_native_idle_expiry()
+
+    def test_complete_unattributed_market_hold_expires_only_after_wib_rollover(self):
+        self.exercise_native_idle_expiry(complete_reply=(
+            'Keempat lampiran sudah terbaca. Candle 15M belum tertutup.\nKeputusan: HOLD.\n'
+            '{"COIN":"BTCUSDT","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}'))
+
+    def exercise_native_idle_expiry(self, complete_reply=None):
         import queue, threading
         from agent import native_legacy_unknown as native
         from unittest.mock import Mock
         proof=copy.deepcopy(self.current["observation"])
-        proof["operation_scope"].update(verified=False,unmatched_intents=["native.4.intent.json"])
+        proof["operation_scope"].update(verified=False,unmatched_intents=["native.4.intent.json"],
+            reply_complete=True,reason="OPERATION_TRANSCRIPT_UNVERIFIED")
+        now=NOW
+        if complete_reply is not None:
+            proof["rows"][-1]["text"]=complete_reply
+            now+=86400
         proof["room_witness"]["initial_analysis_user_rows"]=[0]
         proof["room_witness"]["same_loaded_room_verified"]=True
         proof["history_restored"]=False
@@ -349,7 +362,8 @@ class TechnicalTerminalTests(unittest.TestCase):
             envelope=copy.deepcopy(self.current)
             key=target.digest(dict(operation=OP,request_sha256=self.f.request_hash))[:16]
             envelope.update(capture_name="received-analysis-observation-"+key+"-"+sha_value+".json",
-                capture_sha256=sha_value,row_count=len(proof["rows"]))
+                capture_sha256=sha_value,row_count=len(proof["rows"]),
+                last_loaded_reply_sha256=sha(proof["rows"][-1]["text"]))
             envelope["observation"]=native._project_operation(proof)
             self.f.seal(envelope)
             return envelope
@@ -359,12 +373,33 @@ class TechnicalTerminalTests(unittest.TestCase):
              patch.object(native,"_empty_owned_composer",return_value=True),\
              patch("agent.native_analysis_terminal._read_json",side_effect=lambda root,name:captures.get(name)),\
              patch("agent.native_turn_batch._write",side_effect=lambda root,name,val:captures.setdefault(name,val)):
-            e=capture(NOW+951,"8"*64)
-            with patch.object(native.time,"time",return_value=NOW+951):
+            if complete_reply is not None:
+                capture(NOW+951,"7"*64)
+                with patch.object(native.time,"time",return_value=NOW+951):
+                    self.assertIsNone(native.idle_candidate(actor,room,raw,proof,self.f.payload))
+                capture(now+951,"7"*64)
+                with patch.object(native.time,"time",return_value=now+951), \
+                     patch.dict(proof["operation_scope"],verified=True):
+                    self.assertIsNone(native.idle_candidate(actor,room,raw,proof,self.f.payload))
+                with patch.object(native.time,"time",return_value=now+951), \
+                     patch.dict(proof["operation_scope"],reason="OPERATION_MARKER_UNVERIFIED"):
+                    self.assertIsNone(native.idle_candidate(actor,room,raw,proof,self.f.payload))
+                rejects=(complete_reply.replace('BTCUSDT','ETHUSDT'),
+                         complete_reply.replace('Keputusan: HOLD.','Keputusan: LONG.').replace(
+                             '"ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null',
+                             '"ARAH":"LONG","ENTRY":"10","TP":"14","SL":"8"'),
+                         'Keempat lampiran sudah terbaca. Candle 15M belum tertutup.',
+                         complete_reply.replace('Keputusan: HOLD.','Jika harga tetap di bawah 10, HOLD.'))
+                for reply in rejects:
+                    with patch.object(native.time,"time",return_value=now+951), \
+                         patch.dict(proof["rows"][-1],text=reply):
+                        self.assertIsNone(native.idle_candidate(actor,room,raw,proof,self.f.payload))
+            e=capture(now+951,"8"*64)
+            with patch.object(native.time,"time",return_value=now+951):
                 self.assertIsNone(native.retain_idle_pair(actor,room.store.root,
                     native.idle_candidate(actor,room,raw,proof,self.f.payload),e))
-            e=capture(NOW+997,"9"*64)
-            with patch.object(native.time,"time",return_value=NOW+997):
+            e=capture(now+997,"9"*64)
+            with patch.object(native.time,"time",return_value=now+997):
                 custody=native.idle_candidate(actor,room,raw,proof,self.f.payload)
                 self.assertIsNotNone(custody)
                 pair=native.retain_idle_pair(actor,room.store.root,custody,e)
@@ -372,6 +407,6 @@ class TechnicalTerminalTests(unittest.TestCase):
             self.assertIsNone(native.idle_candidate(actor,room,raw,proof,self.f.payload))
         self.assertIsNotNone(pair)
         report=legacy.settle_unknown_expiry(self.fx.provider,e,pair["first"],pair["latest"],
-            now=NOW+999,actor_epoch=pair["actor_epoch"],permitted=lambda:True)
+            now=now+999,actor_epoch=pair["actor_epoch"],permitted=lambda:True)
         self.assertEqual(report["provider_delivery_outcome"],"UNKNOWN")
         self.assertIsNone(self.db.execute("SELECT 1 FROM order_intents WHERE candidate_id=?",(OP,)).fetchone())
