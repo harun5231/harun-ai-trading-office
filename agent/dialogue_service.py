@@ -552,19 +552,30 @@ def prepare_analysis_decision(value, request):
         validate_position_size_discussion(question, request['phase'])
         # Keep complete independently meaningful questions. Discarding only digits
         # could change the meaning of a proposed level or a conditional setup.
-        retained = []
-        for sentence in re.split(r'(?<=[.!?])\s+|\n[ \t]*\n', question.strip()):
-            sentence = sentence.strip()
-            if (not re.fullmatch(r'(?is)(?:apa(?:kah)?|bagaimana|bisa(?:kah)?|adakah|mana|kapan|'
-                   r'di mana|seperti apa|jika|bila|kalau)\b[^!?]*\?', sentence)
-                    or re.search(r'\b(?:angka|harga|level|nilai|rentang|skenario|zona)\s+'
-                                 r'(?:itu|tersebut|di\s+atas|tadi)\b', sentence, re.I)):
-                continue
+        def safe(sentence):
+            if re.search(r'\b(?:angka|harga|level|nilai|rentang|skenario|zona|area|entry|sl|tp)\s+'
+                         r'(?:itu|tersebut|di\s+atas|tadi)\b', sentence, re.I):
+                return False
             try:
-                if validate_web_question(sentence, request) == sentence and sentence not in retained:
-                    retained.append(sentence)
+                return validate_web_question(sentence, request) == sentence
             except DialogueError:
+                return False
+
+        sentences = [sentence.strip() for sentence in re.split(r'(?<=[.!?])\s+|\n[ \t]*\n', question.strip())]
+        retained = []
+        for index, sentence in enumerate(sentences):
+            direct = re.fullmatch(r'(?is)(?:apa(?:kah)?|bagaimana|bisa(?:kah)?|adakah|mana|kapan|'
+                                  r'di mana|seperti apa|jika|bila|kalau)\b[^!?]*\?', sentence)
+            assessment = re.fullmatch(r'(?is)(?:tolong|mohon)\s+nilai\s+apakah\b[^!?]*\.', sentence)
+            if not (direct or assessment) or sentence in retained or not safe(sentence):
                 continue
+            retained.append(sentence)
+            if assessment and len(sentences) > index + 2:
+                yes, no = sentences[index + 1:index + 3]
+                if (re.fullmatch(r'(?is)jika\s+layak,\s+keluarkan\b[^!?]*\bjson\b[^!?]*\.', yes)
+                        and re.fullmatch(r'(?is)jika\s+tidak\s+layak,\s+jelaskan\b[^!?]*\bhold\b[^!?]*\.', no)
+                        and safe(yes) and safe(no)):
+                    retained.extend((yes, no))
         if not retained:
             raise
         safe_question = '\n\n'.join(retained)

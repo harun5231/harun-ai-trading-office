@@ -114,6 +114,25 @@ class PublicationScopeTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(service.DialogueError, "DIALOGUE_PRICE_PROPOSAL_REFUSED"):
                 service.prepare_analysis_decision({**raw, "question": invalid}, request)
 
+    def test_authored_assessment_keeps_only_its_intact_conditional_pair(self):
+        service = service_module(publisher.discussion_structure_inputs()[publisher.SERVICE])
+        request = top50_request(service)
+        intro = ("Neurobro, konfirmasi: LIMIT ENTRY $3.211,45 disebut dengan RR 27. "
+                 "Harga terakhir 15M/running ~ $3.171,5 (mark $3.211,45).")
+        assessment = ("Tolong nilai apakah LIMIT ENTRY $3211.45 layak dipasang sekarang atau perlu adjustment "
+                      "harga limit lain agar tetap pakai SL struktural yang kamu sebut.")
+        yes = "Jika layak, keluarkan keputusan akhir dalam JSON singkat: COIN, ARAH, ENTRY, TP, SL."
+        no = "Jika tidak layak, jelaskan alasan dan rekomendasikan HOLD atau level limit alternatif dengan SL asli."
+        for sections in ((intro, assessment, yes, no), (intro, yes, assessment, no),
+                         (intro, assessment, yes, no.replace("SL asli", "SL $3.171,5"))):
+            raw = {"action": "CLARIFY", "symbols": ["ETHUSDT"], "question": " ".join(sections)}
+            with self.subTest(sections=sections), self.assertRaisesRegex(service.DialogueError, "DIALOGUE_PRICE_PROPOSAL_REFUSED"):
+                service.validate_decision(raw, request)
+            expected = "\n\n".join((assessment, yes, no)) if sections == (intro, assessment, yes, no) else assessment
+            result = service.prepare_analysis_decision(raw, request)
+            self.assertEqual(result["question"], expected)
+            self.assertEqual(service.validate_web_question(expected, request), expected)
+
     def test_receipt_reuses_prepared_clarification_without_another_model_call(self):
         service = service_module(publisher.discussion_structure_inputs()[publisher.SERVICE])
         request = top50_request(service)
