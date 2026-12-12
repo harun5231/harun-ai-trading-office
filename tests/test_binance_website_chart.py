@@ -138,6 +138,8 @@ class WebsiteCaptureFixtureTests(unittest.TestCase):
         self.empty_indicator_reads=0;self.configure_ok=True
         self.capture_clock = 10
         self.document_delay = 0
+        self.configuration_delay = 0
+        self.configuration_budgets = []
         def chunk(kind,data):return struct.pack('>I',len(data))+kind+data+struct.pack('>I',binascii.crc32(kind+data)&0xffffffff)
         scan=(b'\0'+bytes((12,20,30))*1920)*1080
         self.png=(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',1920,1080,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(scan))+chunk(b'IEND',b''))
@@ -174,7 +176,12 @@ class WebsiteCaptureFixtureTests(unittest.TestCase):
                     self.empty_indicator_reads-=1;value['indicators']=[]
                 return value
             if method=='select_timeframe':self.frame=args[0];return True
-            if method=='configure_volume_only':return self.configure_ok
+            if method=='configure_volume_only':
+                self.configuration_budgets.append(deadline - self.capture_clock)
+                if self.capture_clock + self.configuration_delay >= deadline:
+                    raise TimeoutError('public volume settings did not finish in time')
+                self.capture_clock += self.configuration_delay
+                return self.configure_ok
             if method=='hover':self.hover_x=args[0];return None
             if method=='screenshot':return self.png
             return None
@@ -251,6 +258,24 @@ class WebsiteCaptureFixtureTests(unittest.TestCase):
             self.capture(self.context,self.native_context,'CONFIG_FAIL','a'*64,archive_root=self.root)
         self.assertNotIn('screenshot',self.calls)
         self.assertFalse(self.context.pages)
+
+    def test_volume_configuration_budget_respects_capture_cleanup_and_per_action_cap(self):
+        for delay, deadline, budget in ((12, 26, 11), (20, 80, 20)):
+            with self.subTest(delay=delay, deadline=deadline):
+                self.configuration_delay = delay
+                with self.assertRaises(self.namespace['ChartUnavailable']):
+                    self.capture(self.context, self.native_context, 'SHORT_VOLUME', 'a' * 64,
+                                 archive_root=self.root, deadline=deadline)
+                self.assertEqual(self.configuration_budgets[-1], budget)
+                self.assertNotIn('screenshot', self.calls)
+                self.assertEqual(self.context.pages, [])
+        self.configuration_delay = 12
+        result = self.capture(self.context, self.native_context, 'SLOW_VOLUME', 'b' * 64,
+                              archive_root=self.root, deadline=80)
+        self.assertEqual(self.configuration_budgets[-2:], [20, 20])
+        self.assertEqual([row['timeframe'] for row in result['evidence']], ['15m', '1h'])
+        self.assertEqual(self.capture_clock, 34)
+        self.assertEqual(self.context.pages, [])
 
 
 if __name__=='__main__':unittest.main()

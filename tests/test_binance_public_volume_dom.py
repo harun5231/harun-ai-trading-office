@@ -17,7 +17,7 @@ CHROMIUM=Path(os.environ.get('HARUN_TEST_CHROMIUM_EXECUTABLE','/usr/bin/chromium
 RISK_NOTICE = ('Risk Warning: The price of this token is subject to high volatility, '
     'please be aware of the risk.')
 try:
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import TimeoutError as ActionTimeout, sync_playwright
     HAS_PLAYWRIGHT=True
 except ImportError:
     HAS_PLAYWRIGHT=False
@@ -250,6 +250,63 @@ class PublicVolumeDOMTests(unittest.TestCase):
         self.assertTrue(self.rpc(self.page,'configure_volume_only',time.monotonic()+5))
         self.assertEqual(self.page.evaluate('volumeGearClicks'),2)
         self.assertEqual(volume_only(self.observed())['policy'],'CANDLES_AND_VOLUME_ONLY')
+
+    def rerender_volume_controls(self, mode):
+        self.page.evaluate("""mode => {
+            window.controls = {toggles: [], saves: [], blockedClicks: 0};
+            document.addEventListener('click', event => {
+                const button = event.target.closest('[role=dialog] button');
+                if (button) controls.saves.push(event.isTrusted && !button.disabled &&
+                    button.contains(document.elementFromPoint(event.clientX, event.clientY)));
+            }, true);
+            document.addEventListener('click', event => {
+                const box = event.target.closest('[role=checkbox]');
+                if (!box) return;
+                controls.toggles.push(box.textContent);
+                const dialog = box.closest('[role=dialog]');
+                const fresh = dialog.cloneNode(true);
+                dialog.replaceWith(fresh);
+                const save = fresh.querySelector('button');
+                save.disabled = true;
+                if (fresh.querySelector('[aria-checked=true]')) return;
+                if (mode === 'hydrate') {
+                    save.innerHTML = '<span>Save</span>';
+                    setTimeout(() => { save.disabled = false; }, 150);
+                    return;
+                }
+                save.disabled = false;
+                if (mode === 'foreign') fresh.querySelector('span').textContent = 'Other preferences';
+                if (mode === 'blocked') {
+                    const cover = document.createElement('div');
+                    const r = save.getBoundingClientRect();
+                    Object.assign(cover.style, {position:'fixed', left:r.left+'px', top:r.top+'px',
+                        width:r.width+'px', height:r.height+'px', zIndex:'50'});
+                    cover.onclick = () => { controls.blockedClicks++; };
+                    document.body.append(cover);
+                }
+            });
+        }""", mode)
+
+    def test_volume_save_waits_for_enabled_nested_label_after_checkbox_rerenders(self):
+        self.rerender_volume_controls('hydrate')
+        self.assertTrue(self.rpc(self.page, 'configure_volume_only', time.monotonic()+5))
+        self.assertEqual(self.page.evaluate('controls'),
+                         dict(toggles=['MAVOL1','MAVOL2'], saves=[True], blockedClicks=0))
+        self.assertEqual(self.page.locator('[role=dialog]').count(), 0)
+        self.assertEqual(volume_only(self.observed())['policy'], 'CANDLES_AND_VOLUME_ONLY')
+
+    def test_replaced_or_blocked_volume_modal_never_receives_save(self):
+        for mode in ('foreign', 'blocked'):
+            with self.subTest(mode=mode):
+                self.page.reload()
+                self.rerender_volume_controls(mode)
+                with self.assertRaises((TimeoutError, ValueError, ActionTimeout)):
+                    self.rpc(self.page, 'configure_volume_only', time.monotonic()+2)
+                self.assertEqual(self.page.evaluate('controls'),
+                                 dict(toggles=['MAVOL1','MAVOL2'], saves=[], blockedClicks=0))
+                self.assertEqual(self.page.locator('[role=dialog]').count(), 1)
+                with self.assertRaises(WebsiteChartUnavailable):
+                    volume_only(self.observed())
 
     def test_public_volume_identity_does_not_depend_on_an_internal_indicator_key(self):
         for key in ('@VOL','fixture-unrecognized-key'):

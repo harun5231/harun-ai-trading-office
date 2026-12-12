@@ -33,6 +33,7 @@ SIDECAR = 'closed-200-provenance.json'
 CLEANUP_SECONDS = 5.0
 MAX_SECONDS = 90.0
 WEBSITE_NAVIGATION_SECONDS = 25.0
+VOLUME_CONFIGURATION_SECONDS = 20.0
 MAX_CONTEXT_BYTES = 2 * 1024 * 1024
 MAX_SIDECAR_BYTES = 256 * 1024
 CSP = ("default-src 'none'; img-src data:; style-src 'unsafe-inline'; "
@@ -428,7 +429,8 @@ def install_website_capture(native_namespace, *, expected_source, expected_captu
         def call(method, *args):
             guard()
             # A public navigation waits for the final document body and DOM.
-            budget = WEBSITE_NAVIGATION_SECONDS if method == 'goto' else 10
+            budget = (WEBSITE_NAVIGATION_SECONDS if method == 'goto' else
+                      VOLUME_CONFIGURATION_SECONDS if method == 'configure_volume_only' else 10)
             result = rpc(browser_context if method == 'new_page' else page,
                          method, min(work_deadline, monotonic() + budget), *args)
             guard()
