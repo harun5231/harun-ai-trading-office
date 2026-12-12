@@ -903,7 +903,8 @@ class PassiveEndedCaptureTests(unittest.TestCase):
             (native.RETURN_FAILURE_PRODUCER, native.SCREENING_SCOPE_RETURN_FAILURE_HOOK),
             (native.RETURN_FAILURE_PRODUCER, native.SCREENING_FOLLOWUP_RETURN_FAILURE_HOOK),
             (native.RETURN_FAILURE_PRODUCER, native.TOP50_HOLD_RETURN_FAILURE_HOOK),
-            (native.RETURN_FAILURE_PRODUCER, native.TOP50_READABLE_HOLD_RETURN_FAILURE_HOOK))))
+            (native.RETURN_FAILURE_PRODUCER, native.TOP50_READABLE_HOLD_RETURN_FAILURE_HOOK),
+            (native.RETURN_FAILURE_PRODUCER, native.TOP50_ANSWERED_LIMIT_RETURN_FAILURE_HOOK))))
         source = Path(native.__file__).resolve().parent
         producer_bytes = (source/'native_turn_batch.py').read_bytes()
         hook_bytes = (source/'native_browser_hook.py').read_bytes(); original_sha256 = hashlib.sha256
