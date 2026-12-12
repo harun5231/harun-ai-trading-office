@@ -56,7 +56,7 @@ class MiniHTTPCooldownTests(unittest.TestCase):
     def budget(self):return tuple(self.memory.db.execute('SELECT * FROM budgets').fetchone())
 
     def success(self,*_args,**_kwargs):
-        value={'status':'completed','model':'gpt-5-mini','output':[{'type':'message','content':[
+        value={'status':'completed','model':'gpt-6.1-terra','output':[{'type':'message','content':[
             {'type':'output_text','text':json.dumps({'action':'SCREENING','symbols':['BTCUSDT'],'question':''})}]}]}
         return CompletedBody(json.dumps(value).encode())
 

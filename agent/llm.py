@@ -1,4 +1,4 @@
-"""Economical GPT-5 Mini dialogue control using the OpenAI Responses API.
+"""GPT-6.1 Terra dialogue control using the OpenAI Responses API.
 
 The model has no tools or trading authority. It may discuss sourced levels in
 Indonesian; executable fields are parsed separately from Neurobro itself.
@@ -362,7 +362,7 @@ def read_api_key(path):
 
 
 class OpenAIDialogue:
-    model = "gpt-5-mini"
+    model = "gpt-6.1-terra"
     endpoint = "https://api.openai.com/v1/responses"
     cooldown_key = 'dialogue-model-http-cooldown:v1'
 
@@ -446,6 +446,8 @@ class OpenAIDialogue:
                 "transport": "OPENAI_HTTPS_RESPONSES"}
 
     def _cooldown_state(self):
+        # The same API account can have an unexpired pre-migration 429.
+        # Retain its backoff and validate the complete historical record.
         fallback = self._cooldown_cache[0] if self._cooldown_unpersisted and self._cooldown_cache else None
         try:
             value = self.memory.get(self.cooldown_key)
@@ -456,7 +458,7 @@ class OpenAIDialogue:
         if value is None:
             return fallback
         if (type(value) is not dict or type(value.get('schema_version')) is not int
-                or value['schema_version'] != 1 or value.get('model') != self.model
+                or value['schema_version'] != 1 or value.get('model') not in (self.model, 'gpt-5-mini')
                 or type(value.get('active')) is not bool
                 or value.get('reason') not in ('MODEL_INSUFFICIENT_QUOTA','MODEL_RATE_LIMITED')
                 or type(value.get('failures')) is not int or not 0 <= value['failures'] <= 16
@@ -794,19 +796,27 @@ class OpenAIDialogue:
         instructions = INSTRUCTIONS + ("\nUntuk COMPOSE, susun pesan awal yang akan dikirim ke Neurobro berdasarkan tugas dan fakta ini. Gunakan action PROMPT, symbols [], dan tulis pesan bahasa Indonesia di question. Jangan mengulang schema teknis atau marker; integrasi menambah ringkasan/identitasnya. Jangan menentukan setup sendiri.\n" if composition else '')
         if phase == 'ANALYSIS':
             instructions += ('\nKHUSUS ANALYSIS: baca seluruh penjelasan Neurobro, JSON terakhir, '
-                'riwayat koin yang sama, dan snapshot candle yang menyertai lampiran. Snapshot menunjukkan '
+                'semua giliran terkait dan snapshot candle yang menyertai lampiran. Simbol dalam data '
+                'Top 50 sudah ditetapkan oleh robot. Jangan meminta pilihan koin atau pengganti. '
+                'Integrasi menambahkan permintaan JSON final sesuai fase pada setiap pertanyaan. '
+                'Jangan menulis ulang format itu. Snapshot menunjukkan '
                 'bahan pada waktu dikirim, bukan harga saat ini. Bedakan isu harga masuk/RR dari '
-                'konfirmasi struktur yang belum terjadi. Jika HOLD hanya karena harga masuk saat ini kurang '
+                'konfirmasi struktur yang belum terjadi. Hormati HOLD pasar final. Jika harus menunggu '
+                'candle, retest, atau struktur baru, pilih HOLD langsung tanpa pertanyaan. '
+                'Jika HOLD hanya karena harga masuk saat ini kurang '
                 'baik atau RR pada harga itu belum 1:2, wajib verifikasi kemungkinan entry di harga lain '
                 'pada koin yang sama sebelum menutup. Bila Neurobro belum membahasnya dalam percakapan, '
                 'pilih CLARIFY dengan pertanyaan yang dirumuskan dari alasannya, tanpa kalimat tetap. '
                 'Minta Neurobro menilai apakah ada LIMIT ENTRY yang sudah layak, dengan RR sesuai aturan '
                 'robot dan SL pada titik invalidasi struktur. Prioritaskan swing high/low, volatilitas, '
                 'wick dan area sapuan likuiditas: SL tidak boleh mudah tersentuh oleh wick selama alasan '
-                'entry masih valid. Jangan usulkan harga sendiri, memperlebar SL, atau menjauhkan TP '
+                'entry masih valid. Jika setup aktif memiliki SL di area sapuan sebelum invalidasi, '
+                'jangan pilih COMPLETE. Pilih CLARIFY dan tanyakan kepada Neurobro titik invalidasi '
+                'yang aman sesuai struktur yang dijelaskannya. Jangan mengulang pertanyaan yang '
+                'sudah terjawab. Jangan usulkan harga sendiri, memperlebar SL, atau menjauhkan TP '
                 'sekadar agar RR lolos. Bila ada limit yang sudah layak dipasang, minta keputusan akhir '
                 'Neurobro dengan COIN, ARAH, ENTRY, TP dan SL dalam JSON yang berlaku. Jika Neurobro '
-                'sudah menegaskan entry lain juga tidak layak, SL masih rawan tersapu, atau perlu '
+                'sudah memutuskan HOLD karena entry lain tidak layak, SL masih rawan tersapu, atau perlu '
                 'konfirmasi candle maupun struktur baru, pilih HOLD dengan question kosong. '
                 'Jangan mengulang hal yang sudah dijawab atau memaksa transaksi. Aturan ini '
                 'memperinci aturan umum tentang HOLD yang jelas. Jika chart/CSV kurang atau tidak '
@@ -853,7 +863,7 @@ class OpenAIDialogue:
         if not isinstance(result, dict) or result.get("status") != "completed":
             raise AgentError("MODEL_RESPONSE_INCOMPLETE")
         if self._live_transport and (not isinstance(result.get("model"), str) or
-                not re.fullmatch(r"gpt-5-mini(?:-\d{4}-\d{2}-\d{2})?", result["model"])):
+                not re.fullmatch(re.escape(self.model) + r"(?:-\d{4}-\d{2}-\d{2})?", result["model"])):
             raise AgentError("MODEL_RESPONSE_IDENTITY_UNVERIFIED")
         texts = []
         for item in result.get("output", []):

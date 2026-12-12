@@ -172,7 +172,7 @@ class MiniPaidPurposeTests(unittest.TestCase):
         self.assertFalse(denial[0]['request_sent'])
 
     def live_response(self,usage=None):
-        result={'id':'resp_offline_usage','status':'completed','model':'gpt-5-mini','output':[
+        result={'id':'resp_offline_usage','status':'completed','model':'gpt-6.1-terra','output':[
             {'type':'message','content':[{'type':'output_text','text':json.dumps(
                 {'action':'SCREENING','symbols':['BTCUSDT'],'question':''})}]}]}
         if usage is not None:result['usage']=usage

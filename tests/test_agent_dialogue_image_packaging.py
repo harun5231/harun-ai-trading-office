@@ -52,7 +52,7 @@ class DialoguePackagingTests(unittest.TestCase):
         self.assertIn('org.opencontainers.image.revision="${REVISION}"',self.docker)
         self.assertIn('io.harun.agent.contract.sha256="${CONTRACT_SHA}"',self.docker)
         contract_sha=hashlib.sha256((ROOT/'deploy/neurobro-dialogue.contract.json').read_bytes()).hexdigest()
-        self.assertEqual(contract_sha,'e761f33a1575ff404535d71dc512d959eb80aca17b34a028b78640ee74d114fd')
+        self.assertEqual(contract_sha,'34cb134a5f2785b01e7ce9ba48714c899c5f4547dcf7f96748fa802d3c0deaf9')
         self.assertIn('ARG CONTRACT_SHA='+contract_sha,self.docker)
         self.assertFalse(re.search(r'^(?:RUN|USER|WORKDIR|ENTRYPOINT|CMD|EXPOSE|HEALTHCHECK|VOLUME|SHELL|ONBUILD|STOPSIGNAL)\b',
             self.docker,re.M))
@@ -63,8 +63,8 @@ class DialoguePackagingTests(unittest.TestCase):
         rows=(ROOT/'deploy/dialogue-agent.Dockerfile.dockerignore').read_text().splitlines()
         self.assertEqual(rows[0],'**')
         allowed={row[1:] for row in rows if row.startswith('!')}
-        copied={str(GENERATED),str(GENERATED_LLM),str(GENERATED_PROMPT)}
-        self.assertEqual(allowed,{*copied,'deploy','deploy/.mini-dialogue-runtime',
+        copied={str(GENERATED),str(GENERATED_LLM),str(GENERATED_PROMPT),'deploy/.mini-dialogue-runtime/agent/native_status_bridge.py'}
+        self.assertEqual(allowed,{*copied,'deploy/neurobro-dialogue.contract.json','deploy','deploy/.mini-dialogue-runtime',
             'deploy/.mini-dialogue-runtime/agent','deploy/dialogue-agent.Dockerfile',
             'deploy/dialogue-agent.Dockerfile.dockerignore'})
         generated_parents={'deploy/.mini-dialogue-runtime','deploy/.mini-dialogue-runtime/agent'}
@@ -82,7 +82,7 @@ class DialoguePackagingTests(unittest.TestCase):
         value=json.loads((ROOT/'deploy/neurobro-dialogue.contract.json').read_bytes())
         self.assertEqual(value['runtime'],'agent.dialogue_service')
         self.assertEqual(value['mode'],'NATIVE_DELEGATED_DIALOGUE')
-        self.assertEqual(value['model'],'gpt-5-mini')
+        self.assertEqual(value['model'],'gpt-6.1-terra')
         self.assertEqual(value['service_uid'],10002)
         self.assertEqual(value['native_caller_uid'],10001)
         self.assertIsNone(value['replacement_hold_limit'])
@@ -141,7 +141,7 @@ class DialoguePackagingTests(unittest.TestCase):
         self.assertIn('stale_socket_crash_recovery_verified',smoke)
         self.assertIn("('operations','messages','budgets')",smoke)
         self.assertIn("value['model_key_state']=='MISSING'",smoke)
-        self.assertIn("value['model']=='gpt-5-mini'",smoke)
+        self.assertIn("value['model']=='gpt-6.1-terra'",smoke)
         self.assertIn(SOURCE_SHA256,smoke)
         self.assertIn(MODEL_SOURCE_SHA256,smoke)
         self.assertIn(PROMPT_SOURCE_SHA256,smoke)

@@ -57,6 +57,24 @@ class ComposePrivacyRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(d.DialogueError,'DIALOGUE_MODEL_RESULT_INVALID'):
             self.memory.operation(operation,'DELEGATED_MODEL_DIALOGUE',memo,failed_after_received_response)
         return operation
+    def test_terra_recovers_prior_model_compose_without_a_second_call(self):
+        with patch.object(self.model, 'model', 'gpt-5-mini'):
+            self.seed_unknown()
+        self.assertEqual(self.model.model, 'gpt-6.1-terra')
+        result = self.engine.process(self.request)
+        self.assertEqual(result['decision']['question'], outbound_question(FIXTURE['question']))
+        self.assertEqual(self.engine.process(self.request), result)
+        self.assertEqual([row['model'] for row in self.calls], ['gpt-5-mini'])
+
+    def test_terra_cannot_relabel_a_prior_model_dispatch(self):
+        with patch.object(self.model, 'model', 'gpt-5-mini'):
+            self.seed_unknown()
+        self.update_metadata('dialogue-model-api-result:',
+            lambda row: row.update(model='gpt-6.1-terra'), rehash=True)
+        with self.assertRaisesRegex(d.DialogueError, 'DIALOGUE_OPERATION_UNKNOWN'):
+            self.engine.process(self.request)
+        self.assertEqual(len(self.calls), 1)
+
     def rows(self):return list(self.memory.db.execute('SELECT * FROM operations'))
     def update_metadata(self,prefix,change,*,rehash=False):
         key,text=self.memory.db.execute('SELECT key,value FROM metadata WHERE key LIKE ?',(prefix+'%',)).fetchone()

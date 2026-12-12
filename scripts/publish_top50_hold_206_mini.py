@@ -13,9 +13,9 @@ import tempfile
 import zlib
 
 if __package__:
-    from .prepare_mini_dialogue_runtime import apply_reviewed_analysis_guards
+    from . import prepare_mini_dialogue_runtime as runtime
 else:
-    from prepare_mini_dialogue_runtime import apply_reviewed_analysis_guards
+    import prepare_mini_dialogue_runtime as runtime
 
 SMOKE_SHA = "ed33b9c5dd871aeb03e9a9e81040710e88c473287e770451a7efd28733573c09"
 
@@ -28,6 +28,11 @@ OFFICE_FIX = "7d6cf5aecb34f4296f2260a6f2340ae321b355c9"
 ORIGINAL_STAGE_ID = "sha256:cfc70f11552446a841929fc336359c6a6290b57ab09fb7c5eeeda1b29b659122"
 SOURCE = "https://github.com/harun5231/harun-ai-trading-office"
 CONTRACT = "e761f33a1575ff404535d71dc512d959eb80aca17b34a028b78640ee74d114fd"
+TERRA_CONTRACT = "34cb134a5f2785b01e7ce9ba48714c899c5f4547dcf7f96748fa802d3c0deaf9"
+CONTRACT_PATH = "contracts/neurobro-dialogue.contract.json"
+BRIDGE = "agent/native_status_bridge.py"
+BRIDGE_BEFORE = "f6ad632038414188572d5de9a53c5d71ac2cd6d5cf7f08c559e6300787bede9c"
+LLM = "agent/llm.py"
 PAYLOAD = "edb6f8db01763a68190dbc30278841af52fbdebcc974d41ef2995391526d7355"
 BEFORE = {
     "agent/dialogue_service.py": "f90a3fe4ca6d22f8776794dbcf29a4d0ec8a93b601c2b12f5e0eb2d858c1af14",
@@ -62,6 +67,7 @@ class Publication:
     before: dict
     after: dict
     evidence: dict
+    contract: str = CONTRACT
 
     @property
     def base(self):
@@ -81,6 +87,16 @@ DISCUSSION_STRUCTURE = Publication(
     dict(office_fix_commit="4c85655d284c6ce49a1a68c2ac0bbfb71b37cbfb",
          replaced_source=SERVICE, replaced_source_sha256=AFTER[SERVICE]),
 )
+TERRA = Publication(
+    "TOP50_DIALOGUE_TERRA_V1", "dialogue-top50-terra",
+    "sha256:36257872f68b81d92d4af116f5b4b266fbc413e5469a10f1053fd4465dc0f9d3",
+    "06273d79cf03c93a82d49ee95d151a23a4eec9ef",
+    {**DISCUSSION_STRUCTURE.after, BRIDGE: BRIDGE_BEFORE, CONTRACT_PATH: CONTRACT},
+    {**DISCUSSION_STRUCTURE.after, SERVICE: runtime.SOURCE_SHA256, LLM: runtime.MODEL_SOURCE_SHA256,
+     BRIDGE: "4d4fccf23fede2d0b5f6bc8f42fb20056eb87ca7858e32c078af5a85f84e94b0", CONTRACT_PATH: TERRA_CONTRACT},
+    dict(model="gpt-6.1-terra", parent_activation_run=48588360150),
+    contract=TERRA_CONTRACT,
+)
 
 
 def need(condition, error):
@@ -95,7 +111,10 @@ def digest(raw):
 def inputs():
     packed = (ROOT / "deploy/top50-hold-206-runtime.json").read_bytes()
     need(digest(packed) == PAYLOAD, "STAGED_PAYLOAD_MISMATCH")
-    need(digest((ROOT / "deploy/neurobro-dialogue.contract.json").read_bytes()) == CONTRACT,
+    # Retain the old profile's exact contract by undoing the two approved changes.
+    contract = (ROOT / "deploy/neurobro-dialogue.contract.json").read_bytes()
+    retained = contract.replace(b"gpt-6.1-terra", b"gpt-5-mini").replace(b"GPT_6_1_TERRA", b"GPT_5_MINI")
+    need(digest(contract) == TERRA_CONTRACT and digest(retained) == CONTRACT,
          "STAGED_PROVIDER_CONTRACT_MISMATCH")
     need(digest((ROOT / "scripts/smoke_top50_hold_206_mini.py").read_bytes()) == SMOKE_SHA,
          "OFFLINE_SMOKE_FIXTURE_MISMATCH")
@@ -126,10 +145,26 @@ def discussion_structure_inputs():
     need(retained.count(old) == 1 and digest(old.encode()) == STRUCTURE_BEFORE
          and digest(reviewed.encode()) == STRUCTURE_AFTER,
          "DISCUSSION_STRUCTURE_PREIMAGE_CHANGED")
-    candidate = apply_reviewed_analysis_guards(retained, reviewed_source).encode()
+    candidate = runtime.apply_reviewed_analysis_guards(retained, reviewed_source).encode()
     need(digest(candidate) == CLARIFICATION_SERVICE, "DISCUSSION_STRUCTURE_POSTIMAGE_CHANGED")
     compile(candidate, SERVICE, "exec")
     return {SERVICE: candidate}
+
+
+def terra_inputs():
+    # Preserve the deployed native prompt composer and derive the service
+    # without the historical Hermes imports present in the general source.
+    discussion_structure_inputs()
+    result = {SERVICE: runtime.build_source(), LLM: (ROOT / LLM).read_bytes(),
+              BRIDGE: (ROOT / BRIDGE).read_bytes(),
+              CONTRACT_PATH: (ROOT / "deploy/neurobro-dialogue.contract.json").read_bytes()}
+    need(set(result) == {name for name in TERRA.before if TERRA.before[name] != TERRA.after[name]},
+         "TERRA_OVERLAY_SCOPE_CHANGED")
+    for path, raw in result.items():
+        need(digest(raw) == TERRA.after[path], "TERRA_BYTES_UNVERIFIED")
+        if path.endswith(".py"):
+            compile(raw, path, "exec")
+    return result
 
 
 def docker(*args, **kwargs):
@@ -185,7 +220,8 @@ def inherited(parent, candidate, revision, publication=HOLD_206):
     new_config = {k: v for k, v in candidate["Config"].items() if k != "Image"}
     need(old_config.pop("Labels").get(LOCK) == publication.parent_revision, "PARENT_REVISION_MISMATCH")
     labels = new_config.pop("Labels")
-    need(labels == {**parent["Config"]["Labels"], **LABELS, LOCK: revision},
+    need(labels == {**parent["Config"]["Labels"], **LABELS, LOCK: revision,
+                    "io.harun.agent.contract.sha256": publication.contract},
          "CANDIDATE_LABELS_MISMATCH")
     marker = "HARUN_SOURCE_COMMIT="
     old_env = old_config.pop("Env")
@@ -196,6 +232,26 @@ def inherited(parent, candidate, revision, publication=HOLD_206):
     need([v for v in old_env if not v.startswith(marker)] ==
          [v for v in new_env if not v.startswith(marker)] and old_config == new_config,
          "CANDIDATE_RUNTIME_CONFIG_MISMATCH")
+
+
+def smoke_fixture(publication):
+    # Adapt only the checked digests and the three model assertions in the
+    # immutable #206 fixture. No fallback model is accepted in the new image.
+    fixture = (ROOT / "scripts/smoke_top50_hold_206_mini.py").read_text()
+    need(digest(fixture.encode()) == SMOKE_SHA, "OFFLINE_SMOKE_FIXTURE_MISMATCH")
+    standard = {
+        STRUCTURE_SERVICE: publication.after[SERVICE],
+        AFTER[LLM]: publication.after[LLM],
+        "419ce2902b2c10bece30182a4347ce749e2f386bcd13f273de110baa603186aa":
+            publication.after["agent/native_prompt_composition.py"],
+    }
+    for old, new in standard.items():
+        need(fixture.count(old) == 1, "OFFLINE_SMOKE_HASH_PROFILE_MISMATCH")
+        fixture = fixture.replace(old, new)
+    if publication is TERRA:
+        need(fixture.count("gpt-5-mini") == 3, "OFFLINE_SMOKE_MODEL_PROFILE_MISMATCH")
+        fixture = fixture.replace("gpt-5-mini", publication.evidence["model"])
+    return fixture
 
 
 def publish(overlays, publication=HOLD_206):
@@ -222,6 +278,7 @@ def publish(overlays, publication=HOLD_206):
          and labels.get(LOCK) == publication.parent_revision
          and all(labels.get(k) == v for k, v in LABELS.items()),
          "STAGED_PARENT_IDENTITY_MISMATCH")
+    need(publication is TERRA and overlays == terra_inputs(), "TERRA_PUBLICATION_REQUIRED")
     hashes(base, publication.before)
     with tempfile.TemporaryDirectory(prefix="top50-hold-206-") as tmp:
         tmp = Path(tmp)
@@ -236,6 +293,7 @@ def publish(overlays, publication=HOLD_206):
         (tmp / "Dockerfile").write_text(
             f"FROM {base}\nCOPY --chown=10001:10001 app/ /app/\n"
             f'LABEL {LOCK}="{revision}"\n'
+            f'LABEL io.harun.agent.contract.sha256="{publication.contract}"\n'
             f'ENV HARUN_SOURCE_COMMIT="{revision}"\n')
         docker("build", "--platform", "linux/amd64", "--network", "none", "--pull=false",
                "--tag", image, str(tmp))
@@ -248,18 +306,7 @@ def publish(overlays, publication=HOLD_206):
          "CANDIDATE_IDENTITY_MISMATCH")
     inherited(parent, record, revision, publication)
     hashes(image, publication.after)
-    # Existing operational smoke with a stricter, single fixed hash profile for this candidate.
-    standard = {
-        STRUCTURE_SERVICE: publication.after[SERVICE],
-        "419ce2902b2c10bece30182a4347ce749e2f386bcd13f273de110baa603186aa":
-            publication.after["agent/native_prompt_composition.py"],
-    }
-    # Use the PR #206 smoke fixture pinned separately, not main's legacy smoke.
-    fixture = (ROOT / "scripts/smoke_top50_hold_206_mini.py").read_text()
-    need(digest(fixture.encode()) == SMOKE_SHA, "OFFLINE_SMOKE_FIXTURE_MISMATCH")
-    for old, new in standard.items():
-        need(fixture.count(old) == 1, "OFFLINE_SMOKE_HASH_PROFILE_MISMATCH")
-        fixture = fixture.replace(old, new)
+    fixture = smoke_fixture(publication)
     with tempfile.TemporaryDirectory(prefix="top50-hold-smoke-") as tmp:
         path = Path(tmp) / "smoke.py"
         path.write_text(fixture)
@@ -285,7 +332,7 @@ def publish(overlays, publication=HOLD_206):
                   source_repository="harun5231/harun-ai-trading-office", source_commit=revision,
                   image=reference, image_id=round_trip["Id"],
                   registry_config_digest=registry_config_id, hosted_build_id=image_id,
-                  provider_contract_sha256=CONTRACT, mode="NATIVE_DELEGATED_DIALOGUE",
+                  provider_contract_sha256=publication.contract, mode="NATIVE_DELEGATED_DIALOGUE",
                   uid=10002, native_caller_uid=10001, base_image=base, source_files=publication.after,
                   missing_key_smoke_verified=True, deployment_authorized=False, **publication.evidence)
     evidence = json.dumps(report, sort_keys=True) + "\n"
@@ -297,12 +344,15 @@ def publish(overlays, publication=HOLD_206):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    structure = args[:1] == ["--discussion-structure"]
-    if structure:
+    profile = args[0] if args and args[0] in ("--discussion-structure", "--terra") else None
+    if profile:
         args = args[1:]
     need(args in (["--check"], ["--publish"]), "EXPLICIT_PROFILE_MODE_REQUIRED")
-    publication = DISCUSSION_STRUCTURE if structure else HOLD_206
-    overlays = discussion_structure_inputs() if structure else inputs()
+    publication, build = {None: (HOLD_206, inputs), "--discussion-structure": (DISCUSSION_STRUCTURE, discussion_structure_inputs),
+                          "--terra": (TERRA, terra_inputs)}[profile]
+    need(args == ["--check"] or publication is TERRA, "TERRA_PUBLICATION_REQUIRED")
+    overlays = build()
+    compile(smoke_fixture(publication), "offline-smoke.py", "exec")
     if args == ["--publish"]:
         publish(overlays, publication)
     else:

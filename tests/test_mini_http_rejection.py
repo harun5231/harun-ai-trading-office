@@ -51,7 +51,7 @@ class MiniHTTPRejectionTests(unittest.TestCase):
         with patch('agent.llm.read_api_key',return_value='private-key-canary-never-log'),patch(
                 'agent.llm.urllib.request.build_opener',return_value=opener):
             try:
-                self.model._request({'model':'gpt-5-mini','input':[{'role':'user','content':'Fase: SCREENING\nprivate-input-canary'}]})
+                self.model._request({'model':'gpt-6.1-terra','input':[{'role':'user','content':'Fase: SCREENING\nprivate-input-canary'}]})
             finally:
                 self.assertEqual(opener.open.call_count,1)
 

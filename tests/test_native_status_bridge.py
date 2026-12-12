@@ -22,7 +22,7 @@ NOW=1792410000
 
 
 def health():
-    return {'service':s.SERVICE,'runtime_implemented':True,'mode':s.MODE,'model':'gpt-5-mini',
+    return {'service':s.SERVICE,'runtime_implemented':True,'mode':s.MODE,'model':'gpt-6.1-terra',
         'model_key_state':'AVAILABLE','state':'PAUSED','dialogue_ready':True,'reason':'NATIVE_CALLER_GATED',
         'uid':10002,'process_generation':'1'*32,'observed_at':NOW,
         'source_commit':PINS['source_commit'],'image_digest':PINS['image'],

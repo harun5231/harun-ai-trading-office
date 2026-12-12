@@ -319,7 +319,7 @@ class DialogueServiceTests(unittest.TestCase):
         self.assertFalse(value['needs_followup'])
         self.assertEqual(set(value['decision']),{'action','symbols','question'})
         payload=self.calls[0]
-        self.assertEqual(payload['model'],'gpt-5-mini')
+        self.assertEqual(payload['model'],'gpt-6.1-terra')
         self.assertFalse(payload['store'])
         self.assertNotIn('tools',payload)
         self.assertEqual(set(payload['text']['format']['schema']['properties']),{'action','symbols','question'})
@@ -495,7 +495,7 @@ class DialogueServiceTests(unittest.TestCase):
     def test_optional_runtime_config_binds_exact_v2_bytes_model_and_cli_references(self):
         references={'socket':'/run/harun-dialogue/dialogue.sock','data_directory':'/data',
             'token_file':'/run/secrets/dialogue_token','key_file':'/run/secrets/openai_api_key'}
-        value={'schema_version':2,'mode':'NATIVE_DELEGATED_DIALOGUE','model':'gpt-5-mini',
+        value={'schema_version':2,'mode':'NATIVE_DELEGATED_DIALOGUE','model':'gpt-6.1-terra',
             'socket_path':references['socket'],'data_directory':references['data_directory'],
             'dialogue_token_file':references['token_file'],'openai_key_file':references['key_file']}
         config=self.base/'dialogue.json'

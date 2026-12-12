@@ -56,7 +56,44 @@ class PublicationScopeTests(unittest.TestCase):
         self.assertEqual(publication.before, publisher.AFTER)
         self.assertEqual(publication.after, {**publication.before,
                          candidate_path: publisher.digest(publisher.discussion_structure_inputs()[candidate_path])})
-        self.assertEqual(publisher.discussion_structure_inputs()[candidate_path], standard.build_source())
+        self.assertEqual(publication.after[candidate_path], publisher.TERRA.before[candidate_path])
+
+    def test_terra_replaces_model_sources_and_contract_on_installed_parent(self):
+        p = publisher.TERRA
+        self.assertEqual(p.parent_id, "sha256:36257872f68b81d92d4af116f5b4b266fbc413e5469a10f1053fd4465dc0f9d3")
+        self.assertEqual(p.parent_revision, "06273d79cf03c93a82d49ee95d151a23a4eec9ef")
+        files = publisher.terra_inputs()
+        self.assertEqual(set(files), {publisher.SERVICE, publisher.LLM, publisher.BRIDGE, publisher.CONTRACT_PATH})
+        self.assertEqual(p.after, {**p.before, **{path: publisher.digest(raw) for path, raw in files.items()}})
+        self.assertTrue(all(p.before[path] != p.after[path] for path in files))
+        self.assertEqual(files[publisher.SERVICE], standard.build_source())
+        self.assertEqual(p.after["agent/native_prompt_composition.py"],
+                         publisher.DISCUSSION_STRUCTURE.after["agent/native_prompt_composition.py"])
+        contract = json.loads(files[publisher.CONTRACT_PATH])
+        self.assertEqual(contract["model"], "gpt-6.1-terra")
+        self.assertEqual(p.contract, publisher.digest(files[publisher.CONTRACT_PATH]))
+        for field in ("trading_authority", "model_price_authority", "browser_dispatch_authority"):
+            self.assertIs(contract[field], False)
+        fixture = publisher.smoke_fixture(p)
+        self.assertNotIn("gpt-5-mini", fixture)
+        self.assertEqual(fixture.count("gpt-6.1-terra"), 3)
+        for path in (publisher.SERVICE, publisher.LLM, "agent/native_prompt_composition.py"):
+            self.assertIn(p.after[path], fixture)
+        self.assertIn("gpt-5-mini", publisher.smoke_fixture(publisher.DISCUSSION_STRUCTURE))
+
+    def test_terra_refuses_legacy_oci_contract_label(self):
+        p = publisher.TERRA
+        revision = "1" * 40
+        parent = {"RootFS": {"Layers": ["old"]}, "Config": {
+            "Env": ["HARUN_SOURCE_COMMIT=" + p.parent_revision],
+            "Labels": {**publisher.LABELS, publisher.LOCK: p.parent_revision}}}
+        candidate = {"RootFS": {"Layers": ["old", "added"]}, "Config": {
+            "Env": ["HARUN_SOURCE_COMMIT=" + revision],
+            "Labels": {**publisher.LABELS, publisher.LOCK: revision}}}
+        with self.assertRaisesRegex(RuntimeError, "CANDIDATE_LABELS_MISMATCH"):
+            publisher.inherited(parent, candidate, revision, p)
+        candidate["Config"]["Labels"]["io.harun.agent.contract.sha256"] = p.contract
+        publisher.inherited(parent, candidate, revision, p)
 
     def test_installed_mini_rejects_previously_proven_grammar_and_successor_keeps_price_guard(self):
         service_path = publisher.SERVICE
@@ -194,8 +231,8 @@ class PublicationScopeTests(unittest.TestCase):
                 patch.object(publisher, "registry_config", return_value="sha256:"+"1"*64), \
                 patch.object(publisher, "docker") as docker:
             with self.assertRaisesRegex(RuntimeError, "STAGED_PARENT_IDENTITY_MISMATCH"):
-                publisher.publish(publisher.inputs())
-            docker.assert_called_once_with("pull", "--platform", "linux/amd64", publisher.BASE)
+                publisher.publish(publisher.terra_inputs(), publisher.TERRA)
+            docker.assert_called_once_with("pull", "--platform", "linux/amd64", publisher.TERRA.base)
 
     def test_publish_workflow_preserves_owner_main_scope(self):
         text = (Path(__file__).resolve().parents[1] /
@@ -205,5 +242,9 @@ class PublicationScopeTests(unittest.TestCase):
                        "github.ref == 'refs/heads/main'", "needs: check-top50-hold-206"):
             self.assertIn(needle, text)
         self.assertEqual(text.count("packages: write"), 1)
+        self.assertIn("default: terra", text)
+        self.assertIn("--terra --publish", text)
+        self.assertNotIn(" --discussion-structure --publish", text)
+        self.assertNotIn("publish_top50_hold_206_mini.py --publish", text)
         self.assertNotIn("pull_request_target", text)
         self.assertNotIn("self-hosted", text)

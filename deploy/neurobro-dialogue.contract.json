@@ -4,7 +4,7 @@
   "mode": "NATIVE_DELEGATED_DIALOGUE",
   "runtime": "agent.dialogue_service",
   "runtime_config_schema_version": 2,
-  "model": "gpt-5-mini",
+  "model": "gpt-6.1-terra",
   "model_transport": "OPENAI_HTTPS_RESPONSES",
   "dialogue_transport": "AUTHENTICATED_UNIX_HTTP_WITH_SO_PEERCRED",
   "service_uid": 10002,
@@ -39,7 +39,7 @@
   "status_interface": "AUTHENTICATED_UDS_GET_V1_STATUS",
   "office_status_binding": "EXACT_SOURCE_ADDITIVE_NATIVE_STATUS",
   "native_pending_review_interface": "AUTHENTICATED_OWNED_PENDING_REVIEW_V1",
-  "prompt_authoring": "GPT_5_MINI_NATURAL_INDONESIAN",
+  "prompt_authoring": "GPT_6_1_TERRA_NATURAL_INDONESIAN",
   "sourced_price_discussion": true,
   "source_facts_producers": [
     "RISK_MANAGER",
