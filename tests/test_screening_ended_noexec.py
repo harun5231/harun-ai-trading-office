@@ -859,7 +859,7 @@ class PassiveEndedCaptureTests(unittest.TestCase):
     def test_first_failure_reader_is_private_bounded_and_does_not_write(self):
         payload = dict(operation='2026-11-05:robot-v9:0:screening:2:2', request_sha256='a' * 64)
         record = failure(payload, 'https://app.neurobro.ai/chat/' + 'a'*32,
-            hook=native.TOP50_READABLE_HOLD_RETURN_FAILURE_HOOK)
+            hook=native.TOP50_ANSWERED_LIMIT_RETURN_FAILURE_HOOK)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder); name = record['name']; path = root/name
             self.assertIsNone(native.read_ended_return(root,payload))
