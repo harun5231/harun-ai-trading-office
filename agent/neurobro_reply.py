@@ -50,12 +50,26 @@ _TECHNICAL = re.compile(
 
 # These narrow, positive statements/caveats do not say data is unreadable.
 # Apply only to an authored analysis HOLD, with an explicit readable witness.
+# A complete negative answer to "which attachment was unreadable?" is a
+# positive witness. Never remove a shorter fragment from a genuine complaint.
+_NO_UNREADABLE_PART = (
+    r'(?:^|(?<=[.!?\n]))[ \t]*(?:tidak|tak)\s+ada\s+(?:satu\s+pun\s+)?'
+    r'(?:bagian\s+(?:dari\s+)?)?lampiran\s+yang\s+(?:(?:tampak|terlihat)\s+)?'
+    r'(?:tidak|tak)\s+terbaca(?=[ \t]*(?:[.!]|$))')
+_ENTRY_CONFIRMATION_ONLY = re.compile(
+    r'(?:^|(?<=[;.!?\n]))[ \t]*(?:level\s+dari\s+)?csv(?:\s+(?:15m|1h))?\s+saja\s+(?:belum|tidak)\s+cukup\s+untuk\s+'
+    r'(?:menentukan|mengonfirmasi|menetapkan)\s+entry(?:\s+saat\s+ini)?(?=[ \t]*(?:[.!]|$))', re.I)
 _READABLE_ANALYSIS_INPUT = re.compile(
     r'\b(?:(?:keempat|semua|seluruh)\s+)?lampiran(?:\s+(?:baru|terbaru|ini|saat\s+ini))?'
     r'\s+(?:(?:sudah|kini|sekarang|dapat|bisa)\s+)*terbaca\b'
-    r'|\bchart\s+dan\s+(?:kedua\s+)?csv\s+(?:(?:sudah|kini|sekarang|dapat|bisa)\s+)*terbaca\b',
+    r'|\bchart\s+dan\s+(?:kedua\s+)?csv\s+(?:(?:sudah|kini|sekarang|dapat|bisa)\s+)*terbaca\b'
+    r'|' + _NO_UNREADABLE_PART,
     re.I)
 _ANALYSIS_INPUT_NONCOMPLAINTS = tuple(re.compile(p, re.I) for p in (
+    _NO_UNREADABLE_PART,
+    r'\bharga\s+(?:pada\s+)?(?:(?:dua|kedua)\s+)?screenshot\s+(?:juga\s+)?'
+    r'(?:berbeda\s+sedikit|sedikit\s+berbeda)\s+karena\s+diambil\s+pada\s+'
+    r'(?:momen|waktu)\s+(?:yang\s+)?berbeda(?=[ \t]*(?:[.!]|$))',
     # A live screenshot quote isn't the closed candle's final price.
     r'\b(?:kuotasi|harga)\s+(?:pada\s+)?screenshot(?:\s+sekitar)?'
     r'\s+\$?\d+(?:[.,]\d+)*\s+bukan\s+(?:nilai\s+)?close\s+candle\s+(?:yang\s+)?sudah\s+final\b',
@@ -75,7 +89,9 @@ _WAITING_MARKET_CONFIRMATION = re.compile(
     r'\bcandle(?:\s+(?:15m|1h|terbaru|terakhir|berjalan)){0,3}\s+belum\s+(?:tertutup|tutup|selesai)\b'
     r'|\bbelum\s+(?:memberi(?:kan)?|mendapat|ada)\s+'
     r'(?:konfirmasi\s+(?:entry|setup)|setup\s+terkonfirmasi)\b'
-    r'|\bbelum\s+mengonfirmasi\s+(?:entry|setup)\b', re.I)
+    r'|\bbelum\s+mengonfirmasi\s+(?:entry|setup)\b'
+    r'|\b(?:lonjakan|wick|volatilitas)\b[^.!?\n]{0,50}\bterlalu\s+(?:tajam|tinggi)\s+'
+    r'untuk\s+entry(?:\s+scalp)?\s+yang\s+terkonfirmasi\b', re.I)
 _TOP50_ANALYSIS_PROMPT_SHA256 = 'c56acdf2816e9aced208b7d29ab636b95389db7be00a1bf6abe9122e598aa231'
 _ATTACHMENT_FALLBACK_QUESTION = 'Bagian mana dari lampiran yang belum terbaca atau tidak konsisten?'
 
@@ -106,6 +122,10 @@ def _analysis_hold_summary(value):
 
 
 def _technical_analysis_text(text, *, hold=False):
+    if hold:
+        # Lack of a market entry signal in the CSV alone is distinct from
+        # absent files. Keep every other clause subject to the same checks.
+        text = _ENTRY_CONFIRMATION_ONLY.sub(' ', text)
     if hold and _READABLE_ANALYSIS_INPUT.search(text):
         if _CURRENT_INPUT_EXCEPTION.search(text):
             return True
