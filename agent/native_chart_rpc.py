@@ -16,7 +16,8 @@ import re
 import struct
 import time
 
-from .native_chart_capture import IMAGE_READY, VIEWPORT, WEBSITE_NAVIGATION_SECONDS, _html
+from .native_chart_capture import (IMAGE_READY, VIEWPORT, WEBSITE_NAVIGATION_SECONDS,
+                                   VOLUME_CONFIGURATION_SECONDS, _html)
 
 
 class NativeChartRPCUnavailable(ValueError):
@@ -190,7 +191,8 @@ def make_website_rpc(*, expected_playwright_version, monotonic=time.monotonic):
               and method in methods and not kwargs)
         kind, impl_kind = (BrowserContext, ImplContext) if method == 'new_page' else (Page, ImplPage)
         _need(type(resource) is kind and type(resource._impl_obj) is impl_kind)
-        budget = WEBSITE_NAVIGATION_SECONDS if method == 'goto' else 10.0
+        budget = (WEBSITE_NAVIGATION_SECONDS if method == 'goto' else
+                  VOLUME_CONFIGURATION_SECONDS if method == 'configure_volume_only' else 10.0)
         remaining = min(budget, deadline-now)
         impl = resource._impl_obj
 
@@ -290,12 +292,41 @@ def make_website_rpc(*, expected_playwright_version, monotonic=time.monotonic):
                         await asyncio.sleep(0.05)
                     else:
                         _need(False)
-                    timeout=max(1,int((deadline-monotonic())*1000))
-                    for row in settings:
-                        if row['checked']=='true':
-                            await impl.click(dialog+' [role="checkbox"]:text-is("'+row['label']+'")',
-                                             strict=True,timeout=timeout)
-                    await impl.click(dialog+' button:text-is("Save")',strict=True,timeout=timeout)
+                    # Binance can replace the controls while it updates the volume
+                    # preview. Never toggle a box from a stale snapshot or save a
+                    # different modal. All waits share the original capture deadline.
+                    until = min(deadline, now + remaining)
+
+                    def milliseconds():
+                        left = until - monotonic()
+                        _need(left > 0)
+                        return max(1, int(left * 1000))
+
+                    async def volume_state():
+                        values = await impl.eval_on_selector_all('html', VOLUME_SETTINGS)
+                        _need(type(values) is list and len(values)==2
+                              and [row.get('label') for row in values]==['MAVOL1','MAVOL2']
+                              and all(row.get('count')==1 and row.get('checked') in ('true','false')
+                                      for row in values))
+                        return [row['checked'] for row in values]
+
+                    owned = impl.locator(dialog + ':visible:has(:text-is("Vol - Volume"))')
+                    for index, label in enumerate(('MAVOL1', 'MAVOL2')):
+                        if (await volume_state())[index] == 'true':
+                            box = owned.locator('[role="checkbox"][aria-checked="true"]:visible:text-is("'+label+'")')
+                            await box.click(timeout=milliseconds())
+                            while (await volume_state())[index] != 'false':
+                                milliseconds()
+                                await asyncio.sleep(0.05)
+                    _need(await volume_state() == ['false','false'])
+                    # A responsive button may wrap its label. Use its exact
+                    # accessible name and the normal Playwright actionability
+                    # checks. A replacement dialog cannot receive the action.
+                    save = owned.get_by_role('button', name='Save', exact=True)
+                    await save.click(trial=True, timeout=milliseconds())
+                    _need(await volume_state() == ['false','false'])
+                    await save.click(timeout=milliseconds())
+                    await impl.locator(dialog + ':visible').wait_for(state='hidden', timeout=milliseconds())
                 return True
             if method in ('observe', 'dismiss_tour'):
                 _need(not args)
