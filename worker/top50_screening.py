@@ -68,6 +68,7 @@ def _existing(co, table, key, value):
 
 
 def _terminal(co, binding):
+    from .analysis_response_recovery import TERMINAL, UNKNOWN_TERMINAL, ranked_nonexecution
     operation = binding['operation']
     candidate = _existing(co, 'robot_candidates', 'id', operation)
     job = _existing(co, 'robot_jobs', 'operation', operation)
@@ -77,6 +78,9 @@ def _terminal(co, binding):
     if candidate and candidate['cycle'] != binding['cycle'] or job and (
             job['cycle'] != binding['cycle'] or job['kind'] != 'ANALYSIS'):
         raise Review('TOP50_BINDING_UNVERIFIED')
+    if api and (api['state'] in (TERMINAL, UNKNOWN_TERMINAL) or (
+            api['state']=='COMPLETE' and candidate and candidate['failure_code']=='STALE_MARKET_CONTEXT')):
+        return ranked_nonexecution(co.neuro, binding, candidate, api)
     if api and api['state'] == 'ANALYSIS_TECHNICAL_CONTINUATION_NOEXEC':
         from .analysis_technical_settlement import STATE, technical_terminal_outcome
         if api['state'] != STATE:

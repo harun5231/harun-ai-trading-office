@@ -234,11 +234,11 @@ def _approval(proof,payload,context_sha,output,*,require_mini=False,sealed_final
             if review_top50:
                 from agent.neurobro_reply import (confirmed_readable_market_hold,
                     generic_attachment_question)
-                # The original Mini CLARIFY receipt remains immutable.
-                # The exact authored, currently readable market HOLD wins
-                # only over the generic attachment question.
-                return (output['side']=='HOLD' and generic_attachment_question(question)
-                    and confirmed_readable_market_hold(final['text'],payload['context']['symbol']))
+                from agent.ranked_market_hold import answered_limit_hold
+                symbol=payload['context']['symbol']
+                return (output['side']=='HOLD' and (
+                    generic_attachment_question(question) and confirmed_readable_market_hold(final['text'],symbol)
+                    or answered_limit_hold(proof['rows'],symbol,question)))
             # Mirror the existing native hook's clear_market_hold policy. The
             # actual Mini CLARIFY action/question remain immutable; a present
             # unconditional author HOLD needs no speculative sizing discussion.
@@ -621,7 +621,7 @@ def _unknown_analysis_retirement(envelope,payload,created,now,preimage):
     return fields
 
 
-def _unknown_analysis_request(before,operation):
+def _unknown_analysis_request(before,operation,*,db,pending=True):
     from .research_provider import request_body,BROWSER_PROVIDER,BROWSER_CONTRACT
     api,job,request,candidate,cycle=(before[key] for key in
         ('api_requests','robot_jobs','research_browser_requests','robot_candidates','robot_cycles'))
@@ -643,40 +643,58 @@ def _unknown_analysis_request(before,operation):
         and request['provider']==BROWSER_PROVIDER and request['contract_version']==BROWSER_CONTRACT)
     data=json.loads(cycle['data']);symbol=job['symbol']
     need(type(data['queue']) is list and symbol not in data['queue']
-        and type(data['seen']) is list and data['seen'].count(symbol)==1
-        and type(data['round_symbols']) is list and symbol in data['round_symbols'])
+        and type(data['seen']) is list and data['seen'].count(symbol)==1)
+    if 'top50_rank' in data or _top50_mini_review(body):
+        # Ranked selections never populate the legacy screening batch.
+        # Recheck the daily anchor even when it lives in another fill epoch.
+        from .analysis_technical_settlement import _rank
+        binding,_,_=_rank(db,cycle,operation,pending=pending,outcome='UNKNOWN_NOEXEC')
+        need(_top50_mini_review(body) and data.get('top50_rank')==binding and not data['queue'])
+    else:
+        need(type(data['round_symbols']) is list and symbol in data['round_symbols'])
     return {**body,'request_sha256':request_hash}
 
 
-def _retire_unknown_analysis(provider,envelope,*,now=None,permitted=lambda:True):
+def _retire_unknown_analysis(provider,envelope,*,now=None,permitted=lambda:True,expired_review=False):
     """Fence expired research atomically. The authored decision stays unknown."""
     from .analysis_continuation import active_grant
     db=provider.db;current=time.time() if now is None else now
     operation=envelope['operation'];cycle_id=operation.rsplit(':analysis-v9:',1)[0]
     need(not db.in_transaction and permitted() is True,'RESEARCH_PAUSED')
-    before=_snapshot(db,operation,cycle_id);payload=_unknown_analysis_request(before,operation)
+    before=_snapshot(db,operation,cycle_id);payload=_unknown_analysis_request(before,operation,db=db)
     api=before['api_requests'];cycle=before['robot_cycles']
     preimage=wire(before)
-    retirement=_unknown_analysis_retirement(envelope,payload,api['created'],current,preimage)
+    if expired_review:
+        from .analysis_initial_expiry import PHASE, _verify, settled_outcome
+        document=_verify(provider,before,envelope,current)
+        phase=PHASE
+    else:
+        retirement=_unknown_analysis_retirement(envelope,payload,api['created'],current,preimage)
+        document={**envelope,'retirement':retirement}
+        phase='UNKNOWN_NOEXEC'
     today=datetime.fromtimestamp(current,ZoneInfo('Asia/Jakarta')).date().isoformat()
     need(cycle['day']<=today)
     db.execute(SCHEMA)
     db.execute('BEGIN IMMEDIATE')
     try:
         need(permitted() is True and _snapshot(db,operation,cycle_id)==before,'RESEARCH_PAUSED')
+        need(_unknown_analysis_request(before,operation,db=db)==payload)
         need(_row(db,'analysis_response_recoveries','operation',operation) is None
             and active_grant(db,operation) is None
             and not db.execute('SELECT 1 FROM order_intents WHERE candidate_id=? OR id=?',(operation,operation)).fetchone()
             and not db.execute('''SELECT 1 FROM robot_jobs WHERE cycle=? AND rowid>
                 (SELECT rowid FROM robot_jobs WHERE operation=?)''',(cycle_id,operation)).fetchone())
-        raw=wire({**envelope,'retirement':retirement})
+        raw=wire(document)
         db.execute('INSERT INTO analysis_response_recoveries VALUES(?,?,?,?,?,?,?,?)',
-            (operation,payload['request_sha256'],sha(raw),raw,preimage,'UNKNOWN_NOEXEC',current,current))
+            (operation,payload['request_sha256'],sha(raw),raw,preimage,phase,current,current))
         db.execute('UPDATE api_requests SET state=? WHERE operation=?',(UNKNOWN_TERMINAL,operation))
         db.execute("UPDATE robot_jobs SET state='REQUEST_REJECTED' WHERE operation=?",(operation,))
         db.execute('UPDATE robot_candidates SET failure_code=? WHERE id=?',(UNKNOWN_TERMINAL,operation))
         db.execute('UPDATE robot_cycles SET state=? WHERE id=?',
             ('ACTIVE' if cycle['day']==today else 'COMPLETE',cycle_id))
+        if expired_review:
+            settled_outcome(provider,document['binding'],_row(db,'analysis_response_recoveries','operation',operation))
+        need(permitted() is True,'RESEARCH_PAUSED')
         db.execute('COMMIT')
     except BaseException:
         db.execute('ROLLBACK');raise
@@ -687,7 +705,7 @@ def _unknown_analysis_replaced(db,row):
     journal=_row(db,'analysis_response_recoveries','operation',operation)
     need(journal is not None and journal['phase']=='UNKNOWN_NOEXEC'
         and journal['proof_sha256']==sha(journal['proof']) and journal['created']==journal['updated'])
-    old=json.loads(journal['preimage']);payload=_unknown_analysis_request(old,operation)
+    old=json.loads(journal['preimage']);payload=_unknown_analysis_request(old,operation,db=db,pending=False)
     proof=json.loads(journal['proof'])
     need(not db.execute('SELECT 1 FROM order_intents WHERE id=?',(operation,)).fetchone()
         and journal['request_sha256']==payload['request_sha256'] and proof['retirement']==_unknown_analysis_retirement(
@@ -845,6 +863,30 @@ def received_nonexecuted(db,row):
             or not chart_windows_current(charts,int(journal['updated']*1000))
             or any(journal['updated']-datetime.fromisoformat(chart['captured_at'].replace('Z','+00:00')).timestamp()>receipt['chart_max_age'] for chart in charts))
     except Exception:return False
+
+
+def ranked_nonexecution(provider,binding,candidate,api):
+    """Release exactly one rank only after replaying its sealed nonexecution."""
+    from .analysis_continuation import _body,active_grant
+    from .analysis_technical_settlement import _journal,_no_intent,_rank
+    db=provider.db;operation=binding['operation']
+    journal=_journal(db,operation)
+    need(candidate is not None and journal is not None and _no_intent(db,operation)
+        and active_grant(db,operation) is None and journal['proof_sha256']==sha(journal['proof'])
+        and journal['request_sha256']==api['body_hash'])
+    payload,current=_body(provider,operation)
+    need(current==dict(api) and _top50_mini_review(payload))
+    cycle=_row(db,'robot_cycles','id',binding['cycle'])
+    checked,_,_=_rank(db,cycle,operation,pending=True)
+    need(checked==binding and not json.loads(cycle['data'])['queue'])
+    if api['state']==UNKNOWN_TERMINAL:
+        need(received_nonexecuted(db,dict(candidate)))
+        return 'UNKNOWN_NOEXEC'
+    expected='NOEXEC' if api['state']==TERMINAL else 'CONSUMED'
+    reason=REASON if api['state']==TERMINAL else 'STALE_MARKET_CONTEXT'
+    need(journal['phase']==expected and candidate['failure_code']==api['failure_code']==reason
+        and received_nonexecuted(db,dict(candidate)))
+    return 'TECHNICAL_NOEXEC'
 
 
 def _resumable_cached_analysis(provider,operation,*,now):
@@ -1074,6 +1116,10 @@ def resume_uncertain_analysis(coordinator,today,account,*,only_operation=None):
                 'ANALYSIS_MINI_APPROVAL_NOT_RETAINED','NEUROBRO_JSON_SUMMARY_INVALID'}
             continuation=getattr(coordinator.neuro,'continue_received_analysis',None)
             if str(error) not in repairable or not callable(continuation):raise
+            if operation[:10]<today and api['state']=='NEEDS_REVIEW':
+                from .analysis_initial_expiry import expire
+                expire(coordinator.neuro,envelope,now=time.time(),permitted=lambda:coordinator.allowed(today))
+                return coordinator.store.report('WAITING',account,wait_reason='ANALYSIS_TECHNICAL_NOEXEC_REPLACEMENT_PENDING')
             grant=admit(coordinator.neuro,envelope,permitted=continuation_permitted)
             return continue_grant(grant)
     except Exception as error:
@@ -1084,7 +1130,7 @@ def resume_uncertain_analysis(coordinator,today,account,*,only_operation=None):
             'NEUROBRO_REPLY_INCOMPLETE','NEUROBRO_DECISION_CONFLICT','NEUROBRO_LEVEL_INCOMPLETE',
             'NEUROBRO_JSON_SUMMARY_INVALID',
             'ANALYSIS_INITIAL_MATERIAL_RECEIPT_MISSING','ANALYSIS_RESPONSE_OBSERVATION_PENDING',
-            'ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN','ANALYSIS_CONTINUATION_SOURCE_ALREADY_ADMITTED'}
+            'ANALYSIS_ROLLOVER_RECOVERY_PENDING','ANALYSIS_CONTINUATION_OUTCOME_UNKNOWN','ANALYSIS_CONTINUATION_SOURCE_ALREADY_ADMITTED'}
         return coordinator.store.report('WAITING',account,wait_reason=(reason if reason in safe else 'ANALYSIS_RESPONSE_RECOVERY_UNVERIFIED'))
     return coordinator.store.report('WAITING',account,wait_reason=(
         'ANALYSIS_RECEIVED_STALE_REPLACEMENT_PENDING' if phase=='NOEXEC' else 'ANALYSIS_RECEIVED_RESUME_PENDING'))

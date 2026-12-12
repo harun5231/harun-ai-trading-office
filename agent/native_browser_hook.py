@@ -912,6 +912,11 @@ class DelegatedDOMBridge:
                 and parse_error is None and output.get('side') == 'HOLD'
                 and (terminal_market_hold or (readable_market_hold and action == 'CLARIFY'
                      and generic_attachment_question(response['decision']['question']))))
+            if (review_top50 and phase == 'ANALYSIS' and natural_parsed and complete
+                    and parse_error is None and output.get('side') == 'HOLD' and action == 'CLARIFY'):
+                from .ranked_market_hold import answered_limit_hold
+                clear_market_hold = clear_market_hold or answered_limit_hold(
+                    observed_turns, expected_symbol, response['decision']['question'])
             # A clear author market HOLD ends this coin's analysis. Keep the
             # actual Mini CLARIFY receipt intact; future setup/size questions
             # cannot turn Neurobro's present no-entry decision into a debate.
