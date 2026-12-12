@@ -300,5 +300,21 @@ class TechnicalNoProgressTests(_SettlementFixture, unittest.TestCase):
         self.assertEqual(technical_terminal_outcome(self.provider, self.binding), OUTCOME)
 
 
+
+class ConfirmationOnlyHoldTests(_SettlementFixture, unittest.TestCase):
+    reason = target.NO_PROGRESS
+    reply = ('Tunggu candle 15M lalu retest; level dari CSV saja belum cukup untuk menentukan entry saat ini. '
+             '{"COIN":"BTCUSDT","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}')
+    reviewed = NoProgressTests.reviewed
+    resume = NoProgressTests.resume
+
+    def test_stale_approved_confirmation_only_hold_is_nonexecuting(self):
+        from worker.analysis_response_recovery import received_nonexecuted
+        self.assertEqual(self.resume(self.reviewed(NOW+965,'c'), NOW+967),
+                         'ANALYSIS_RECEIVED_STALE_REPLACEMENT_PENDING')
+        self.assertTrue(received_nonexecuted(self.db, self.f.row('robot_candidates')))
+        self.assertIsNone(self.db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?',(OP,)).fetchone())
+
+
 if __name__ == '__main__':
     unittest.main()

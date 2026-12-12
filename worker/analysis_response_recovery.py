@@ -898,10 +898,11 @@ def received_nonexecuted(db,row):
         if _TECHNICAL.search(receipt['assistant_text']):
             # A negated attachment complaint can be part of a readable market
             # HOLD. Require the original sealed proof and Mini approval again.
-            from agent.neurobro_reply import confirmed_readable_market_hold
+            from agent.neurobro_reply import author_market_hold
             from types import SimpleNamespace
             journal=_row(db,'analysis_response_recoveries','operation',row['id'])
-            if (not _top50_mini_review(body) or not confirmed_readable_market_hold(receipt['assistant_text'],row['symbol'])
+            if (not _top50_mini_review(body) or not author_market_hold(
+                    receipt['assistant_text'],row['symbol'],readable_hold_caveats=True)
                     or not journal or journal['phase']!='NOEXEC' or journal['request_sha256']!=api['body_hash']
                     or journal['proof_sha256']!=sha(journal['proof'])):return False
             result,received,_=validate_observation(SimpleNamespace(db=db,chart_max_age=receipt['chart_max_age']),
