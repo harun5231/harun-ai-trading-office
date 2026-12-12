@@ -49,7 +49,7 @@
     "coordinator_tick_reuse": false,
     "paid_llm_configured": false,
     "fallback_ai_provider": null,
-    "model": "gpt-5-mini",
+    "model": "gpt-6.1-terra",
     "model_key_provisioning": "DEDICATED_OPENAI_FILE_ONLY_NO_CHAT_NO_BINANCE_KEYS"
   },
   "public_market": {

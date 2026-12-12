@@ -199,7 +199,7 @@ class MiniHistoricalMemoryTests(unittest.TestCase):
     def test_new_mini_receipt_dispatches_once_and_reuses_after_restart(self):
         value=request('fresh-mini'); result=self.engine.process(value)
         self.assertEqual(len(self.calls),1)
-        self.assertEqual(self.calls[0]['model'],'gpt-5-mini')
+        self.assertEqual(self.calls[0]['model'],'gpt-6.1-terra')
         self.assertEqual(result['decision'],{'action':'SCREENING','symbols':['BTCUSDT'],'question':''})
         self.assertIn('fase ANALYSIS',self.calls[0]['instructions'])
         self.assertEqual(self.engine.process(value),result)
@@ -210,7 +210,7 @@ class MiniHistoricalMemoryTests(unittest.TestCase):
     def test_retained_schema2_configuration_and_model_identity(self):
         references={'socket':str(self.root/'dialogue.sock'),'data_directory':str(self.root),
             'token_file':str(self.root/'dialogue.token'),'key_file':str(self.key)}
-        config={'schema_version':2,'mode':'NATIVE_DELEGATED_DIALOGUE','model':'gpt-5-mini',
+        config={'schema_version':2,'mode':'NATIVE_DELEGATED_DIALOGUE','model':'gpt-6.1-terra',
             'socket_path':references['socket'],'data_directory':references['data_directory'],
             'dialogue_token_file':references['token_file'],'openai_key_file':references['key_file']}
         path=self.root/'dialogue.json'; raw=json.dumps(config).encode(); path.write_bytes(raw);path.chmod(0o600)

@@ -67,7 +67,7 @@ class MiniDefaultBudgetTests(unittest.TestCase):
         original=('2026-11-09',377,193000,23000)
         self.memory.db.execute('INSERT INTO budgets VALUES(?,?,?,?)',original)
         self.clock[0]+=60 # 00:00:30 WIB, not a production clock change.
-        result={'status':'completed','model':'gpt-5-mini','output':[{'type':'message','content':[
+        result={'status':'completed','model':'gpt-6.1-terra','output':[{'type':'message','content':[
             {'type':'output_text','text':json.dumps({'action':'SCREENING','symbols':['BTCUSDT'],'question':''})}]}]}
         opener=SimpleNamespace(open=Mock(return_value=CompletedBody(json.dumps(result).encode())))
         with patch('agent.llm.urllib.request.build_opener',return_value=opener):
@@ -99,7 +99,7 @@ class MiniDefaultBudgetTests(unittest.TestCase):
     def test_production_historical_392_reservations_are_incremented_without_reset_or_daily_block(self):
         original=('2026-11-09',392,293000,33000)
         self.memory.db.execute('INSERT INTO budgets VALUES(?,?,?,?)',original)
-        result={'status':'completed','model':'gpt-5-mini','output':[{'type':'message','content':[
+        result={'status':'completed','model':'gpt-6.1-terra','output':[{'type':'message','content':[
             {'type':'output_text','text':json.dumps({'action':'SCREENING','symbols':['BTCUSDT'],'question':''})}]}]}
         opener=SimpleNamespace(open=Mock(return_value=CompletedBody(json.dumps(result).encode())))
         with patch('agent.llm.urllib.request.build_opener',return_value=opener):

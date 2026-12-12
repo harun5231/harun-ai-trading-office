@@ -160,7 +160,7 @@ def _public_health(value):
     """Only the released delegated health schema can cross the UDS route."""
     _need(type(value) is dict and HEALTH_FIELDS<=set(value))
     result={name:value[name] for name in HEALTH_FIELDS}
-    _need(result['service']==SERVICE and result['mode']==MODE and result['model']=='gpt-5-mini'
+    _need(result['service']==SERVICE and result['mode']==MODE and result['model']=='gpt-6.1-terra'
           and type(result['uid']) is int and result['uid']==10002
           and result['state'] in {'PAUSED','BLOCKED'}
           and result['model_key_state'] in {'AVAILABLE','MISSING','INVALID'}

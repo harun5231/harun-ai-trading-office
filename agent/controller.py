@@ -71,7 +71,7 @@ class Controller:
                     safe["observed_at"] = value["observed_at"]
                 for key, pattern in (("source_sha256", r"[0-9a-f]{64}"),
                                      ("revision", r"[A-Za-z0-9_.:-]{1,128}"),
-                                     ("model", r"gpt-5-mini"),
+                                     ("model", r"gpt-6[.]1-terra"),
                                      ("transport", r"[A-Z_]{1,64}")):
                     if isinstance(value.get(key), str) and re.fullmatch(pattern, value[key]):
                         safe[key] = value[key]
@@ -480,7 +480,7 @@ class Controller:
             observation = self._observations.get(name, {})
             checked = observation.get("observed_at")
             fresh = type(checked) in (int, float) and 0 <= self.clock() - checked <= max_age
-            pinned = (observation.get("model") == "gpt-5-mini" if name == "model" else
+            pinned = (observation.get("model") == "gpt-6.1-terra" if name == "model" else
                       bool(re.fullmatch(r"[0-9a-f]{64}", str(observation.get("source_sha256", "")))) and
                       observation.get("source_sha256") != "0" * 64)
             dependencies[name] = {**observation, "fresh": bool(fresh),

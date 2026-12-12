@@ -1,9 +1,11 @@
-name: Build and publish staged Top 50 HOLD Mini
+name: Build and publish Top 50 Terra dialogue
 on:
   pull_request:
     paths:
       - '.github/workflows/top50-hold-206-mini-image.yml'
       - 'agent/dialogue_service.py'
+      - 'agent/llm.py'
+      - 'agent/native_status_bridge.py'
       - 'deploy/top50-hold-206-runtime.json'
       - 'deploy/neurobro-dialogue.contract.json'
       - 'scripts/publish_top50_hold_206_mini.py'
@@ -18,9 +20,8 @@ on:
         required: true
         type: choice
         options:
-          - hold-206
-          - discussion-structure
-        default: hold-206
+          - terra
+        default: terra
 permissions: {}
 defaults:
   run:
@@ -41,6 +42,7 @@ jobs:
       - run: |
           python3 scripts/publish_top50_hold_206_mini.py --check
           python3 scripts/publish_top50_hold_206_mini.py --discussion-structure --check
+          python3 scripts/publish_top50_hold_206_mini.py --terra --check
           python3 -m unittest tests.test_top50_hold_206_mini_publication -v
 
   publish-top50-hold-206:
@@ -59,7 +61,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Package the exact staged Mini, smoke offline, and publish
+      - name: Verify the installed parent, exercise Terra offline, and publish
         env:
           REGISTRY_TOKEN: ${{ github.token }}
           MINI_PUBLICATION_PROFILE: ${{ inputs.profile }}
@@ -69,8 +71,7 @@ jobs:
           printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u harun5231 --password-stdin
           unset REGISTRY_TOKEN
           case "$MINI_PUBLICATION_PROFILE" in
-            hold-206) python3 scripts/publish_top50_hold_206_mini.py --publish ;;
-            discussion-structure) python3 scripts/publish_top50_hold_206_mini.py --discussion-structure --publish ;;
+            terra) python3 scripts/publish_top50_hold_206_mini.py --terra --publish ;;
             *) exit 2 ;;
           esac
       - name: Retain Mini-only publication evidence

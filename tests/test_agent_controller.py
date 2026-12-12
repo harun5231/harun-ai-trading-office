@@ -487,7 +487,7 @@ class ControllerTests(unittest.TestCase):
         now = time.time()
         self.bridge.evidence = lambda: {"verified": True, "observed_at": now, "source_sha256": "a" * 64, "revision": "r1"}
         self.provider.evidence = lambda: {"verified": True, "observed_at": now, "source_sha256": "b" * 64}
-        self.model.evidence = lambda: {"verified": True, "observed_at": now, "model": "gpt-5-mini"}
+        self.model.evidence = lambda: {"verified": True, "observed_at": now, "model": "gpt-6.1-terra"}
         return now
 
     def test_health_requires_actual_current_process_operations_and_no_probe(self):

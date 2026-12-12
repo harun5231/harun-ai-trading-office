@@ -414,7 +414,7 @@ def compose_recovery_payload(request,history,max_output_tokens):
     """Reconstruct only the source-pinned existing COMPOSE input; never dispatch."""
     from .llm import INSTRUCTIONS,COMPOSE_TASK_HEADER,dialogue_schema,MAX_MODEL_INPUT_BYTES
     need(hashlib.sha256(Path(__file__).with_name('llm.py').read_bytes()).hexdigest()
-        =='730e242b878c14c86582449af72f36cee315ba31a256650fd88292f855f6e33b',
+        =='4a69a71697ffe61dbe3dfa182861078f873817296cc50cf5045b26e152b4c78b',
         'DIALOGUE_OPERATION_UNKNOWN')
     need(request['phase'] in {'COMPOSE_ANALYSIS','COMPOSE_PENDING_REVIEW'}and type(history)is list
         and len(history)<=12 and all(type(row)is dict and set(row)=={'role','content'}
@@ -430,7 +430,7 @@ def compose_recovery_payload(request,history,max_output_tokens):
     encoded=json.dumps(messages,ensure_ascii=False).encode()
     need(len(encoded)<=MAX_MODEL_INPUT_BYTES,'DIALOGUE_OPERATION_UNKNOWN')
     instructions=INSTRUCTIONS+'\nUntuk COMPOSE, susun pesan awal yang akan dikirim ke Neurobro berdasarkan tugas dan fakta ini. Gunakan action PROMPT, symbols [], dan tulis pesan bahasa Indonesia di question. Jangan mengulang schema teknis atau marker; integrasi menambah ringkasan/identitasnya. Jangan menentukan setup sendiri.\n'
-    return encoded,{'model':'gpt-5-mini','store':False,'instructions':instructions,'input':messages,
+    return encoded,{'model':OpenAIDialogue.model,'store':False,'instructions':instructions,'input':messages,
         'max_output_tokens':max_output_tokens,'reasoning':{'effort':'low'},'text':{'format':{
             'type':'json_schema','name':'neurobro_dialogue','strict':True,
             'schema':dialogue_schema(request['phase'],request['reply'],context=context)}}}
@@ -723,7 +723,7 @@ def read_runtime_config(path, references, *, backend=None):
     value=decode_json(raw)
     need(type(references) is dict and set(references)=={'socket','data_directory','token_file','key_file'},
          'DIALOGUE_AUTHENTICATION_FAILED')
-    expected={'schema_version':2,'mode':'NATIVE_DELEGATED_DIALOGUE','model':'gpt-5-mini',
+    expected={'schema_version':2,'mode':'NATIVE_DELEGATED_DIALOGUE','model':OpenAIDialogue.model,
         'socket_path':references['socket'],'data_directory':references['data_directory'],
         'dialogue_token_file':references['token_file'],'openai_key_file':references['key_file']}
     need(all(type(value) is str and Path(value).is_absolute() and '..' not in Path(value).parts
@@ -745,7 +745,7 @@ def validate_runtime_config(value, legacy, *, backend=None):
         and all(value[name] == child for name,child in legacy.items()
             if name not in {'schema_version','model'})
         and type(value['model']) is str and MODEL_IDENTITY.fullmatch(value['model'])
-        and not re.search(r'gpt-5-mini(?:$|-)', value['model'], re.I),
+        and not re.search(r'(?:gpt-5-mini|gpt-6[.]1-terra)(?:$|-)', value['model'], re.I),
         'DIALOGUE_AUTHENTICATION_FAILED')
     hermes = value['hermes']
     need(type(hermes) is dict and set(hermes) == {'socket_path','token_file','server_uid',
@@ -852,7 +852,7 @@ class DialogueEngine:
                 history=(old.get('model_history')if type(old)is dict else
                     self.memory.history(original['conversation_id'],max_chars=8000,max_messages=12))
                 encoded,payload=compose_recovery_payload(original,history,self.model.max_output_tokens)
-                input_sha=hashlib.sha256(encoded).hexdigest();payload_sha=hashlib.sha256(canonical(payload).encode()).hexdigest()
+                input_sha=hashlib.sha256(encoded).hexdigest()
                 candidates=[]
                 for key,text in self.memory.db.execute("SELECT key,value FROM metadata WHERE key LIKE 'dialogue-model-api-result:%' AND json_valid(value) AND json_extract(value,'$.operation_id')=? AND json_extract(value,'$.phase')=? LIMIT 3",(operation,original['phase'])):
                     value=decode_json(text.encode())
@@ -861,14 +861,18 @@ class DialogueEngine:
                 bound(len(candidates)==1);api_key,api=candidates[0]
                 bound(api_key=='dialogue-model-api-result:'+hashlib.sha256(canonical(api).encode()).hexdigest()
                     and api.get('schema_version')==1 and api.get('authority')=='OPENAI_API_OBSERVATION'
-                    and api.get('model')=='gpt-5-mini'and type(api.get('provider_response_id'))is str
+                    and api.get('model') in (OpenAIDialogue.model,'gpt-5-mini') and type(api.get('provider_response_id'))is str
                     and re.fullmatch('resp_[A-Za-z0-9_-]{1,160}',api['provider_response_id'])
                     and type(api.get('dispatch_key'))is str and re.fullmatch('dialogue-model-api-dispatch:[a-f0-9]{64}',api['dispatch_key']))
+                # Only reconstruct the recorded HTTP 200 payload. A historical
+                # receipt must never initiate another model request.
+                payload['model']=api['model']
+                payload_sha=hashlib.sha256(canonical(payload).encode()).hexdigest()
                 dispatch=self.memory.get(api['dispatch_key'])
                 bound(type(dispatch)is dict and api['dispatch_key']=='dialogue-model-api-dispatch:'+hashlib.sha256(json.dumps(dispatch,sort_keys=True).encode()).hexdigest()
                     and dispatch.get('schema_version')==1 and dispatch.get('authority')=='OPENAI_API_OBSERVATION'
                     and dispatch.get('operation_id')==operation and dispatch.get('phase')==original['phase']
-                    and dispatch.get('model')=='gpt-5-mini'and dispatch.get('stage')=='DISPATCH_INTENT'
+                    and dispatch.get('model')==api['model'] and dispatch.get('stage')=='DISPATCH_INTENT'
                     and dispatch.get('request_sent')is None and dispatch.get('provider_response_received')is False
                     and dispatch.get('request_payload_sha256')==payload_sha)
                 raws=[]

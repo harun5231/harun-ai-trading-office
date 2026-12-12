@@ -129,7 +129,7 @@ class AgentEndToEndTests(unittest.TestCase):
 
                     def model_transport(payload):
                         calls["model"].append(payload)
-                        self.assertEqual(payload["model"], "gpt-5-mini")
+                        self.assertEqual(payload["model"], "gpt-6.1-terra")
                         self.assertNotIn("tools", payload)
                         self.assertEqual(set(payload["text"]["format"]["schema"]["properties"]),
                                          {"action", "symbols", "question"})
@@ -137,7 +137,7 @@ class AgentEndToEndTests(unittest.TestCase):
                         decision = ({"action": "BATALKAN", "symbols": [], "question": ""}
                                     if phase.startswith("Fase: PENDING_REVIEW\n") else
                                     {"action": "SCREENING", "symbols": ["BTCUSDT"], "question": ""})
-                        return {"model": "gpt-5-mini", "status": "completed", "output": [
+                        return {"model": "gpt-6.1-terra", "status": "completed", "output": [
                             {"type": "message", "content": [{"type": "output_text", "text": json.dumps(decision)}]}]}
                     llm = OpenAIDialogue("/unused-no-real-openai-key", memory, transport=model_transport)
 

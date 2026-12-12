@@ -67,7 +67,7 @@ class LLMTests(unittest.TestCase):
         answer = model.plan([], "ETHUSDT", phase="SCREENING", jakarta_day="2026-10-19")
         self.assertEqual(answer.symbols, ("ETHUSDT",))
         payload = self.calls[0]
-        self.assertEqual(payload["model"], "gpt-5-mini")
+        self.assertEqual(payload["model"], "gpt-6.1-terra")
         self.assertIs(payload["store"], False)
         self.assertNotIn("tools", payload)
         self.assertEqual(set(payload["text"]["format"]["schema"]["properties"]), {"action", "symbols", "question"})

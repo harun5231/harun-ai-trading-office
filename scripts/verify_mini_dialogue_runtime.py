@@ -31,7 +31,7 @@ def main():
         sys.modules['agent.'+name]=module;setattr(agent,name,module)
         exec(compile(raw,str(path),'exec'),module.__dict__)
     suite = unittest.defaultTestLoader.loadTestsFromNames([
-        'tests.test_agent_llm', 'tests.test_agent_dialogue_service',
+        'tests.test_terra_dialogue_behavior', 'tests.test_agent_llm', 'tests.test_agent_dialogue_service',
         'tests.test_dialogue_sourced_utc','tests.test_mini_http_rejection','tests.test_mini_http_cooldown','tests.test_mini_paid_purpose','tests.test_mini_default_budget','tests.test_dialogue_discussion_structure','tests.test_mini_compose_archive','tests.test_native_prompt_composition','tests.test_dialogue_conversation_context','tests.test_compose_privacy_recovery','tests.test_native_review_context_compatibility'])
     result = unittest.TextTestRunner(verbosity=1).run(suite)
     print(json.dumps({'profile': PROFILE,
