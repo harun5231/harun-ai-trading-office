@@ -20,7 +20,10 @@ from worker.neuroapi import SETUP_SCHEMA_V4
 NOW, DAY, OP, CYCLE = fixture.NOW, fixture.DAY, fixture.OP, fixture.CYCLE
 
 
-class MiniUnknownSettlementTests(unittest.TestCase):
+class _SettlementFixture:
+    reply = 'Volume dan invalidasi belum memberikan keputusan akhir.'
+    reason = target.REASON
+
     def setUp(self):
         fx = fixture.AnalysisContinuationTests()
         self.addCleanup(fx.doCleanups)
@@ -42,10 +45,11 @@ class MiniUnknownSettlementTests(unittest.TestCase):
         snap = freeze_snapshot(at, market, tickers, checked_at=at)
         self.binding = dict(cycle=CYCLE, operation=OP, symbol='BTCUSDT', day=DAY, rank=1, sha=snap['sha'])
         f.data['top50_rank'] = self.binding
+        f.data['queue'] = []
         f.data['top50_day'] = dict(mode=ranking.MODE, snapshot=snap, next_idx=0,
                                   bindings={'1': self.binding}, outcomes={})
         self.db.execute('UPDATE robot_cycles SET data=?', (wire(f.data),))
-        self.source = f.fixture(reply='Volume dan invalidasi belum memberikan keputusan akhir.', approval=False)
+        self.source = f.fixture(reply=self.reply, approval=False)
         self.source['observation']['room_witness']['journal_url_matches'] = True
         self.source['observation']['row_offset'] = 10
         prefix = digest(dict(operation=OP, request_sha256=self.f.request_hash))[:16]
@@ -55,7 +59,7 @@ class MiniUnknownSettlementTests(unittest.TestCase):
                            last_loaded_reply_sha256=sha(self.source['observation']['rows'][-1]['text']))
         self.f.seal(self.source)
         self.grant = admit(self.provider, self.source, now=NOW)
-        self.close(self.grant, NOW+2)
+        self.close(self.grant, NOW+2, reason=self.reason)
 
     def entry(self, name, value):
         raw = wire(value)
@@ -69,7 +73,8 @@ class MiniUnknownSettlementTests(unittest.TestCase):
             admitted_at=returned-1))
         value = dict(kind='NATIVE_ANALYSIS_CONTINUATION_NOT_SENT_V1', operation=OP,
             request_sha256=self.f.request_hash, grant_id=grant['grant_id'], reason=reason,
-            exception_class='DialogueError', send_attempted=False, new_intent_written=False,
+            exception_class='ReplyIncomplete' if reason == target.NO_PROGRESS else 'DialogueError',
+            send_attempted=False, new_intent_written=False,
             upload_started=False, closed_at=returned-.5,
             admission={k: self.admission[k] for k in ('name','sha256','bytes')})
         self.disposition = self.entry(base+'.closed-not-sent.json', value)
@@ -97,6 +102,7 @@ class MiniUnknownSettlementTests(unittest.TestCase):
         return target.observe_mini_unknown(self.provider, capture, active_grant(self.db, OP), now=now,
                                            permitted=permitted)
 
+class MiniUnknownSettlementTests(_SettlementFixture, unittest.TestCase):
     def test_renewed_clock_does_not_stop_noexec_at_fixed_original_bound(self):
         early = self.capture(NOW+500, 'a')
         self.assertEqual(self.observe(early, NOW+502), 'WAITING')
@@ -173,6 +179,124 @@ class MiniUnknownSettlementTests(unittest.TestCase):
         self.assertEqual(tuple(self.db.execute('SELECT enabled,risk FROM robot_settings').fetchone()), (1, '9'))
         journal = self.db.execute('SELECT preimage FROM analysis_response_recoveries').fetchone()
         self.assertEqual(json.loads(journal['preimage'])['robot_settings']['risk'], '9')
+        self.assertEqual(technical_terminal_outcome(self.provider, self.binding), OUTCOME)
+
+
+class NoProgressTests(_SettlementFixture, unittest.TestCase):
+    reason = target.NO_PROGRESS
+    reply = ('Tidak ada bagian lampiran yang tampak tidak terbaca. '
+             'Harga pada dua screenshot juga berbeda sedikit karena diambil pada momen berbeda. '
+             'Keputusan tetap HOLD - lonjakan dan wick BTC masih terlalu tajam untuk entry scalp yang terkonfirmasi. '
+             '{"COIN":"BTCUSDT","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}')
+
+    def reviewed(self, at, pin):
+        envelope = self.capture(at, pin)
+        sealed = self.f.fixture(reply=self.reply, approval=True, reviewed_at=NOW+1,
+            mini_decision=dict(action='HOLD', symbols=['BTCUSDT'], question=''))
+        envelope['observation']['review_receipts'] = sealed['observation']['review_receipts']
+        return self.f.seal(envelope)
+
+    def resume(self, envelope, at):
+        self.provider.observe_received_analysis = lambda operation: envelope
+        self.provider.continue_received_analysis = Mock(side_effect=self.f.forbid)
+        co = SimpleNamespace(neuro=self.provider, db=self.db, allowed=lambda _: True,
+            store=SimpleNamespace(report=lambda status, account, **kwargs: kwargs))
+        with patch('worker.analysis_response_recovery.time.time', return_value=at):
+            status = resume_uncertain_analysis(co, DAY, {}, only_operation=OP)
+        self.provider.continue_received_analysis.assert_not_called()
+        return status['wait_reason']
+
+    def test_approved_stale_hold_keeps_native_answer_and_releases_exactly_one_rank(self):
+        from worker.analysis_response_recovery import received_nonexecuted, TERMINAL
+        self.assertEqual(self.resume(self.reviewed(NOW+965, 'c'), NOW+967),
+                         'ANALYSIS_RECEIVED_STALE_REPLACEMENT_PENDING')
+        self.assertEqual(self.f.row('api_requests')['state'], TERMINAL)
+        self.assertEqual(self.f.row('research_browser_responses')['assistant_text'], self.reply)
+        self.assertTrue(received_nonexecuted(self.db, self.f.row('robot_candidates')))
+        self.assertIsNone(active_grant(self.db, OP))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM analysis_continuation_returns').fetchone()[0], 1)
+        self.assertIsNone(self.db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?',(OP,)).fetchone())
+        _, co = self.f.coordinator()
+        co.neuro = self.provider
+        co.store.entries = lambda _: 0
+        co.analyze = Mock(return_value={'bot_status':'ANALYZING'})
+        self.assertEqual(ranking.step(co, DAY, {}, 2)['wait_reason'], 'TOP50_RANK_COMPLETE')
+        self.assertEqual(ranking.step(co, DAY, {}, 2)['bot_status'], 'ANALYZING')
+        co.analyze.assert_called_once()
+        self.assertEqual(co.analyze.call_args.args[2], 'TEST0USDT')
+        self.assertEqual(json.loads(self.f.row('robot_cycles')['data'])['top50_day']['outcomes'], {'1':OUTCOME})
+        self.db.execute("UPDATE analysis_response_recoveries SET proof_sha256='invalid'")
+        self.assertFalse(received_nonexecuted(self.db, self.f.row('robot_candidates')))
+
+    def test_current_hold_uses_fresh_cached_path_without_duplicate(self):
+        self.assertEqual(self.resume(self.reviewed(NOW+10, 'c'), NOW+12), 'ANALYSIS_RECEIVED_RESUME_PENDING')
+        self.assertEqual(self.f.row('api_requests')['state'], 'COMPLETE')
+        self.assertEqual(json.loads(self.f.row('api_requests')['output'])['side'], 'HOLD')
+
+    def test_malformed_custody_never_releases_approved_stale_turn(self):
+        for key in ('send_attempted', 'upload_started', 'completed'):
+            with self.subTest(key=key):
+                bad = self.reviewed(NOW+965, 'c')
+                bad['observation']['continuation_not_sent']['mutation_markers'][key] = True
+                self.assertEqual(self.resume(self.f.seal(bad), NOW+967), 'ANALYSIS_RESPONSE_RECOVERY_UNVERIFIED')
+                self.assertEqual(active_grant(self.db, OP)['state'], 'NOT_SENT')
+                self.assertIsNone(self.db.execute('SELECT 1 FROM research_browser_responses').fetchone())
+
+    def test_lost_return_with_already_approved_hold_keeps_the_original_unknown(self):
+        from worker.analysis_continuation import recover_lost_not_sent
+        # Represent the worker losing HTTP after the actor durably closed.
+        self.db.execute("UPDATE analysis_continuation_grants SET state='UNKNOWN', result=NULL")
+        self.db.execute("UPDATE analysis_continuation_returns SET state='UNKNOWN', response=NULL")
+        self.assertTrue(recover_lost_not_sent(self.provider, self.reviewed(NOW+965, 'c'), now=NOW+967))
+        self.assertEqual(active_grant(self.db, OP)['state'], 'NOT_SENT')
+        self.assertEqual(self.resume(self.reviewed(NOW+980, 'd'), NOW+982),
+                         'ANALYSIS_RECEIVED_STALE_REPLACEMENT_PENDING')
+        history = self.db.execute('SELECT state FROM analysis_continuation_returns ORDER BY sequence')
+        self.assertEqual([r['state'] for r in history],
+                         ['UNKNOWN', 'NATIVE_NOT_SENT_RECEIPT_RECONCILED', 'NOT_SENT'])
+
+    def test_ambiguous_reply_requires_two_observations_and_never_becomes_hold(self):
+        self.assertEqual(self.resume(self.capture(NOW+800, 'a'), NOW+802),
+                         'ANALYSIS_CLARIFICATION_RECOVERY_PENDING')
+        self.assertEqual(self.resume(self.capture(NOW+910, 'b'), NOW+912),
+                         'ANALYSIS_CLARIFICATION_RECOVERY_PENDING')
+        self.assertEqual(self.resume(self.capture(NOW+951, 'c'), NOW+953),
+                         'ANALYSIS_CLARIFICATION_RECOVERY_PENDING')
+        self.assertEqual(self.resume(self.capture(NOW+960, 'd'), NOW+962),
+                         'ANALYSIS_TECHNICAL_NOEXEC_REPLACEMENT_PENDING')
+        self.assertEqual(technical_terminal_outcome(self.provider, self.binding), OUTCOME)
+        self.assertIsNone(self.db.execute('SELECT 1 FROM research_browser_responses').fetchone())
+        self.assertIsNone(active_grant(self.db, OP))
+        journal = self.f.row('analysis_response_recoveries')
+        self.assertEqual(journal['phase'], target.NO_PROGRESS_PHASE)
+        proof = json.loads(journal['proof'])
+        self.assertEqual(proof['continuation_reason'], self.reason)
+        self.assertNotIn('mini_outcome', proof)
+        with self.assertRaises(Review):
+            record_return(self.provider, self.grant, dict(kind='late_result'), now=NOW+965)
+
+    def test_approval_arriving_between_observations_wins_over_technical_expiry(self):
+        self.assertEqual(self.resume(self.capture(NOW+910, 'b'), NOW+912),
+                         'ANALYSIS_CLARIFICATION_RECOVERY_PENDING')
+        self.assertEqual(self.resume(self.reviewed(NOW+960, 'd'), NOW+962),
+                         'ANALYSIS_RECEIVED_STALE_REPLACEMENT_PENDING')
+        self.assertEqual(self.f.row('research_browser_responses')['assistant_text'], self.reply)
+
+
+class TechnicalNoProgressTests(_SettlementFixture, unittest.TestCase):
+    reason = target.NO_PROGRESS
+    reply = ('Lampiran CSV belum terbaca. '
+             '{"COIN":"BTCUSDT","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}')
+
+    def test_actual_unreadability_despite_mini_hold_never_becomes_market_hold(self):
+        sealed = self.f.fixture(reply=self.reply, approval=True, reviewed_at=NOW+1,
+            mini_decision=dict(action='HOLD', symbols=['BTCUSDT'], question=''))
+        for at, pin, expected in ((NOW+905, 'c', 'WAITING'), (NOW+958, 'd', 'SETTLED')):
+            envelope = self.capture(at, pin)
+            envelope['observation']['review_receipts'] = sealed['observation']['review_receipts']
+            self.assertTrue(target._current_review(envelope['observation'], self.grant))
+            self.assertEqual(self.observe(self.f.seal(envelope), at+2), expected)
+        self.assertIsNone(self.db.execute('SELECT 1 FROM research_browser_responses').fetchone())
         self.assertEqual(technical_terminal_outcome(self.provider, self.binding), OUTCOME)
 
 
