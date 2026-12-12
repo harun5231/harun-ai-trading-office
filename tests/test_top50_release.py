@@ -6,7 +6,10 @@ from unittest.mock import Mock, patch
 
 from worker import top50_screening as ranking
 from worker.futures_top50 import freeze_snapshot
-from worker.analysis_response_recovery import recover_received_analysis
+from worker.analysis_response_recovery import (
+    _retire_unknown_analysis, recover_received_analysis, received_nonexecuted,
+)
+from worker.core import Review
 from agent.native_data_files import deliver_market_data_files, render_short_prompt, final_json_prompt
 from worker.neuroapi import SETUP_SCHEMA_V4
 from tests import test_analysis_response_recovery as native
@@ -53,6 +56,84 @@ class RankedCoordinatorTests(unittest.TestCase):
     def park(self,side='HOLD'):
         self.db.execute("INSERT INTO api_requests(operation,body_hash,state,attempts,created) VALUES(?,?,'COMPLETE',1,?)",
                         (OP,'a'*64,NOW))
+
+    def bind_failed_rank(self):
+        f=self.fixture
+        f.body, request, f.request_hash=f.source.request_body(
+            OP, ranking.prompt('BTCUSDT'), SETUP_SCHEMA_V4, f.context)
+        f.payload=dict(f.body, request_sha256=f.request_hash)
+        self.db.execute('UPDATE research_browser_requests SET request_sha256=?,marker=?,request_body=?',
+                        (f.request_hash, f.body['marker'], request))
+        self.db.execute('UPDATE api_requests SET body_hash=?', (f.request_hash,))
+        f.data.update(queue=[], round_symbols=[], screen=-1)
+        self.db.execute('UPDATE robot_cycles SET data=?',(json.dumps(f.data),))
+        self.bind()
+        f.envelope=f.fixture(approval=False)
+
+    def check_restart_after_noexec(self,outcome):
+        module,co=self.fixture.coordinator()
+        self.install(module,co)
+        co.neuro.ask=co.neuro.observe_received_analysis=self.fixture.forbid
+        co.analyze=Mock(return_value={'bot_status':'ANALYZING'})
+        restart=AT+timedelta(seconds=1050)
+        self.assertEqual(self.tick(module,co,restart)['wait_reason'],'TOP50_RANK_COMPLETE')
+        self.assertEqual(self.snapshot()['outcomes'],{'1':outcome})
+        self.assertEqual(self.tick(module,co,restart)['bot_status'],'ANALYZING')
+        co.analyze.assert_called_once()
+        self.assertEqual(co.analyze.call_args.args[2],'HYPEUSDT')
+        self.assertEqual(self.fixture.row('robot_candidates')['status'],'REJECTED')
+        self.assertTrue(received_nonexecuted(self.db,self.fixture.row('robot_candidates')))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM order_intents').fetchone()[0],1)
+
+    def test_ranked_posted_terminal_after_restart_without_legacy_batch(self):
+        self.bind_failed_rank()
+        f=self.fixture
+        _retire_unknown_analysis(f.provider,f.posted_terminal(),now=NOW+1011)
+        self.assertEqual(f.row('api_requests')['failure_code'],'NEUROBRO_BROWSER_OUTCOME_UNKNOWN')
+        self.assertIsNone(f.row('api_requests')['output'])
+        self.check_restart_after_noexec('UNKNOWN_NOEXEC')
+
+    def test_ranked_absence_on_old_day_cannot_consume_new_rank(self):
+        self.bind_failed_rank()
+        f=self.fixture
+        proof=f.missing_prompt()
+        proof['observation'].update(observed_at=NOW+86400,finished_at=NOW+86410)
+        _retire_unknown_analysis(f.provider,f.seal(proof),now=NOW+86411)
+        self.assertEqual(f.row('robot_cycles')['state'],'COMPLETE')
+        self.assertEqual(self.snapshot()['next_idx'],0)
+        self.assertTrue(received_nonexecuted(self.db,f.row('robot_candidates')))
+
+    def test_unknown_rank_refuses_wrong_anchor_even_with_legacy_symbol(self):
+        self.bind_failed_rank()
+        f=self.fixture
+        data=json.loads(f.row('robot_cycles')['data'])
+        data['round_symbols']=['BTCUSDT']
+        data['top50_day']['bindings']['1']['sha']='0'*64
+        self.db.execute('UPDATE robot_cycles SET data=?',(json.dumps(data),))
+        with self.assertRaises(Review):
+            _retire_unknown_analysis(f.provider,f.missing_prompt(),now=NOW+1011)
+        self.assertEqual(f.row('api_requests')['state'],'NEEDS_REVIEW')
+
+    def test_ranked_stale_recovered_setup_advances_only_with_proof(self):
+        self.bind_failed_rank()
+        f=self.fixture
+        reply='COIN: BTCUSDT\nARAH: LONG\nENTRY: 100\nSL: 99\nTP: 102'
+        self.assertEqual(recover_received_analysis(f.provider,f.fixture(reply=reply,stale=True),
+                                                   now=NOW+301),'NOEXEC')
+        _,co=f.coordinator()
+        self.db.execute('SAVEPOINT tampered')
+        self.db.execute("UPDATE analysis_response_recoveries SET proof_sha256='bad'")
+        with self.assertRaises(Review):
+            ranking._terminal(co,self.snapshot()['bindings']['1'])
+        self.db.execute('ROLLBACK TO tampered')
+        self.db.execute('RELEASE tampered')
+        self.check_restart_after_noexec('TECHNICAL_NOEXEC')
+
+    def test_ranked_cached_reply_that_expired_before_sizing_advances(self):
+        self.bind_failed_rank()
+        self.fixture.consumed_stale_setup()
+        self.check_restart_after_noexec('TECHNICAL_NOEXEC')
+
     def test_actual_native_recovery_drains_bound_hold_then_hype(self):
         self.bind()
         self.assertEqual(recover_received_analysis(self.fixture.provider,self.fixture.envelope,now=NOW),'RESUME_CACHED')
