@@ -894,7 +894,23 @@ def received_nonexecuted(db,row):
         from agent.neurobro_reply import parse_reply_for_payload,_TECHNICAL
         body=json.loads(request['request_body']);rebuilt,serialized,wire_hash=request_body(row['id'],body['prompt'],body['output_schema'],body['context'])
         if body!=rebuilt or serialized!=request['request_body'] or wire_hash!=api['body_hash']:return False
-        if receipt['assistant_sha256']!=sha(receipt['assistant_text']) or _TECHNICAL.search(receipt['assistant_text']):return False
+        if receipt['assistant_sha256']!=sha(receipt['assistant_text']):return False
+        if _TECHNICAL.search(receipt['assistant_text']):
+            # A negated attachment complaint can be part of a readable market
+            # HOLD. Require the original sealed proof and Mini approval again.
+            from agent.neurobro_reply import author_market_hold
+            from types import SimpleNamespace
+            journal=_row(db,'analysis_response_recoveries','operation',row['id'])
+            if (not _top50_mini_review(body) or not author_market_hold(
+                    receipt['assistant_text'],row['symbol'],readable_hold_caveats=True)
+                    or not journal or journal['phase']!='NOEXEC' or journal['request_sha256']!=api['body_hash']
+                    or journal['proof_sha256']!=sha(journal['proof'])):return False
+            result,received,_=validate_observation(SimpleNamespace(db=db,chart_max_age=receipt['chart_max_age']),
+                json.loads(journal['proof']),{**body,'request_sha256':api['body_hash']},api['created'],
+                now=journal['updated'],retained=True,require_mini=True)
+            if (result['output']['side']!='HOLD' or received!=receipt['received_at']
+                    or result['assistant_text']!=receipt['assistant_text'] or result['response_id']!=receipt['response_id']
+                    or result['chart_evidence']!=json.loads(receipt['chart_evidence'])):return False
         output=json.loads(wire(parse_reply_for_payload(receipt['assistant_text'],body)),parse_float=D)
         setup(output,row['symbol'],require_declared_rr=False,require_gross_rr=False)
         if receipt['output_sha256']!=sha(canonical_output(output,body['output_schema'])):return False
@@ -1151,11 +1167,12 @@ def resume_uncertain_analysis(coordinator,today,account,*,only_operation=None):
             return coordinator.store.report('WAITING',account,wait_reason='ANALYSIS_CONTINUATION_REPLY_RECONCILING')
         active=active_grant(coordinator.db,operation)
         if active is not None and active['state']=='NOT_SENT':
-            from .analysis_mini_unknown_settlement import observe_mini_unknown
+            from .analysis_mini_unknown_settlement import NO_PROGRESS, observe_mini_unknown
             disposition=observe_mini_unknown(coordinator.neuro,envelope,active,now=time.time(),
                 permitted=lambda:coordinator.allowed(today))
             if disposition is not None:
                 reason=('ANALYSIS_TECHNICAL_NOEXEC_REPLACEMENT_PENDING' if disposition=='SETTLED'
+                    else 'ANALYSIS_CLARIFICATION_RECOVERY_PENDING' if json.loads(active['result']).get('reason')==NO_PROGRESS
                     else 'ANALYSIS_MINI_UNKNOWN_RECOVERY_PENDING')
                 return coordinator.store.report('WAITING',account,wait_reason=reason)
             # Its admitted queue is intentionally retained. Reconcile this

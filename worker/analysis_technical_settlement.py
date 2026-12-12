@@ -131,8 +131,8 @@ def technical_terminal_outcome(provider, binding):
     api = _row(provider.db, "api_requests", "operation", binding["operation"])
     if (journal is None or journal["phase"] != PHASE) and (api is None or api["state"] != STATE):
         return None
-    from .analysis_mini_unknown_settlement import PHASE as MINI_UNKNOWN_PHASE, settled_outcome
-    if journal is not None and journal["phase"] == MINI_UNKNOWN_PHASE:
+    from .analysis_mini_unknown_settlement import PHASE as MINI_UNKNOWN_PHASE, NO_PROGRESS_PHASE, settled_outcome
+    if journal is not None and journal["phase"] in (MINI_UNKNOWN_PHASE, NO_PROGRESS_PHASE):
         return settled_outcome(provider, binding, journal)
     verified, checked, cursor, _ = _readback(provider, binding["operation"], journal,
                                              required_binding=binding)

@@ -1,4 +1,4 @@
-"""Close an expired analysis after an exact, unrepeatable Mini failure."""
+"""Close an expired analysis after a proved pre-upload terminal stop."""
 
 import json
 
@@ -13,6 +13,9 @@ from .analysis_technical_settlement import (
 PHASE = 'MINI_UNKNOWN_NOT_SENT_NOEXEC'
 FORMAT = 'NATIVE_MINI_UNKNOWN_NOT_SENT_SETTLEMENT_V1'
 REASON = 'DIALOGUE_OPERATION_UNKNOWN'
+NO_PROGRESS = 'NEUROBRO_CLARIFICATION_NO_PROGRESS'
+NO_PROGRESS_PHASE = 'CLARIFICATION_NO_PROGRESS_NOT_SENT_NOEXEC'
+NO_PROGRESS_FORMAT = 'NATIVE_CLARIFICATION_NO_PROGRESS_NOT_SENT_SETTLEMENT_V1'
 RECOVERY_SECONDS = 900
 RECHECK_SECONDS = 45
 FRESH_SECONDS = 35
@@ -21,12 +24,12 @@ FIRST_OBSERVATION = '''CREATE TABLE IF NOT EXISTS analysis_mini_unknown_observat
     first_sha256 TEXT NOT NULL)'''
 
 
-def _matching_return(result):
+def _matching_return(result, reason=REASON):
     return (type(result) is dict and result.get('kind') == 'NATIVE_ANALYSIS_CONTINUATION_NOT_SENT_V1'
-            and result.get('reason') == REASON)
+            and result.get('reason') == reason)
 
 
-def _first_matching_return(db, row, grant):
+def _first_matching_return(db, row, grant, reason):
     # Grant ID already binds the reply, preceding prompt and next sequence.
     # Use the original capability window, even if stock retry renewed its clock.
     history = db.execute('''SELECT sequence,state,response,recorded_at
@@ -34,7 +37,7 @@ def _first_matching_return(db, row, grant):
         ORDER BY sequence''', (row['grant_id'],))
     for event in history:
         result = json.loads(event['response'])
-        if not _matching_return(result):
+        if not _matching_return(result, reason):
             continue
         _assert(finite(event['recorded_at']) and row['created'] <= event['recorded_at'] <= row['updated'])
         _not_sent(result, dict(grant, started_at=row['created']), event['recorded_at'])
@@ -81,7 +84,7 @@ def _current_review(proof, grant):
     return False
 
 
-def _observation(provider, row, grant, sample, *, live):
+def _observation(provider, row, grant, sample, reason, *, live):
     envelope, checked = sample['envelope'], sample['checked_at']
     proof = envelope['observation']
     offset = proof.get('row_offset')
@@ -94,9 +97,18 @@ def _observation(provider, row, grant, sample, *, live):
             and proof['room_witness']['journal_url_matches'] is True
             and not any(proof.get(key) for key in ('manual_context_tail', 'analysis_posted_terminal',
                                                   'analysis_history_absence'))
-            and not _current_review(proof, grant))
+            and (reason == NO_PROGRESS or not _current_review(proof, grant)))
+    # A current Mini review may accompany an unparseable authored answer.
+    # _lost_not_sent requires validate_observation(repair=True), so a valid
+    # pair can never be retired here, even across the observation interval.
     actual = _lost_not_sent(provider, row, envelope, checked, live=live)
-    _assert(_matching_return(actual) and wire(actual) == row['result'])
+    _assert(_matching_return(actual, reason) and wire(actual) == row['result'])
+    if reason == NO_PROGRESS:
+        # UUID-only DOM rotation is checked by _lost_not_sent against the
+        # admitted proof. Do not reset the clock for the same sealed answer.
+        return digest([row['grant_id'], row['updated'], actual['disposition']['sha256'],
+                       proof['continuation_not_sent']['source_semantics_sha256'],
+                       proof.get('review_receipts', [])])
     return digest([row['grant_id'], row['updated'], actual['disposition']['sha256'],
                    _observation_semantics(proof)])
 
@@ -111,7 +123,11 @@ def _pair_cutoff(first, latest, anchor, now):
 
 def observe_mini_unknown(provider, envelope, row, *, now, permitted):
     """Use the official passive browser envelope. True means pause further Send."""
-    if row['state'] != 'NOT_SENT' or not _matching_return(json.loads(row['result'])):
+    if row['state'] != 'NOT_SENT':
+        return None
+    result = json.loads(row['result'])
+    reason = NO_PROGRESS if _matching_return(result, NO_PROGRESS) else REASON
+    if not _matching_return(result, reason):
         return None
     operation = row['operation']
     payload, _ = _body(provider, operation)
@@ -120,14 +136,14 @@ def observe_mini_unknown(provider, envelope, row, *, now, permitted):
     db = provider.db
     _assert(not db.in_transaction and permitted() is True and active_grant(db, operation) == row)
     grant = json.loads(row['grant'])
-    if _current_review(envelope['observation'], grant):
+    if reason == REASON and _current_review(envelope['observation'], grant):
         # An actual current Mini review remains for the ordinary recovery path.
         return None
     audit = _pending_ordinal(db, row['grant_id'])
     before, binding, rank_anchor = _state(provider, row, payload, audit)
     current = {'envelope': envelope, 'checked_at': now}
-    scope = _observation(provider, row, grant, current, live=True)
-    earliest = _first_matching_return(db, row, grant)
+    scope = _observation(provider, row, grant, current, reason, live=True)
+    earliest = _first_matching_return(db, row, grant, reason)
     if envelope['observation']['observed_at'] < earliest['recorded_at'] + RECOVERY_SECONDS:
         return 'WAITING'
 
@@ -144,11 +160,14 @@ def observe_mini_unknown(provider, envelope, row, *, now, permitted):
     first = json.loads(stored['first_capture'])
     if not _pair_cutoff(first, current, earliest, now):
         return 'WAITING'
-    _assert(_observation(provider, row, grant, first, live=True) == scope)
-    raw = wire(dict(format=FORMAT, binding=binding, grant_row=row, first_return=earliest, last_return=audit,
-                    first=first, latest=current, scope=scope, browser_continuation='NOT_SENT', mini_outcome='UNKNOWN'))
+    _assert(_observation(provider, row, grant, first, reason, live=True) == scope)
+    phase = NO_PROGRESS_PHASE if reason == NO_PROGRESS else PHASE
+    fields = (dict(format=NO_PROGRESS_FORMAT, continuation_reason=reason) if reason == NO_PROGRESS
+              else dict(format=FORMAT, mini_outcome='UNKNOWN'))
+    raw = wire(dict(binding=binding, grant_row=row, first_return=earliest, last_return=audit,
+                    first=first, latest=current, scope=scope, browser_continuation='NOT_SENT', **fields))
     _commit_terminal_noexec(provider, operation, before, row, audit, binding, rank_anchor,
-                            raw, phase=PHASE, now=now, permitted=permitted)
+                            raw, phase=phase, now=now, permitted=permitted)
     return 'SETTLED'
 
 
@@ -156,22 +175,28 @@ def settled_outcome(provider, binding, journal):
     db = provider.db
     operation = binding['operation']
     now = journal['created']
-    _assert(journal['phase'] == PHASE and journal['updated'] == now and finite(now)
+    _assert(journal['phase'] in (PHASE, NO_PROGRESS_PHASE) and journal['updated'] == now and finite(now)
             and journal['proof_sha256'] == sha(journal['proof']))
     proof = json.loads(journal['proof'])
     row = proof['grant_row']
     grant = json.loads(row['grant'])
     payload, _ = _body(provider, operation)
-    _assert(proof['format'] == FORMAT and proof['binding'] == binding and row['operation'] == operation
+    reason = NO_PROGRESS if journal['phase'] == NO_PROGRESS_PHASE else REASON
+    if reason == NO_PROGRESS:
+        _assert(proof['format'] == NO_PROGRESS_FORMAT and proof['continuation_reason'] == reason
+                and 'mini_outcome' not in proof)
+    else:
+        _assert(proof['format'] == FORMAT and proof['mini_outcome'] == 'UNKNOWN')
+    _assert(proof['binding'] == binding and row['operation'] == operation
             and row['request_sha256'] == journal['request_sha256'] == payload['request_sha256']
             and row['state'] == 'NOT_SENT' and _top50_mini_review(payload)
-            and proof['browser_continuation'] == 'NOT_SENT' and proof['mini_outcome'] == 'UNKNOWN')
+            and proof['browser_continuation'] == 'NOT_SENT')
     audit = _pending_ordinal(db, row['grant_id'])
-    earliest = _first_matching_return(db, row, grant)
+    earliest = _first_matching_return(db, row, grant, reason)
     _assert(audit == proof['last_return'] and audit['state'] == 'NOT_SENT' and audit['response'] == row['result']
             and audit['recorded_at'] == row['updated'] and earliest == proof['first_return']
             and _pair_cutoff(proof['first'], proof['latest'], earliest, now)
-            and all(_observation(provider, row, grant, proof[name], live=False) == proof['scope']
+            and all(_observation(provider, row, grant, proof[name], reason, live=False) == proof['scope']
                     for name in ('first', 'latest')))
     current = _validate_terminal_rows(db, operation, json.loads(journal['preimage']), row, now)
     checked, _, cursor = _rank(db, current['robot_cycles'], operation, pending=False)

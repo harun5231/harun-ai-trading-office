@@ -342,14 +342,22 @@ def validate_manual_context_receipts(provider,proof,payload):
     return descriptors
 
 
-def _lost_not_sent(provider,row,envelope,now,*,live=True):
+def _lost_not_sent(provider,row,envelope,now,*,live=True,approved=False):
     """An actual latest native closure can recover a lost HTTP disposition."""
     import re
     grant=json.loads(row['grant']);payload,api=_body(provider,row['operation'])
-    basis=validate_observation(provider,envelope,payload,api['created'],now=now,repair=True)
+    proof=envelope['observation'];custody=proof.get('continuation_not_sent')
+    if approved:
+        # A parser repair can make an already reviewed HOLD recoverable.
+        # Never issue a new clarification grant from an approved answer.
+        result,_,_=validate_observation(provider,envelope,payload,api['created'],now=now,require_mini=True)
+        need(result['output']['side']=='HOLD')
+        basis=dict(reply_sha256=sha(proof['rows'][-1]['text']),
+            latest_user_prompt_sha256=sha(proof['rows'][-2]['text']),next_followup_sequence=len(proof['rows'])//2)
+    else:
+        basis=validate_observation(provider,envelope,payload,api['created'],now=now,repair=True)
     need(all(basis[key]==grant[key] for key in ('reply_sha256','latest_user_prompt_sha256','next_followup_sequence')),
         'ANALYSIS_CONTINUATION_SOURCE_CHANGED')
-    proof=envelope['observation'];custody=proof.get('continuation_not_sent')
     need(type(custody) is dict and custody.get('kind')=='NATIVE_ANALYSIS_CONTINUATION_NOT_SENT_CUSTODY_V1'
         and custody.get('grant_id')==grant['grant_id']
         and type(custody.get('latest_attempt')) is int and custody['latest_attempt']>=1)
@@ -412,13 +420,26 @@ def _lost_not_sent(provider,row,envelope,now,*,live=True):
     return result
 
 
+def _recoverable_not_sent(provider,row,envelope,current):
+    """Reconcile a lost NOT_SENT return even if its answer is now approved."""
+    try:
+        result=_lost_not_sent(provider,row,envelope,current)
+    except Review as error:
+        if str(error)!='ANALYSIS_CONTINUATION_NOT_REQUIRED':raise
+        from .analysis_mini_unknown_settlement import NO_PROGRESS
+        from .analysis_response_recovery import _top50_mini_review
+        result=_lost_not_sent(provider,row,envelope,current,approved=True)
+        need(result.get('reason')==NO_PROGRESS and _top50_mini_review(_body(provider,row['operation'])[0]))
+    return result
+
+
 def recover_lost_not_sent(provider,envelope,*,now=None,permitted=lambda:True):
     """NO-SEND reconciliation; no receipt or incomplete latest attempt waits."""
     current=time.time() if now is None else now;row=active_grant(provider.db,envelope.get('operation'))
     if row is None or row['state'] not in ('UNKNOWN','GRANTED'):return False
     if envelope.get('observation',{}).get('continuation_not_sent') is None:return False
     need(permitted() is True,'RESEARCH_PAUSED')
-    result=_lost_not_sent(provider,row,envelope,current)
+    result=_recoverable_not_sent(provider,row,envelope,current)
     record_return(provider,json.loads(row['grant']),result,now=current,
         observed=envelope,permitted=permitted)
     return True
@@ -432,7 +453,7 @@ def record_return(provider,grant,result=None,*,now=None,observed=None,permitted=
         and row['state'] in (('GRANTED','UNKNOWN') if observed is not None else ('GRANTED',)))
     if observed is not None:
         need(permitted() is True,'RESEARCH_PAUSED')
-        need(result==_lost_not_sent(provider,row,observed,current))
+        need(result==_recoverable_not_sent(provider,row,observed,current))
     state='RETURNED' if result is not None else 'UNKNOWN'
     if type(result) is dict and result.get('kind')=='NATIVE_ANALYSIS_CONTINUATION_NOT_SENT_V1':
         _not_sent_for_capability(provider,row,result,current,observed=observed);state='NOT_SENT'
@@ -445,7 +466,7 @@ def record_return(provider,grant,result=None,*,now=None,observed=None,permitted=
         sequence=db.execute('SELECT COALESCE(MAX(sequence),0)+1 FROM analysis_continuation_returns WHERE grant_id=?',(grant['grant_id'],)).fetchone()[0]
         if observed is not None:
             need(permitted() is True and _row(db,'robot_settings','id',1)['enabled']==1,'RESEARCH_PAUSED')
-            need(result==_lost_not_sent(provider,row,observed,current))
+            need(result==_recoverable_not_sent(provider,row,observed,current))
             native_grant,_=_native_custody_reference(provider,row,observed['observation']['continuation_not_sent'])
             audit=dict(grant_preimage=row,actual_not_sent=result,fresh_observation=observed,
                 native_admission_grant=native_grant)
@@ -655,6 +676,18 @@ def restore_received_checkpoint(provider,envelope,*,now=None,permitted=lambda:Tr
                 accepted_same_turn=(same_turn and not stale
                     and datetime.fromtimestamp(current,ZoneInfo('Asia/Jakarta')).date().isoformat()==operation[:10]
                     and latest_material)
+                if row['state']=='NOT_SENT' and same_turn and result['output']['side']=='HOLD':
+                    from .analysis_mini_unknown_settlement import NO_PROGRESS, _matching_return, _state
+                    from .analysis_response_recovery import _top50_mini_review
+                    from .analysis_technical_settlement import _pending_ordinal
+                    if _top50_mini_review(payload) and _matching_return(json.loads(row['result']), NO_PROGRESS):
+                        # Only the exact latest unsent closure and an approved
+                        # no-entry answer may bypass the fresh-chart check.
+                        # Normal recovery still records expired material as NOEXEC.
+                        _state(provider,row,payload,_pending_ordinal(db,row['grant_id']))
+                        actual=_lost_not_sent(provider,row,envelope,current,approved=True)
+                        need(wire(actual)==row['result'])
+                        accepted_same_turn=True
         if row['state']=='NOT_SENT' and not accepted_same_turn and basis['latest_user_prompt_sha256']==grant['latest_user_prompt_sha256']:
             return False
         need(accepted_same_turn or basis['latest_user_prompt_sha256']!=grant['latest_user_prompt_sha256']
