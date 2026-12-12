@@ -184,9 +184,65 @@ def _top50_mini_review(payload):
         and payload.get('prompt') == prompt(symbol))
 
 
+def _retained_hold_rows(proof, payload):
+    """Rebind the sealed analysis after the room regenerates assistant IDs.
+
+    Called only after native room, stable answer, posted tiles, original chart
+    evidence and parser verification. No reply or request is ever rewritten.
+    """
+    rows = proof['rows']
+    reviews = proof.get('review_receipts')
+    if (type(reviews) is not list or len(reviews) != 1
+            or proof.get('room_witness',{}).get('journal_url_matches') is not True
+            or proof['room']['day'] != payload['operation'][:10]
+            or proof['room']['url'] != proof['page_url']):
+        return rows
+    entry = reviews[0]
+    review = _entry(entry)
+    request = review.get('request')
+    if type(request) is not dict or request.get('analysis_snapshot') is not True:
+        return rows
+    ctx = request.get('conversation_context')
+    if (type(ctx) is not dict or set(ctx) != {'native_operation', 'native_request_sha256', 'turns'}
+            or ctx['native_operation'] != payload['operation']
+            or ctx['native_request_sha256'] != payload['request_sha256']):
+        return rows
+    original = ctx['turns']
+    if type(original) is not list or len(original) != len(rows) or original == rows:
+        return rows
+    prefix = digest({k: payload[k] for k in ('operation','request_sha256')})
+    if (entry.get('name') != 'analysis-review-' + prefix + '-' + str(review.get('request_id')) + '.json'
+            or digest(original) != review.get('transcript_sha256')):
+        return rows
+    issued, loaded = set(), set()
+    for i, (old, new) in enumerate(zip(original, rows)):
+        if type(old) is not dict or set(old) != set(new):
+            return rows
+        if i % 2:
+            if (old.get('complete') is not True or type(old.get('id')) is not str
+                    or not re.fullmatch('[A-Za-z0-9_.:-]{1,160}',old['id'])
+                    or type(new.get('id')) is not str or not re.fullmatch('[A-Za-z0-9_.:-]{1,160}',new['id'])
+                    or wire(dict(old, id=new['id'])) != wire(new)):
+                return rows
+            issued.add(old['id'])
+            loaded.add(new['id'])
+        elif wire(old) != wire(new):
+            return rows
+    if len(issued) != len(rows)//2 or len(loaded) != len(issued):
+        return rows
+    return original
+
+
 def _approval(proof,payload,context_sha,output,*,require_mini=False,sealed_final=False):
     """Keep any real current Mini decision, or prove a final author HOLD."""
     review_top50 = not sealed_final and _top50_mini_review(payload)
+    if output['side']=='HOLD' and (review_top50 or sealed_final and _top50_mini_review(payload)):
+        # Recompute all current review bindings below on the original Mini
+        # transcript. This route has no authority for LONG or SHORT.
+        source = _retained_hold_rows(proof,payload)
+        if source is not proof['rows']:
+            proof = dict(proof,rows=source)
+            review_top50 = True
     result_fields={'schema_version','ok','request_id','conversation_id','phase','reply_sha256',
         'authority','trading_authority','decision','needs_followup','reason'}
     final=proof['rows'][-1];reply_sha=sha(final['text'])
