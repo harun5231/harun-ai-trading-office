@@ -137,3 +137,44 @@ class DailyRoomPrefixHydrationTests(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+
+
+class RepeatedHistoricalRendering(unittest.TestCase):
+    def test_only_a_proved_historical_repeat_can_match_the_reloaded_tail(self):
+        with tempfile.TemporaryDirectory() as root:
+            day, room_id = '2026-12-13', 'a' * 32
+            prior = []
+            for i in range(38):
+                prompt = 'Historical request ' + str(i)
+                answer = 'Historical reply ' + str(i) + ' {"COIN":"HEIUSDT","ARAH":"HOLD"}'
+                prior.extend([dict(role='user', text=prompt),
+                              dict(role='assistant', id='old-'+str(i), complete=True, text=answer)])
+            anchors = daily.identities(prior)
+            snapshot = daily.retain_prefix_snapshot(root, day, room_id, prior)
+            path = Path(root) / snapshot['name']
+            raw = path.read_bytes()
+            current = copy.deepcopy(prior[-30:])
+            for i in range(1, len(current), 2):
+                current[i]['id'] = 'new-'+str(i)
+            current[-1]['text'] *= 2
+            original = copy.deepcopy(current)
+            def match(window, **kwargs):
+                return daily.prefix_snapshot_matches(root, day, room_id, anchors, window, **kwargs)
+            self.assertTrue(match(current, binding={'marker':'original'}))
+            self.assertEqual(current, original)
+            self.assertEqual(path.read_bytes(), raw)
+            self.assertFalse(match(current, binding=None))
+            self.assertFalse(match(current, binding={}, allow_window=False))
+            self.assertFalse(match(current[-2:], binding={}))
+            for mutate in (
+                lambda r:r[-2].update(text='Different question'),
+                lambda r:r[-1].update(text=r[-1]['text']+' '),
+                lambda r:r[-1].update(text=r[-1]['text'].replace('HOLD','LONG',1)),
+                lambda r:r[-1].update(complete=False),
+                lambda r:r[-1].update(id='invalid id'),
+                lambda r:r[1].update(text='Different history'),
+                lambda r:r.append(dict(role='assistant',text='New reply',complete=True,id='new')),
+            ):
+                changed=copy.deepcopy(current)
+                mutate(changed)
+                self.assertFalse(match(changed, binding={}))

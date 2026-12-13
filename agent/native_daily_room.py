@@ -98,6 +98,24 @@ def prefix_snapshot_matches(root, day, room_id, anchors, rows, *, binding=None, 
                 and (before.get('role')=='assistant'and before.get('complete')is True
                     and type(after.get('id'))is str and re.fullmatch('[A-Za-z0-9_.:-]{1,160}',after['id'])
                     or identities([before])==identities([after]))for before,after in zip(prior,current)))
+        # On re-opening a long, already bound conversation the last completed
+        # answer can render twice inside ONE row. Accept only byte-for-byte
+        # repetition of the archived assistant text after an exact full pair
+        # and the same user request. Never edit the DOM, the archive or a live
+        # reply. This path cannot identify a new turn or create a receipt.
+        if (allow_window and type(binding) is dict and 4 <= len(rows) < len(old)
+                and len(rows) % 2 == 0):
+            tail = old[-len(rows):]
+            before, after = tail[-1], rows[-1]
+            text = before.get('text')
+            if (type(text) is str and text and after.get('text') == text + text
+                    and before.get('role') == 'assistant' and before.get('complete') is True
+                    and before.get('id') != after.get('id')
+                    and all(row.get('role') == ('assistant' if i % 2 else 'user')
+                            for i, row in enumerate(tail))
+                    and same(tail[:-1], rows[:-1])
+                    and same([before], [dict(after, text=text)])):
+                return True
         if len(rows)>=len(old)and same(old,rows[:len(old)]):return True
         # Neurobro's persisted HTML omits these literal example tags. Cached
         # compose requests must keep their original bytes, so the same exact
