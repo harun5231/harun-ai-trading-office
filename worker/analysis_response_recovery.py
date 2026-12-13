@@ -796,9 +796,9 @@ def record_analysis_candidate(db,values):
 
 
 def _consumed_stale_nonexecuted(db,row,api,job,receipt,request):
-    """A fresh recovered setup expired before sizing, without an order claim.
+    """A fresh recovered decision expired before use, without an order claim.
 
-    Preserve COMPLETE and the authored LONG/SHORT output. The sealed original
+    Preserve COMPLETE and the authored output. The sealed original
     observation, its actual approval, and the terminal consumption timestamp
     prove nonexecution; the STALE label alone never releases research capacity.
     """
@@ -852,7 +852,8 @@ def _consumed_stale_nonexecuted(db,row,api,job,receipt,request):
             SimpleNamespace(db=db,chart_max_age=receipt['chart_max_age']),
             proof,{**body,'request_sha256':request_hash},api['created'],
             now=journal['created'],retained=True)
-        if (stale or result['output']['side'] not in ('LONG','SHORT')
+        side=result['output']['side']
+        if (stale or not (side in ('LONG','SHORT') or side=='HOLD' and _top50_mini_review(body))
                 or canonical_output(result['output'],body['output_schema'])!=api['output']
                 or result['assistant_text']!=receipt['assistant_text']
                 or result['response_id']!=receipt['response_id']
@@ -862,7 +863,7 @@ def _consumed_stale_nonexecuted(db,row,api,job,receipt,request):
         from .owner_source_protocol import _instant
         captured=[_instant(chart['captured_at']) for chart in result['chart_evidence']]
         limit=min(180,receipt['chart_max_age'])
-        if (not any(journal['updated']-stamp>limit for stamp in captured)
+        if ((side=='HOLD' or not any(journal['updated']-stamp>limit for stamp in captured))
                 and chart_windows_current(result['chart_evidence'],int(journal['updated']*1000))):
             return False
         cycle=_row(db,'robot_cycles','id',row['cycle'])
@@ -937,20 +938,71 @@ def received_nonexecuted(db,row):
     except Exception:return False
 
 
-def ranked_nonexecution(provider,binding,candidate,api):
-    """Release exactly one rank only after replaying its sealed nonexecution."""
+def _direct_stale_rank(db,binding,candidate,api,cycle):
+    """Verify a synchronous browser completion that crossed a candle boundary.
+
+    The native recorder persisted the answer before the coordinator's freshness
+    check. Only recovery creates a recovery journal. Prove expiry at receipt,
+    never by waiting until an otherwise fresh chart ages on a later tick.
+    """
+    from .owner_source_protocol import WEBSITE_SOURCE, _instant
+    from .research_provider import BROWSER_SOURCE, source_evidence
+    operation=binding['operation']
+    symbol=binding['symbol']
+    job=_row(db,'robot_jobs','operation',operation)
+    receipt=_row(db,'research_browser_responses','operation',operation)
+    data=json.loads(cycle['data'])
+    need(job and receipt and job['kind']=='ANALYSIS' and job['state']=='COMPLETE'
+        and job['cycle']==candidate['cycle']==binding['cycle']
+        and job['symbol']==candidate['symbol']==symbol
+        and candidate['status']=='REJECTED' and candidate['plan'] is None
+        and candidate['failure_code']==api['failure_code']=='STALE_MARKET_CONTEXT'
+        and type(data.get('seen')) is list and data['seen'].count(symbol)==1)
+    # No recovered grant, even a closed one, may fall back to this direct path.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='analysis_continuation_grants'").fetchone():
+        need(not db.execute('SELECT 1 FROM analysis_continuation_grants WHERE operation=?',(operation,)).fetchone())
+    source=source_evidence(db,operation)
+    need(source.get('source_type')==BROWSER_SOURCE
+        and re.fullmatch('[a-f0-9]{64}',str(source.get('provider_evidence_sha256'))))
+    setup(json.loads(api['output'],parse_float=D),symbol,require_declared_rr=False,require_gross_rr=False)
+    charts=json.loads(receipt['chart_evidence'])
+    received=receipt['received_at']
+    intervals={'1h':3600000,'15m':900000}
+    need(finite(received) and finite(api['created']) and 0<api['created']<=received<=time.time()+5
+        and len(charts)==2 and {c['timeframe'] for c in charts}==set(intervals))
+    expired=False
+    for chart in charts:
+        captured=_instant(chart['captured_at'])
+        interval=intervals[chart['timeframe']]
+        need(chart['source']==WEBSITE_SOURCE and chart['symbol']==symbol
+            and api['created']-5<=captured<=received)
+        expired |= int(captured*1000)//interval < int(received*1000)//interval
+    need(expired)
+    return 'TECHNICAL_NOEXEC'
+
+
+def ranked_nonexecution(provider,binding,candidate,api,*,historical=False):
+    """Prove a single pending rank, or read back its committed NOEXEC outcome."""
     from .analysis_continuation import _body,active_grant
     from .analysis_technical_settlement import _journal,_no_intent,_rank
     db=provider.db;operation=binding['operation']
     journal=_journal(db,operation)
-    need(candidate is not None and journal is not None and _no_intent(db,operation)
-        and active_grant(db,operation) is None and journal['proof_sha256']==sha(journal['proof'])
-        and journal['request_sha256']==api['body_hash'])
+    need(candidate is not None and _no_intent(db,operation) and active_grant(db,operation) is None
+        and _row(db,'robot_candidates','id',operation)==dict(candidate))
     payload,current=_body(provider,operation)
     need(current==dict(api) and _top50_mini_review(payload))
     cycle=_row(db,'robot_cycles','id',binding['cycle'])
-    checked,_,_=_rank(db,cycle,operation,pending=True)
-    need(checked==binding and not json.loads(cycle['data'])['queue'])
+    checked,_,cursor=_rank(db,cycle,operation,pending=not historical)
+    queue=json.loads(cycle['data'])['queue']
+    need(checked==binding and type(queue) is list and binding['symbol'] not in queue)
+    if historical:
+        need(cursor>=binding['rank'] and api['state']=='COMPLETE')
+    else:
+        need(not queue)
+    if journal is None and api['state']=='COMPLETE':
+        return _direct_stale_rank(db,binding,candidate,api,cycle)
+    need(journal is not None and journal['proof_sha256']==sha(journal['proof'])
+        and journal['request_sha256']==api['body_hash'])
     if api['state']==UNKNOWN_TERMINAL:
         need(received_nonexecuted(db,dict(candidate)))
         return 'UNKNOWN_NOEXEC'
