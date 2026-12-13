@@ -30,9 +30,27 @@ QUOTES = ('Kedua screenshot dan CSV terbaca, tetapi waktunya sedikit berbeda: '
           'CSV 15m terakhir adalah candle 11:00-11:15 UTC, sedangkan screenshot '
           'menampilkan candle 11:15 yang masih berjalan. '
           'Jadi harga CSV terakhir tidak sepenuhnya cocok dengan harga pada screenshot.')
+FORMAT = ('HOLD - jangan kejar entry di tengah volatilitas. '
+          'Kedua CSV dan chart terbaca; tidak terlihat kesalahan format. '
+          'Selisih waktunya wajar: CSV 15m berakhir pada candle tutup 17:30 UTC, '
+          'sementara screenshot menampilkan candle 17:30 berjalan.')
 
 
 class CaptureTimeTests(unittest.TestCase):
+    def test_readable_files_and_absence_of_format_errors(self):
+        for text in (FORMAT, FORMAT.replace('CSV dan chart', 'chart dan CSV'),
+                     FORMAT.replace('CSV dan chart', 'CSV dan screenshot'),
+                     FORMAT.replace('tidak terlihat kesalahan format', 'tidak terlihat adanya masalah format')):
+            reply = text + hold('POWERUSDT')
+            self.assertTrue(parser.analysis_input_unreadable(reply))
+            self.assertEqual(parser.parse_reply_for_payload(reply, payload('POWERUSDT'))['side'], 'HOLD')
+        for text in (FORMAT.replace('terbaca;', 'tidak terbaca;'), FORMAT + ' Namun chart salah.',
+                     FORMAT + ' CSV 15m belum diterima.', FORMAT + ' Kecuali chart 1H.',
+                     FORMAT.replace('kesalahan format', 'data harga pada chart'),
+                     FORMAT.replace('kesalahan format.', 'kesalahan format, tetapi CSV tidak lengkap.')):
+            with self.assertRaisesRegex(parser.ReplyIncomplete, 'NEUROBRO_INPUT_UNREADABLE'):
+                parser.parse_reply_for_payload(text + hold('POWERUSDT'), payload('POWERUSDT'))
+
     def test_readable_timing_note_only_for_ranked_hold(self):
         for coin in ('ATUSDT', '1000PEPEUSDT'):
             for note in (NOTE, QUOTES, NOTE.replace('Kedua screenshot', 'Chart').replace('tetapi', 'namun'),
@@ -77,11 +95,16 @@ class CaptureTimeTests(unittest.TestCase):
                 parser.parse_reply_for_payload(text, payload('ATUSDT'))
 
     def test_real_hook_stops_after_reviewed_hold(self):
+        for explanation in (MARKET + QUOTES, FORMAT):
+            with self.subTest(explanation=explanation):
+                self.check_reviewed_hold(explanation)
+
+    def check_reviewed_hold(self, explanation):
         case = browser.NativeFreshFollowupTests()
         case.harness()
         case.value.update(operation=payload('BTCUSDT')['operation'], prompt=prompt('BTCUSDT'),
                           output_schema=SETUP_SCHEMA_V4)
-        case.bridge.initial = MARKET + QUOTES + hold('BTCUSDT')
+        case.bridge.initial = explanation + hold('BTCUSDT')
         turns = case.bridge._turns
         roles = {'native_user_role': 'user', 'native_assistant_role': 'assistant'}
         case.bridge._turns = lambda: [dict(row, role=roles[row['role']]) for row in turns()]
