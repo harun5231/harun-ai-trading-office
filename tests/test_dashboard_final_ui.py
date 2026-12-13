@@ -28,6 +28,48 @@ assert.doesNotMatch(text,/COORDINATOR|Maksimal 2 entry|ON menjalankan|ESTIMASI R
 assert.equal(document.getElementById('robotRisk').value,'5');
 """)
 
+    def test_clarification_wait_and_browser_history_are_independent_of_order_outcomes(self):
+        self.dom(r"""
+data.research.status='CONNECTED';
+Object.assign(data.robot,{robot_on:true,bot_status:'WAITING',wait_reason:'ANALYSIS_CLARIFICATION_RECOVERY_PENDING',
+  last_decision:{symbol:'ATUSDT',status:'REJECTED',failure_code:'NEUROBRO_BROWSER_OUTCOME_UNKNOWN'}});
+await connect();
+const refresh=async()=>{[...intervals.values()][0]();await flush();};
+assert.match(content.textContent,/WAIT: Robot memeriksa klarifikasi secara otomatis tanpa mengirim pesan baru/);
+assert.match(content.textContent,/CoinATUSDTStatusAnalisis belum terverifikasiKode analisisNEUROBRO_BROWSER_OUTCOME_UNKNOWN/);
+assert.doesNotMatch(content.textContent,/REJECTED|Hasil order|NOEXEC/);
+assert.equal(snapshots.at(-1).last_decision.status,'Analisis belum terverifikasi');
+assert.equal(snapshots.at(-1).last_decision.failure_code,'NEUROBRO_BROWSER_OUTCOME_UNKNOWN');
+data.robot.last_decision={symbol:'ETHUSDT',status:'NEEDS_REVIEW',failure_code:'ORDER_OUTCOME_UNKNOWN'};
+await refresh();
+assert.match(content.textContent,/CoinETHUSDTStatusNEEDS_REVIEWHasil orderORDER_OUTCOME_UNKNOWN/);
+assert.doesNotMatch(content.textContent,/ATUSDT|Analisis belum terverifikasi/);
+data.robot.wait_reason='ROBOT_CAPACITY_FULL';
+data.robot.last_decision={symbol:'ATUSDT',status:'REJECTED',failure_code:'NEUROBRO_BROWSER_REQUEST_NEEDS_REVIEW'};
+await refresh();
+assert.match(content.textContent,/WAIT: ROBOT_CAPACITY_FULL/);
+assert.match(content.textContent,/Kode analisisNEUROBRO_BROWSER_REQUEST_NEEDS_REVIEW/);
+assert.doesNotMatch(content.textContent,/Hasil order|memeriksa klarifikasi|NOEXEC/);
+assert.ok(calls.every(call=>!call.method||call.method==='GET'));
+""")
+
+    def test_technical_noexec_is_distinct_from_unverified_wait_or_market_hold(self):
+        self.dom(r"""
+data.research.status='CONNECTED';
+Object.assign(data.robot,{robot_on:true,bot_status:'WAITING',wait_reason:'ANALYSIS_TECHNICAL_NOEXEC_REPLACEMENT_PENDING',
+  last_decision:{symbol:'ATUSDT',status:'REJECTED',failure_code:'ANALYSIS_TECHNICAL_CONTINUATION_NOEXEC'}});
+await connect();
+assert.match(content.textContent,/StatusNOEXEC · Tanpa orderKode analisisANALYSIS_TECHNICAL_CONTINUATION_NOEXEC/);
+assert.doesNotMatch(content.textContent,/Hasil order|memeriksa klarifikasi|REJECTED|HOLD/);
+assert.equal(snapshots.at(-1).last_decision.status,'NOEXEC · Tanpa order');
+data.robot.wait_reason='ANALYSIS_CLARIFICATION_RECOVERY_PENDING';
+data.robot.checked_at='2020-01-01T00:00:00Z';
+data.robot.last_decision={symbol:'BTCUSDT',status:'HOLD',failure_code:null};
+[...intervals.values()][0]();await flush();
+assert.match(content.textContent,/CoinBTCUSDTStatusHOLD/);
+assert.doesNotMatch(content.textContent,/memeriksa klarifikasi|NOEXEC/);
+""")
+
     def test_neurobro_retains_login_without_agent_panel_or_private_connection(self):
         self.dom(r"""
 await connect();open('neurobro');assert.ok(document.getElementById('neurobroStatus'));assert.ok(document.getElementById('neurobroLogin'));

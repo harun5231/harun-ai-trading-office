@@ -1,0 +1,94 @@
+"""Timing explanations are distinct from an unreadable chart or CSV."""
+import json
+import unittest
+from contextlib import nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+from agent import neurobro_reply as parser
+from agent.native_analysis_receipt import read_reviews
+from tests import test_native_browser_hook as browser
+from worker.neuroapi import SETUP_SCHEMA_V4
+from worker.top50_screening import prompt
+
+
+def payload(coin):
+    return dict(operation='2026-12-14:robot-v9:0:analysis-v9:' + coin, context={'symbol': coin},
+                prompt=prompt(coin), output_schema=SETUP_SCHEMA_V4)
+
+
+def hold(coin):
+    return '\n\n' + json.dumps(dict(COIN=coin, ARAH='HOLD', ENTRY=None, TP=None, SL=None))
+
+
+NOTE = ('Kedua screenshot dan CSV terbaca, tetapi waktunya sedikit berbeda: '
+        'CSV 15m terakhir adalah candle 11:00–11:15, sedangkan screenshot menampilkan candle berjalan.')
+MARKET = ('HOLD - jangan entry dulu. Long belum punya reclaim yang meyakinkan, '
+          'sedangkan short sekarang berisiko mengejar harga dekat support.\n\n')
+
+
+class CaptureTimeTests(unittest.TestCase):
+    def test_readable_timing_note_only_for_ranked_hold(self):
+        for coin in ('ATUSDT', '1000PEPEUSDT'):
+            for note in (NOTE, NOTE.replace('Kedua screenshot', 'Chart').replace('tetapi', 'namun'),
+                         NOTE.replace('sedikit berbeda', 'berbeda sedikit')):
+                with self.subTest(coin=coin, note=note):
+                    reply = MARKET + note + hold(coin)
+                    self.assertTrue(parser.analysis_input_unreadable(reply))
+                    self.assertFalse(parser.analysis_input_unreadable(reply, readable_hold_caveats=True))
+                    decision = parser.parse_reply_for_payload(reply, payload(coin))
+                    self.assertEqual((decision['symbol'], decision['side']), (coin, 'HOLD'))
+                    self.assertIsNone(decision['limit_entry'])
+
+    def test_never_clear_a_real_data_complaint(self):
+        for problem in ('Bagian utama sudah terbaca, tetapi lampiran tidak sepenuhnya konsisten.',
+                        'CSV tidak cocok dengan chart.', 'CSV 1H tidak terbaca.', 'Screenshot 15m salah.', 'Perlu file lain. CSV belum diterima.',
+                        'Kecuali CSV 1H.', 'Chart dan CSV tidak konsisten.', 'Lampiran belum dapat divalidasi.',
+                        'Kedua screenshot dan CSV terbaca, tetapi simbolnya sedikit berbeda.',
+                        'Screenshot dan CSV terbaca, tetapi waktunya berbeda satu hari.',
+                        'Kedua screenshot dan CSV terbaca, tetapi waktunya sedikit berbeda karena data salah.'):
+            with self.subTest(problem=problem):
+                reply = MARKET + NOTE + '\n' + problem + hold('ATUSDT')
+                with self.assertRaisesRegex(parser.ReplyIncomplete, 'NEUROBRO_INPUT_UNREADABLE'):
+                    parser.parse_reply_for_payload(reply, payload('ATUSDT'))
+
+    def test_no_trade_reinterpretation_or_conflicting_symbol(self):
+        for side, tp, sl in [('LONG', 12, 9), ('SHORT', 8, 11)]:
+            reply = NOTE + '\n' + json.dumps(dict(COIN='ATUSDT', ARAH=side, ENTRY=10, TP=tp, SL=sl))
+            with self.assertRaisesRegex(parser.ReplyIncomplete, 'NEUROBRO_INPUT_UNREADABLE'):
+                parser.parse_reply_for_payload(reply, payload('ATUSDT'))
+        for text in (NOTE, NOTE + hold('BTCUSDT'), NOTE + '\nKEPUTUSAN: LONG' + hold('ATUSDT')):
+            with self.assertRaises(parser.ReplyIncomplete):
+                parser.parse_reply_for_payload(text, payload('ATUSDT'))
+
+    def test_real_hook_stops_after_reviewed_hold(self):
+        case = browser.NativeFreshFollowupTests()
+        case.harness()
+        case.value.update(operation=payload('BTCUSDT')['operation'], prompt=prompt('BTCUSDT'),
+                          output_schema=SETUP_SCHEMA_V4)
+        case.bridge.initial = MARKET + NOTE + hold('BTCUSDT')
+        turns = case.bridge._turns
+        roles = {'native_user_role': 'user', 'native_assistant_role': 'assistant'}
+        case.bridge._turns = lambda: [dict(row, role=roles[row['role']]) for row in turns()]
+
+        def review(request):
+            self.assertEqual(request['reply'], case.bridge.initial)
+            result = {key: request[key] for key in ('request_id', 'conversation_id', 'phase', 'reply_sha256')}
+            return dict(result, schema_version=1, ok=True, authority='DIALOGUE_CONTROL_ONLY',
+                        trading_authority=False, needs_followup=False, reason='DIALOGUE_DECISION',
+                        decision=dict(action='HOLD', symbols=[], question=''))
+
+        case.reasoner.request.side_effect = review
+        with TemporaryDirectory() as base:
+            root = Path(base)
+            case.hook.daily_room = SimpleNamespace(conversation_id='neurobro:2026-12-14:' + 'b'*32,
+                store=SimpleNamespace(root=root), operation=lambda _: nullcontext())
+            result = case.ask()
+            self.assertEqual(result['output']['side'], 'HOLD')
+            self.assertEqual(result['assistant_text'], case.bridge.initial)
+            self.assertEqual(len(read_reviews(root, case.value)), 1)
+            case.reasoner.request.assert_called_once()
+            case.refresh.assert_not_called()
+            self.assertEqual(case.bridge.clicks, 1)
+            self.assertEqual(case.bridge.uploads, [])

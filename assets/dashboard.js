@@ -345,6 +345,19 @@
       verified: agent.integration_verified === true && Object.values(dependencies).every(Boolean) &&
         ['CONNECTED', 'BUSY'].includes(researchState().status), dependencies };
   }
+  function analysisLabel(decision) {
+    // A candidate may retain its original rejection during recovery. The
+    // current WAIT has no operation ID linking it to this particular row.
+    const code = decision?.failure_code;
+    if (typeof code === 'string' && code.startsWith('NEUROBRO_BROWSER_')) {
+      if (decision.status && decision.status !== 'REJECTED') return decision.status;
+      return code === 'NEUROBRO_BROWSER_OUTCOME_UNKNOWN' ? 'Analisis belum terverifikasi' : 'Kendala browser Neurobro';
+    }
+    if (decision?.status !== 'REJECTED') return null;
+    if (['ANALYSIS_TECHNICAL_CONTINUATION_NOEXEC', 'ANALYSIS_CONTINUATION_UNKNOWN_EXPIRED_NOEXEC',
+      'ANALYSIS_OUTCOME_UNKNOWN_NOEXEC', 'ANALYSIS_RECEIVED_MATERIAL_STALE'].includes(code)) return 'NOEXEC · Tanpa order';
+    return null;
+  }
   function publish() {
     const account = accountCurrent() ? snapshot.account : null;
     const reports = reportsCurrent() ? snapshot.reports : null;
@@ -362,7 +375,7 @@
       manual_exposure: account && Array.isArray(snapshot?.robot.manual_exposure) ? [...snapshot.robot.manual_exposure] : [],
       last_decision: online && snapshot?.robot.last_decision ? {
         symbol: snapshot.robot.last_decision.symbol ?? null,
-        status: snapshot.robot.last_decision.status ?? null,
+        status: analysisLabel(snapshot.robot.last_decision) ?? snapshot.robot.last_decision.status ?? null,
         failure_code: snapshot.robot.last_decision.failure_code ?? null
       } : null,
       balance: account?.usdt_wallet_balance ?? null, usdt_wallet_balance: account?.usdt_wallet_balance ?? null,
@@ -455,7 +468,11 @@
     const status = element('p', 'BOT STATUS: '+(ownerAction ? ownerAction.label : incomplete ? protectionLabel(incomplete) : robot?.bot_status ?? 'BELUM TERSEDIA')+
       (robot?.failure_code ? ' · '+robot.failure_code : ''), 'dashboard-status');
     status.id = 'robotStatus'; status.setAttribute('role', 'status'); main.append(status);
-    main.append(element('p', 'WAIT: '+(robot?.wait_reason ?? '—'), 'dashboard-status'));
+    const verifying = online && robot?.robot_on && fresh(robot.checked_at) && !ownerAction && !incomplete &&
+      !robot.failure_code && robot.bot_status === 'WAITING' && robot.wait_reason === 'ANALYSIS_CLARIFICATION_RECOVERY_PENDING';
+    main.append(element('p', 'WAIT: '+(verifying
+      ? 'Robot memeriksa klarifikasi secara otomatis tanpa mengirim pesan baru.'
+      : robot?.wait_reason ?? '—'), 'dashboard-status'));
     const metrics = element('div', undefined, 'dashboard-metrics');
     field(metrics, 'Risk per SL', number(robot?.risk_target_usdt)+' USDT');
     field(metrics, 'Posisi / kapasitas', number(robot?.running_positions ?? account?.active_positions, 0)+' / '+number(robot?.max_positions, 0));
@@ -476,11 +493,11 @@
     }
     else current.append(notice(visibleAccount ? 'Tidak ada posisi aktif.' : 'Posisi aktif belum tersedia.'));
     content.append(current);
-    const last = section('KEPUTUSAN TERAKHIR');
-    field(last, 'Coin', robot?.last_decision?.symbol ?? '—');
-    field(last, 'Status', robot?.last_decision?.status ?? '—');
-    // Candidate status is not an exchange order receipt. This field is not exposed by the current DTO.
-    field(last, 'Hasil order', robot?.last_decision?.failure_code ?? 'Belum tersedia'); content.append(last, renderConnection());
+    const last = section('KEPUTUSAN TERAKHIR'), decision = robot?.last_decision, analysis = analysisLabel(decision);
+    field(last, 'Coin', decision?.symbol ?? '—');
+    field(last, 'Status', analysis ?? decision?.status ?? '—');
+    field(last, analysis ? 'Kode analisis' : 'Hasil order', decision?.failure_code ?? 'Belum tersedia');
+    content.append(last, renderConnection());
   }
 
   function renderConnection() {
