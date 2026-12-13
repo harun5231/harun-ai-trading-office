@@ -1,7 +1,7 @@
 name: Test and build isolated Neurobro agent
 on:
   pull_request:
-    paths: ['agent/**', 'deploy/agent.*', 'deploy/neurobro-agent.contract.json', 'scripts/smoke_agent_image.py', 'tests/test_agent*', 'tests/requirements.txt', '.github/workflows/agent-image.yml']
+    paths: ['worker/analysis_response_recovery.py', 'tests/test_top50_stale_completion.py', 'agent/**', 'deploy/agent.*', 'deploy/neurobro-agent.contract.json', 'scripts/smoke_agent_image.py', 'tests/test_agent*', 'tests/requirements.txt', '.github/workflows/agent-image.yml']
   workflow_dispatch:
 permissions: {}
 concurrency:
