@@ -69,6 +69,14 @@ _READABLE_CAPTURE_TIME = re.compile(
 _CAPTURE_CONFLICT = re.compile(
     r'\b(?:csv|chart|screenshot|gambar|lampiran|data|simbol|waktu)\b[^.!?\n]{0,60}'
     r'\b(?:tidak|belum|tak)\s+(?:sepenuhnya\s+)?(?:cocok|sesuai|selaras|sinkron|konsisten)\b', re.I)
+# A price comparison is explained only when the adjacent sentence explicitly
+# identifies the screenshot's live bar. Leave all other discrepancies intact.
+_LIVE_QUOTE_COMPARISON = re.compile(
+    r'(\b(?:screenshot|chart)\s+menampilkan\s+candle'
+    r'(?:\s+(?:\d{1,2}:\d{2}(?::\d{2})?|UTC|15m|1h)){0,3}'
+    r'\s+(?:yang\s+)?(?:masih\s+)?berjalan[.!])\s+'
+    r'(?:jadi\s+)?harga\s+csv\s+terakhir\s+tidak\s+sepenuhnya\s+cocok\s+'
+    r'dengan\s+harga\s+(?:pada|di)\s+(?:screenshot|chart)(?=[ \t]*(?:[.!]|$))', re.I)
 _READABLE_ANALYSIS_INPUT = re.compile(
     r'\b(?:(?:keempat|semua|seluruh)\s+)?lampiran(?:\s+(?:baru|terbaru|ini|saat\s+ini))?'
     r'\s+(?:(?:sudah|kini|sekarang|dapat|bisa)\s+)*terbaca\b'
@@ -137,7 +145,8 @@ def _technical_analysis_text(text, *, hold=False):
         # classification never edits the reply, its digest or a trade setup.
         timing_text, notes = _READABLE_CAPTURE_TIME.subn(r'\1', text)
         if notes:
-            if _CURRENT_INPUT_EXCEPTION.search(text) or _CAPTURE_CONFLICT.search(text):
+            timing_text = _LIVE_QUOTE_COMPARISON.sub(r'\1', timing_text)
+            if _CURRENT_INPUT_EXCEPTION.search(text) or _CAPTURE_CONFLICT.search(timing_text):
                 return True
             text = timing_text
         # Lack of a market entry signal in the CSV alone is distinct from

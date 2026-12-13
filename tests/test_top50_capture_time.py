@@ -26,12 +26,16 @@ NOTE = ('Kedua screenshot dan CSV terbaca, tetapi waktunya sedikit berbeda: '
         'CSV 15m terakhir adalah candle 11:00–11:15, sedangkan screenshot menampilkan candle berjalan.')
 MARKET = ('HOLD - jangan entry dulu. Long belum punya reclaim yang meyakinkan, '
           'sedangkan short sekarang berisiko mengejar harga dekat support.\n\n')
+QUOTES = ('Kedua screenshot dan CSV terbaca, tetapi waktunya sedikit berbeda: '
+          'CSV 15m terakhir adalah candle 11:00-11:15 UTC, sedangkan screenshot '
+          'menampilkan candle 11:15 yang masih berjalan. '
+          'Jadi harga CSV terakhir tidak sepenuhnya cocok dengan harga pada screenshot.')
 
 
 class CaptureTimeTests(unittest.TestCase):
     def test_readable_timing_note_only_for_ranked_hold(self):
         for coin in ('ATUSDT', '1000PEPEUSDT'):
-            for note in (NOTE, NOTE.replace('Kedua screenshot', 'Chart').replace('tetapi', 'namun'),
+            for note in (NOTE, QUOTES, NOTE.replace('Kedua screenshot', 'Chart').replace('tetapi', 'namun'),
                          NOTE.replace('sedikit berbeda', 'berbeda sedikit')):
                 with self.subTest(coin=coin, note=note):
                     reply = MARKET + note + hold(coin)
@@ -53,6 +57,16 @@ class CaptureTimeTests(unittest.TestCase):
                 with self.assertRaisesRegex(parser.ReplyIncomplete, 'NEUROBRO_INPUT_UNREADABLE'):
                     parser.parse_reply_for_payload(reply, payload('ATUSDT'))
 
+    def test_price_discrepancy_must_belong_to_the_running_candle(self):
+        for note in (QUOTES.replace('masih berjalan', 'sudah ditutup'),
+                     QUOTES.replace('harga CSV terakhir', 'simbol CSV terakhir'),
+                     QUOTES + ' Tetapi OHLC CSV tidak sesuai dengan chart.',
+                     QUOTES + ' CSV 1H belum terbaca.',
+                     QUOTES.replace('pada screenshot.', 'pada screenshot karena simbol salah.')):
+            with self.subTest(note=note):
+                with self.assertRaisesRegex(parser.ReplyIncomplete, 'NEUROBRO_INPUT_UNREADABLE'):
+                    parser.parse_reply_for_payload(MARKET + note + hold('ATUSDT'), payload('ATUSDT'))
+
     def test_no_trade_reinterpretation_or_conflicting_symbol(self):
         for side, tp, sl in [('LONG', 12, 9), ('SHORT', 8, 11)]:
             reply = NOTE + '\n' + json.dumps(dict(COIN='ATUSDT', ARAH=side, ENTRY=10, TP=tp, SL=sl))
@@ -67,7 +81,7 @@ class CaptureTimeTests(unittest.TestCase):
         case.harness()
         case.value.update(operation=payload('BTCUSDT')['operation'], prompt=prompt('BTCUSDT'),
                           output_schema=SETUP_SCHEMA_V4)
-        case.bridge.initial = MARKET + NOTE + hold('BTCUSDT')
+        case.bridge.initial = MARKET + QUOTES + hold('BTCUSDT')
         turns = case.bridge._turns
         roles = {'native_user_role': 'user', 'native_assistant_role': 'assistant'}
         case.bridge._turns = lambda: [dict(row, role=roles[row['role']]) for row in turns()]
