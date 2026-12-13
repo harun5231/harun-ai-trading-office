@@ -16,6 +16,7 @@ FIXTURE=Path(__file__).parent/'fixtures/binance_volume_public_header_20261126.js
 CHROMIUM=Path(os.environ.get('HARUN_TEST_CHROMIUM_EXECUTABLE','/usr/bin/chromium'))
 RISK_NOTICE = ('Risk Warning: The price of this token is subject to high volatility, '
     'please be aware of the risk.')
+INCIDENT_NOTICE = 'Risk Warning: There is a security incident related to this token’s protocol. DYOR.'
 try:
     from playwright.sync_api import TimeoutError as ActionTimeout, sync_playwright
     HAS_PLAYWRIGHT=True
@@ -225,6 +226,55 @@ class PublicVolumeDOMTests(unittest.TestCase):
         self.assertEqual(self.page.get_by_role('dialog', name='modal').count(), 0)
         self.assertEqual(volume_only(self.observed())['policy'], 'CANDLES_AND_VOLUME_ONLY')
         self.assertEqual(self.requests, ['https://www.binance.com/en/futures/WIFUSDT'])
+
+    def show_guest_notice(self, *, text=INCIDENT_NOTICE):
+        self.show_token_risk_notice(text=text)
+        self.page.evaluate("""() => {
+            document.querySelector('[role=dialog]').setAttribute('aria-modal','true');
+            for (const [path, label] of [['login','Log In'],['register','Sign Up']]) {
+                const a = document.createElement('a');
+                a.className = 'f-link';
+                a.href = 'https://accounts.binance.com/en/' + path;
+                a.innerText = label;
+                document.body.prepend(a);
+            }
+        }""")
+
+    def test_exact_guest_protocol_notice_waits_for_button_then_clicks_only_once(self):
+        self.show_guest_notice()
+        self.page.evaluate("""() => {
+            const button = document.querySelector('[role=dialog] button');
+            button.disabled = true;
+            setTimeout(() => {button.disabled = false}, 180);
+        }""")
+        self.assertTrue(self.rpc(self.page, 'configure_volume_only', time.monotonic() + 5))
+        self.assertEqual(self.page.evaluate('[riskNoticeClicks, trustedRiskNoticeClicks]'), [1, 1])
+        self.assertEqual(volume_only(self.observed())['policy'], 'CANDLES_AND_VOLUME_ONLY')
+        self.assertEqual(self.requests, ['https://www.binance.com/en/futures/WIFUSDT'])
+
+    def test_guest_notice_fails_closed_on_unverified_account_warning_or_action(self):
+        cases = ("document.querySelector('a.f-link').remove()",
+                 "document.querySelector('a.f-link').href = 'https://example.invalid/en/register'",
+                 "document.querySelector('[role=dialog]').removeAttribute('aria-modal')",
+                 "document.querySelector('[role=dialog]').prepend(document.createElement('form'))",
+                 "document.querySelector('[role=dialog] div').textContent += ' Accept trading terms.'",
+                 "document.querySelector('[role=dialog]').append(document.createElement('input'))")
+        for code in cases:
+            with self.subTest(code=code):
+                self.page.reload()
+                self.show_guest_notice()
+                self.page.evaluate('() => {' + code + '}')
+                with self.assertRaises((TimeoutError, ValueError)):
+                    self.rpc(self.page, 'configure_volume_only', time.monotonic() + 0.4)
+                self.assertEqual(self.page.evaluate('riskNoticeClicks'), 0)
+                self.assertEqual(self.page.locator('#ma-row').count(), 1)
+
+    def test_transient_unverified_modal_can_disappear_without_receiving_input(self):
+        self.show_token_risk_notice(text='Loading')
+        self.page.evaluate("setTimeout(() => document.querySelector('.bn-mask').remove(), 180)")
+        self.assertTrue(self.rpc(self.page, 'configure_volume_only', time.monotonic() + 5))
+        self.assertEqual(self.page.evaluate('riskNoticeClicks'), 0)
+        self.assertEqual(volume_only(self.observed())['policy'], 'CANDLES_AND_VOLUME_ONLY')
 
     def test_unverified_risk_notice_does_not_click_or_remove_overlay(self):
         cases = ({'text': RISK_NOTICE.replace('high volatility', 'low volatility')},

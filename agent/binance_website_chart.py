@@ -121,14 +121,27 @@ PUBLIC_TOKEN_RISK_NOTICE = r"""roots => {
  const dialogs=Array.from(document.querySelectorAll('[role="dialog"]')).filter(visible);
  if(masks.length!==1||dialogs.length!==1||!masks[0].contains(dialogs[0]))return {state:'OTHER'};
  const dialog=dialogs[0],text=e=>e.innerText.replace(/\s+/g,' ').trim();
- if(!dialog.matches('.bn-modal-wrap[aria-label="modal"]')||text(dialog)!==
-    'Risk Warning: The price of this token is subject to high volatility, please be aware of the risk. I Understand')return {state:'OTHER'};
- const actions=Array.from(dialog.querySelectorAll('button,[role="button"],a[href],input')).filter(visible);
- if(actions.length!==1||actions[0].tagName!=='BUTTON'||text(actions[0])!=='I Understand')return {state:'OTHER'};
+ if(!dialog.matches('.bn-modal-wrap[aria-label="modal"]')||
+    Array.from(document.querySelectorAll('.chart-widget-root')).filter(visible).length!==1)return {state:'OTHER'};
+ const volatility='Risk Warning: The price of this token is subject to high volatility, please be aware of the risk.';
+ const incident='Risk Warning: There is a security incident related to this token’s protocol. DYOR.';
+ const warning=[volatility,incident].find(label=>text(dialog)===label+' I Understand');
+ if(!warning)return {state:'OTHER'};
+ if(warning===incident){
+  // This exact public informational notice was observed on INITUSDT. Require
+  // the anonymous navigation pair outside the mask. Never interact with it.
+  const guest=(path,label)=>Array.from(document.querySelectorAll('a.f-link[href]')).some(a=>
+   visible(a)&&!masks[0].contains(a)&&a.pathname===path&&text(a)===label&&a.origin==='https://accounts.binance.com');
+  if(dialog.getAttribute('aria-modal')!=='true'||!guest('/en/login','Log In')||!guest('/en/register','Sign Up'))
+   return {state:'OTHER'};
+ }
+ const actions=Array.from(dialog.querySelectorAll('button,[role="button"],a[href],input,select,textarea')).filter(visible);
+ if(actions.length!==1||actions[0].tagName!=='BUTTON'||text(actions[0])!=='I Understand'||
+    actions[0].form||dialog.querySelector('form')||dialog.closest('form'))return {state:'OTHER'};
  const button=actions[0],r=button.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
  const hit=document.elementFromPoint(x,y);
  if(button.disabled||button.getAttribute('aria-disabled')==='true'||!hit||!button.contains(hit))return {state:'BLOCKED'};
- return {state:'ACTIONABLE',point:[x,y]};
+ return {state:'ACTIONABLE',warning,point:[x,y]};
 }"""
 MA_CLOSE_CONTROL = r"""roots => {
  const show=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return e.isConnected&&s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0;};

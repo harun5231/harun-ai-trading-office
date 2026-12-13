@@ -106,7 +106,7 @@ class DialogueClientTests(unittest.TestCase):
         research.mkdir(mode=0o700, parents=True)
         room = SimpleNamespace(store=SimpleNamespace(root=research), _connection=object(),
                                _payload=payload, conversation_id=value['conversation_id'])
-        delegated = SimpleNamespace(daily_room=room, client=self.client)
+        delegated = SimpleNamespace(daily_room=room, client=self.client, ask=lambda: None, fresh_charts=SimpleNamespace())
         with patch.object(followup, 'importlib', SimpleNamespace(import_module=lambda name: None)), \
                 patch.object(followup, 'ActorCharts'), \
                 patch('agent.native_browser_hook.install_native_bridge', return_value=delegated):
