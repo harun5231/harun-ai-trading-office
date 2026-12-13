@@ -939,7 +939,7 @@ class DailyRoomTests(unittest.TestCase):
   own,current,binding=self.reloaded_94_fixture()
   for outcome in ('LOGIN_REQUIRED','CHALLENGE_REQUIRED','timeout','expired','different_url','closed','other'):
    with self.subTest(outcome=outcome):
-    bridge,room,_,_=self.setup(Bridge(current[-30:]));bridge.operation_deadline=80
+    bridge,room,_,_=self.setup(Bridge(current[-30:]));bridge.operation_deadline=5
     bridge.page.is_closed=lambda:outcome=='closed'
     actions=self.older_ui(bridge,room,[current])
     error=self.history_timeout()
@@ -949,14 +949,61 @@ class DailyRoomTests(unittest.TestCase):
      if not actions:return 'CONNECTED'
      reads.append(True)
      if outcome=='different_url':bridge.page.url+='changed'
-     if outcome=='expired':bridge.current=4.98
+     if outcome=='expired':bridge.current=bridge.operation_deadline-0.02
      if len(reads)==1 or outcome=='timeout':raise error
      return outcome
     with self.assertRaises((DailyRoomUnavailable,ValueError,type(error))):
      room.restore_older(bridge.messages,identities(own),binding,'BOUND',check_status=check)
-    self.assertEqual(len(reads),3 if outcome=='timeout' else
-                     2 if outcome in ('LOGIN_REQUIRED','CHALLENGE_REQUIRED') else 1)
+    if outcome=='timeout':
+     self.assertGreaterEqual(len(reads),3)
+     self.assertLess(bridge.current,5)
+    else:
+     self.assertEqual(len(reads),2 if outcome in ('LOGIN_REQUIRED','CHALLENGE_REQUIRED') else 1)
     self.assertEqual(actions,['show_oldest'])
+    self.assertEqual((bridge.clicks,bridge.fresh_calls),(0,0))
+
+ def test_history_scroll_survives_wrapped_and_direct_timeouts_within_existing_budget(self):
+  own,current,binding=self.reloaded_94_fixture()
+  bridge,room,_,_=self.setup();bridge.operation_deadline=80
+  bridge.page.is_closed=lambda:False
+  room.history.rooms=[('Existing daily room',current[-30:])]
+  actions=self.older_ui(bridge,room,[current[-60:],current])
+  def wrapped(code):
+   return HumanGateObservationUnavailable(code,dict(reason=code,attempts=3,elapsed_ms=1500))
+  errors=[wrapped('HUMAN_GATE_UI_READ_TIMEOUT'),self.history_timeout(),
+          wrapped('HUMAN_GATE_UI_OBSERVATION_DEADLINE'),wrapped('HUMAN_GATE_UI_READ_TIMEOUT')]
+  def gate():
+   if actions and errors:
+    bridge.wait(1500)
+    raise errors.pop()
+   return 'CONNECTED'
+  bridge.status=gate
+  self.assertEqual(room.restore(identities(own),binding,'BOUND'),current)
+  self.assertEqual(actions,['show_oldest','show_oldest'])
+  self.assertEqual((bridge.clicks,bridge.fresh_calls,len(errors)),(0,0,0))
+  self.assertGreater(bridge.current,5)
+  self.assertLess(bridge.current,20)
+
+ def test_history_gate_wrapped_timeouts_are_bounded_and_never_override_security(self):
+  for after in ('LOGIN_REQUIRED','CHALLENGE_REQUIRED','error','permanent','bad_url','page_closed'):
+   with self.subTest(after=after):
+    bridge,room,_,_=self.setup()
+    bridge.page.is_closed=lambda:after=='page_closed'
+    reads=[]
+    def gate():
+     reads.append(True)
+     if len(reads)==1 or after=='permanent':
+      if after=='bad_url':bridge.page.url='https://other.invalid/'
+      reason='HUMAN_GATE_UI_EVALUATION_FAILED' if after=='error' else 'HUMAN_GATE_UI_READ_TIMEOUT'
+      raise HumanGateObservationUnavailable(reason,dict(reason=reason))
+     return after
+    if after in ('LOGIN_REQUIRED','CHALLENGE_REQUIRED'):
+     self.assertEqual(room._history_status(gate,2,loading_older=True),after)
+     self.assertEqual(len(reads),2)
+    else:
+     with self.assertRaises(ValueError):room._history_status(gate,2,loading_older=True)
+     if after!='permanent':self.assertEqual(len(reads),1)
+    self.assertLess(bridge.current,2)
     self.assertEqual((bridge.clicks,bridge.fresh_calls),(0,0))
 
  def test_restore_loads_original_bound_prompt_after_reload_replaced_ids(self):

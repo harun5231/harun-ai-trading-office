@@ -511,7 +511,7 @@ class DailyRoom:
                 binding=binding if state=='BOUND'else None)
         return False
 
-    def _history_status(self, read, until):
+    def _history_status(self, read, until, *, loading_older=False):
         """Re-read the full native gate after a transient root-locator timeout.
 
         A history scroll can temporarily stall Chromium while it mounts earlier
@@ -520,17 +520,26 @@ class DailyRoom:
         """
         page = self.bridge.page
         url = page.url
-        for attempt in range(3):
+        # The loader and the verification observer both inspect the document.
+        # One propagates Playwright's exception, the other reports a bounded
+        # observer timeout. Neither one is a successful gate observation.
+        attempt = 0
+        while True:
             try:
                 status = read()
             except Exception as error:
-                if (attempt == 2 or type(error).__name__ != 'TimeoutError'
-                        or not type(error).__module__.startswith('playwright.')
-                        or 'Locator.evaluate: Timeout' not in str(error)
-                        or 'waiting for locator("html")' not in str(error)):
+                locator_timeout = (type(error).__name__ == 'TimeoutError'
+                    and type(error).__module__.startswith('playwright.')
+                    and 'Locator.evaluate: Timeout' in str(error)
+                    and 'waiting for locator("html")' in str(error))
+                observation_timeout = (isinstance(error, HumanGateObservationUnavailable)
+                    and str(error) in ('HUMAN_GATE_UI_READ_TIMEOUT', 'HUMAN_GATE_UI_OBSERVATION_DEADLINE')
+                    and type(error.observation) is dict and error.observation.get('reason') == str(error))
+                if not (locator_timeout or observation_timeout) or (attempt >= 2 and not loading_older):
                     raise
                 _page_url(page, url)
-                delay = 150 * (attempt + 1)
+                attempt += 1
+                delay = min(750, 150 * attempt)
                 if self.bridge.clock() + delay / 1000 >= until:
                     raise
                 page.wait_for_timeout(delay)
@@ -821,7 +830,11 @@ class DailyRoom:
             previous_count = len(rows)
             advancement_until = min(until, self.bridge._until(5))
             while self.bridge.clock() < advancement_until:
-                status = self._history_status(status_read, advancement_until)
+                # A busy renderer can take longer than the five-second progress
+                # poll. Let the in-flight status read settle within the original
+                # 20s history budget and the native operation deadline. Recheck
+                # this same scroll once it settles, never repeat the UI action.
+                status = self._history_status(status_read, until, loading_older=True)
                 need(status in ('CONNECTED', 'UNAVAILABLE'))
                 if status == 'CONNECTED':
                     current = self.full_turns()
