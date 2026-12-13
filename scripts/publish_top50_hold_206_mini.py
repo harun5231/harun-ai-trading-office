@@ -87,14 +87,26 @@ DISCUSSION_STRUCTURE = Publication(
     dict(office_fix_commit="4c85655d284c6ce49a1a68c2ac0bbfb71b37cbfb",
          replaced_source=SERVICE, replaced_source_sha256=AFTER[SERVICE]),
 )
-TERRA = Publication(
+# Keep the exact published V1 preimage independent of future source pins.
+TERRA_V1 = Publication(
     "TOP50_DIALOGUE_TERRA_V1", "dialogue-top50-terra",
     "sha256:36257872f68b81d92d4af116f5b4b266fbc413e5469a10f1053fd4465dc0f9d3",
     "06273d79cf03c93a82d49ee95d151a23a4eec9ef",
     {**DISCUSSION_STRUCTURE.after, BRIDGE: BRIDGE_BEFORE, CONTRACT_PATH: CONTRACT},
-    {**DISCUSSION_STRUCTURE.after, SERVICE: runtime.SOURCE_SHA256, LLM: runtime.MODEL_SOURCE_SHA256,
+    {**DISCUSSION_STRUCTURE.after, SERVICE: "84296959e85bbc8ba100966f481dd2f64f8f06ef052bf879f14319f37953f93e",
+     LLM: "4a69a71697ffe61dbe3dfa182861078f873817296cc50cf5045b26e152b4c78b",
      BRIDGE: "4d4fccf23fede2d0b5f6bc8f42fb20056eb87ca7858e32c078af5a85f84e94b0", CONTRACT_PATH: TERRA_CONTRACT},
     dict(model="gpt-6.1-terra", parent_activation_run=48588360150),
+    contract=TERRA_CONTRACT,
+)
+# Published by 48983664689, installed by 48983842784. Only the analysis
+# instructions and the service's exact client hash change in this layer.
+TERRA = Publication(
+    "TOP50_DIALOGUE_TERRA_V2", "dialogue-top50-terra",
+    "sha256:1dc6fadc31605869c5806870e8547f368a92929ff6740a22da0f93506a10735d",
+    "8e613bd5a7605375f87b58bcd49cd811bf838f33",
+    TERRA_V1.after, {**TERRA_V1.after, SERVICE: runtime.SOURCE_SHA256, LLM: runtime.MODEL_SOURCE_SHA256},
+    dict(model="gpt-6.1-terra", parent_activation_run=48983842784),
     contract=TERRA_CONTRACT,
 )
 
@@ -152,18 +164,19 @@ def discussion_structure_inputs():
 
 
 def terra_inputs():
-    # Preserve the deployed native prompt composer and derive the service
-    # without the historical Hermes imports present in the general source.
+    # The bridge, provider contract and deployed native composer stay inherited.
     discussion_structure_inputs()
-    result = {SERVICE: runtime.build_source(), LLM: (ROOT / LLM).read_bytes(),
-              BRIDGE: (ROOT / BRIDGE).read_bytes(),
-              CONTRACT_PATH: (ROOT / "deploy/neurobro-dialogue.contract.json").read_bytes()}
+    need(digest((ROOT / BRIDGE).read_bytes()) == TERRA.before[BRIDGE], "TERRA_BRIDGE_CHANGED")
+    result = {SERVICE: runtime.build_source(), LLM: (ROOT / LLM).read_bytes()}
     need(set(result) == {name for name in TERRA.before if TERRA.before[name] != TERRA.after[name]},
          "TERRA_OVERLAY_SCOPE_CHANGED")
     for path, raw in result.items():
         need(digest(raw) == TERRA.after[path], "TERRA_BYTES_UNVERIFIED")
-        if path.endswith(".py"):
-            compile(raw, path, "exec")
+        compile(raw, path, "exec")
+    pin = TERRA.after[LLM].encode()
+    need(result[SERVICE].count(pin) == 1 and
+         digest(result[SERVICE].replace(pin, TERRA.before[LLM].encode())) == TERRA.before[SERVICE],
+         "TERRA_SERVICE_PIN_MISMATCH")
     return result
 
 
@@ -248,7 +261,7 @@ def smoke_fixture(publication):
     for old, new in standard.items():
         need(fixture.count(old) == 1, "OFFLINE_SMOKE_HASH_PROFILE_MISMATCH")
         fixture = fixture.replace(old, new)
-    if publication is TERRA:
+    if publication is TERRA or publication is TERRA_V1:
         need(fixture.count("gpt-5-mini") == 3, "OFFLINE_SMOKE_MODEL_PROFILE_MISMATCH")
         fixture = fixture.replace("gpt-5-mini", publication.evidence["model"])
     return fixture
@@ -264,10 +277,11 @@ def publish(overlays, publication=HOLD_206):
     parent = inspect(base)
     parent_config = registry_config(base)
     labels = parent["Config"].get("Labels") or {}
+    parent_contract = publication.before.get(CONTRACT_PATH, CONTRACT)
     print(json.dumps(dict(checked_parent_ref=base, hosted_parent_image_id=parent["Id"],
                          parent_registry_config_digest=parent_config, repo_digest_matched=base in parent["RepoDigests"],
                          source_label_matched=labels.get("org.opencontainers.image.source")==SOURCE,
-                         contract_label_matched=labels.get("io.harun.agent.contract.sha256")==CONTRACT,
+                         contract_label_matched=labels.get("io.harun.agent.contract.sha256")==parent_contract,
                          revision_label_matched=labels.get(LOCK)==publication.parent_revision,
                          platform=[parent["Os"], parent["Architecture"]]), sort_keys=True))
     # #2135 independently shows the staged parent bound to BASE on the VPS.
@@ -276,7 +290,8 @@ def publish(overlays, publication=HOLD_206):
          and (parent["Os"], parent["Architecture"]) == ("linux", "amd64")
          and not parent["Config"].get("OnBuild")
          and labels.get(LOCK) == publication.parent_revision
-         and all(labels.get(k) == v for k, v in LABELS.items()),
+         and labels.get("org.opencontainers.image.source") == SOURCE
+         and labels.get("io.harun.agent.contract.sha256") == parent_contract,
          "STAGED_PARENT_IDENTITY_MISMATCH")
     need(publication is TERRA and overlays == terra_inputs(), "TERRA_PUBLICATION_REQUIRED")
     hashes(base, publication.before)

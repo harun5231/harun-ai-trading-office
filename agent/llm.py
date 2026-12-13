@@ -91,6 +91,14 @@ QUESTION_DESCRIPTION = ('Bahasa Indonesia alami. Minta RISK REWARD 1:2 dan SL st
     'dari swing high/low, likuiditas, volatilitas, wick, false breakout, dan invalidasi. '
     'Neurobro menetapkan ENTRY dan SL; Risk Manager hanya menormalkan TP. '
     'Jangan ungkap anggaran risiko pribadi atau meminta quantity/ukuran posisi, termasuk saran diskusi.')
+# The outgoing chart request and the review of a supplied answer have different
+# purposes. In particular a review must never solicit a trade after a final HOLD.
+REVIEW_QUESTION_DESCRIPTION = (
+    'Kosongkan question untuk HOLD atau COMPLETE. Hanya untuk CLARIFY, tanyakan hal spesifik '
+    'yang belum dijawab dalam percakapan. Jangan mengusulkan atau menyalin angka harga. '
+    'Biarkan Neurobro menyebutkan level. RISK REWARD 1:2 dan SL struktural berlaku untuk '
+    'setup aktif. Jangan membuka kembali HOLD final. Jangan ungkap anggaran risiko pribadi '
+    'atau meminta quantity/ukuran posisi.')
 COMPOSE_TASK_HEADER = '\nTugas percakapan dari workflow pemilik:\n'
 PAID_DIALOGUE_PHASES = frozenset({'SCREENING','ANALYSIS','PENDING_REVIEW',
     'COMPOSE_SCREENING','COMPOSE_ANALYSIS','COMPOSE_PENDING_REVIEW'})
@@ -183,7 +191,9 @@ def dialogue_schema(phase, reply, *, context=None):
     Attribution does not establish a recommendation or a native catalog listing.
     """
     properties = dict(SCHEMA['properties'])
-    if phase in ('ANALYSIS', 'COMPOSE_ANALYSIS'):
+    if phase == 'ANALYSIS':
+        properties['question'] = dict(properties['question'], description=REVIEW_QUESTION_DESCRIPTION)
+    elif phase == 'COMPOSE_ANALYSIS':
         properties['question'] = dict(properties['question'], description=QUESTION_DESCRIPTION)
     symbols = {base + "USDT" for base in re.findall(
         r"(?<![A-Z0-9])([A-Z0-9]{2,20})(?:[/ -]?USDT)(?![A-Z0-9])", reply.upper())}
@@ -803,21 +813,29 @@ class OpenAIDialogue:
                 'bahan pada waktu dikirim, bukan harga saat ini. Bedakan isu harga masuk/RR dari '
                 'konfirmasi struktur yang belum terjadi. Hormati HOLD pasar final. Jika harus menunggu '
                 'candle, retest, atau struktur baru, pilih HOLD langsung tanpa pertanyaan. '
-                'Jika HOLD hanya karena harga masuk saat ini kurang '
-                'baik atau RR pada harga itu belum 1:2, wajib verifikasi kemungkinan entry di harga lain '
-                'pada koin yang sama sebelum menutup. Bila Neurobro belum membahasnya dalam percakapan, '
-                'pilih CLARIFY dengan pertanyaan yang dirumuskan dari alasannya, tanpa kalimat tetap. '
-                'Minta Neurobro menilai apakah ada LIMIT ENTRY yang sudah layak, dengan RR sesuai aturan '
+                'Periksa jawaban terbaru dan telusuri pertanyaan sebelumnya untuk koin ini. '
+                'Bila sebelumnya lampiran gagal terbaca, nilai ulang dari jawaban atas kiriman terbaru. '
+                'Jika masalah data sudah teratasi, jangan minta lampiran lagi. Jika masih ada '
+                'kegagalan membaca bahan, pertentangan nyata, atau keputusan belum jelas, '
+                'klarifikasi hanya bagian yang belum terjawab. '
+                'Jika satu-satunya kendala adalah harga masuk saat ini atau RR pada harga itu, '
+                'wajib verifikasi kemungkinan entry di harga lain dengan membaca pembahasan yang ada. '
+                'Hanya jika alternatif itu belum dibahas dan tidak perlu menunggu konfirmasi baru, '
+                'pilih CLARIFY dan minta Neurobro menilai kemungkinan LIMIT ENTRY sesuai aturan '
                 'robot dan SL pada titik invalidasi struktur. Prioritaskan swing high/low, volatilitas, '
                 'wick dan area sapuan likuiditas: SL tidak boleh mudah tersentuh oleh wick selama alasan '
                 'entry masih valid. Jika setup aktif memiliki SL di area sapuan sebelum invalidasi, '
                 'jangan pilih COMPLETE. Pilih CLARIFY dan tanyakan kepada Neurobro titik invalidasi '
                 'yang aman sesuai struktur yang dijelaskannya. Jangan mengulang pertanyaan yang '
                 'sudah terjawab. Jangan usulkan harga sendiri, memperlebar SL, atau menjauhkan TP '
-                'sekadar agar RR lolos. Bila ada limit yang sudah layak dipasang, minta keputusan akhir '
-                'Neurobro dengan COIN, ARAH, ENTRY, TP dan SL dalam JSON yang berlaku. Jika Neurobro '
-                'sudah memutuskan HOLD karena entry lain tidak layak, SL masih rawan tersapu, atau perlu '
-                'konfirmasi candle maupun struktur baru, pilih HOLD dengan question kosong. '
+                'sekadar agar RR lolos. Saat klarifikasi, rujuk alasan atau struktur tanpa menulis '
+                'angka harga, termasuk harga dari snapshot atau jawaban sebelumnya. Neurobro sendiri '
+                'yang menyebutkan level. Jika setelah ditanya alternatif Neurobro tetap HOLD '
+                'dan alasannya jelas, pilih HOLD dengan question kosong. Jangan minta simulasi '
+                'harga lain, konfirmasi ulang, atau rincian COIN, ARAH, ENTRY, TP dan SL untuk HOLD. '
+                'Contoh alur: lampiran semula tidak terbaca, data baru sudah dianalisis, lalu '
+                'Neurobro tetap HOLD karena menunggu retest. Akhiri dengan HOLD meski narasi '
+                'juga membahas RR atau skenario masa depan. '
                 'Jangan mengulang hal yang sudah dijawab atau memaksa transaksi. Aturan ini '
                 'memperinci aturan umum tentang HOLD yang jelas. Jika chart/CSV kurang atau tidak '
                 'terbaca, pilih CLARIFY untuk memperbaiki bahan pada coin yang sama. Jangan '
