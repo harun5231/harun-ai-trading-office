@@ -608,7 +608,9 @@ class DailyRoomTests(unittest.TestCase):
     room.native.CURRENT_CHAT_NAV='navigation'
     room.original_visible=lambda _:[navigation]
     DailyRoomHistory(room).open_sidebar()
-    self.assertEqual(navigation.click.call_count,0 if expanded=='true'else 1)
+    # The production trial verifies actionability without toggling the rail.
+    self.assertEqual([call.kwargs for call in navigation.click.call_args_list],
+     [] if expanded=='true' else [{'trial':True,'timeout':1800},{'timeout':5000}])
 
  def test_not_found_retains_private_passive_history_diagnostic(self):
   bridge,room,_,_=self.setup();bridge.operation_deadline=80
@@ -902,6 +904,60 @@ class DailyRoomTests(unittest.TestCase):
   bridge.page.locator=lambda selector:SimpleNamespace(evaluate_all=evaluate_all,
    evaluate=lambda *args,**kwargs:{'buttons':[],'headings':[],'widgets':[]})
   return actions
+
+ def history_timeout(self):
+  # Exact two-layer exception observed in INIT attempt 6. Do not match
+  # ordinary timeouts from navigation, uploads, keyboard or the Send button.
+  try:
+   from playwright.sync_api import TimeoutError as RootTimeout
+  except ImportError:
+   RootTimeout=type('TimeoutError',(Exception,),{'__module__':'playwright._impl._errors'})
+  message='Locator.evaluate: Timeout 1500ms exceeded.\nCall log:\n  - waiting for locator("html")\n'
+  self.assertEqual(hashlib.sha256(message.encode()).hexdigest(),
+   '702e8b317b41da5ef72720383a860e7fe0b887ada89bee60a5479ee66797251d')
+  return RootTimeout(message)
+
+ def test_late_html_root_during_older_scroll_keeps_the_exact_94_message_room(self):
+  own,current,binding=self.reloaded_94_fixture()
+  bridge,room,_,_=self.setup();bridge.operation_deadline=80
+  bridge.page.is_closed=lambda:False
+  room.history.rooms=[('Existing daily room',current[-30:])]
+  actions=self.older_ui(bridge,room,[current[-60:],current])
+  timeouts=[self.history_timeout(),self.history_timeout()]
+  def recovering():
+   if actions and timeouts:
+    bridge.wait(1500)
+    raise timeouts.pop()
+   return 'CONNECTED'
+  bridge.status=recovering
+  self.assertEqual(room.restore(identities(own),binding,'BOUND'),current)
+  self.assertEqual(actions,['show_oldest','show_oldest'])
+  self.assertEqual((bridge.clicks,bridge.fresh_calls,len(timeouts)),(0,0,0))
+  self.assertAlmostEqual(bridge.current,3.45)
+
+ def test_older_history_timeout_cannot_skip_a_gate_or_replay_a_scroll(self):
+  own,current,binding=self.reloaded_94_fixture()
+  for outcome in ('LOGIN_REQUIRED','CHALLENGE_REQUIRED','timeout','expired','different_url','closed','other'):
+   with self.subTest(outcome=outcome):
+    bridge,room,_,_=self.setup(Bridge(current[-30:]));bridge.operation_deadline=80
+    bridge.page.is_closed=lambda:outcome=='closed'
+    actions=self.older_ui(bridge,room,[current])
+    error=self.history_timeout()
+    if outcome=='other':error=type(error)('Locator.click: Timeout 1500ms exceeded.')
+    reads=[]
+    def check():
+     if not actions:return 'CONNECTED'
+     reads.append(True)
+     if outcome=='different_url':bridge.page.url+='changed'
+     if outcome=='expired':bridge.current=4.98
+     if len(reads)==1 or outcome=='timeout':raise error
+     return outcome
+    with self.assertRaises((DailyRoomUnavailable,ValueError,type(error))):
+     room.restore_older(bridge.messages,identities(own),binding,'BOUND',check_status=check)
+    self.assertEqual(len(reads),3 if outcome=='timeout' else
+                     2 if outcome in ('LOGIN_REQUIRED','CHALLENGE_REQUIRED') else 1)
+    self.assertEqual(actions,['show_oldest'])
+    self.assertEqual((bridge.clicks,bridge.fresh_calls),(0,0))
 
  def test_restore_loads_original_bound_prompt_after_reload_replaced_ids(self):
   own,current,binding=self.reloaded_94_fixture();anchors=identities(own)

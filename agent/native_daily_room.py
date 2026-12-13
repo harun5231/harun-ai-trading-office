@@ -22,7 +22,7 @@ import time
 import uuid
 from zoneinfo import ZoneInfo
 
-from .native_human_gate_status import HumanGateObservationUnavailable
+from .native_human_gate_status import HumanGateObservationUnavailable, _page_url
 
 
 JOURNAL_NAME = 'neurobro-daily-rooms.sqlite3'
@@ -248,6 +248,21 @@ HISTORY_OLDER_UI_JS = r"""(messages, request) => {
 }"""
 
 
+# A control must be keyboard reachable on the rendered chat page. Do not
+# activate an inert/disabled control or go through a dialog or security UI.
+HISTORY_NAV_KEYBOARD_JS = r"""(button, requireFocus) => {
+ if(button.tagName!=='BUTTON'||button.getAttribute('data-analytics-id')!=='nav.chat'
+    ||button.disabled||button.getAttribute('aria-disabled')==='true'||button.tabIndex<0
+    ||button.closest('[inert],[aria-hidden="true"]')||!button.isConnected)return false;
+ const s=getComputedStyle(button),r=button.getBoundingClientRect();
+ if(s.display==='none'||s.visibility!=='visible'||Number(s.opacity)===0||r.width<=0||r.height<=0)return false;
+ const visible=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();
+  return s.display!=='none'&&s.visibility!=='hidden'&&Number(s.opacity)!==0&&r.width>0&&r.height>0;};
+ if(Array.from(document.querySelectorAll('dialog[open],[aria-modal="true"],[role="alertdialog"]')).some(visible))return false;
+ return !requireFocus||document.activeElement===button;
+}"""
+
+
 class DailyRoomHistory:
     def __init__(self, room):
         self.room = room
@@ -271,7 +286,38 @@ class DailyRoomHistory:
         need(len(navigation) == 1 and navigation[0].is_enabled())
         if navigation[0].get_attribute('aria-expanded') == 'true':
             return  # An already open sidebar may still be loading its rows.
-        navigation[0].click(timeout=room.bridge._timeout(5000))
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout
+        try:
+            # A trial click never fires the control. If pointer actionability
+            # times out, a normal keyboard activation cannot double-toggle it.
+            navigation[0].click(trial=True, timeout=room.bridge._timeout(1800))
+        except PlaywrightTimeout:
+            need((check_status or room.bridge.status)() == 'CONNECTED')
+            if self.rows():
+                return  # React finished opening/loading history during the trial.
+            navigation = room.original_visible(selector)
+            need(len(navigation) == 1 and navigation[0].is_enabled())
+            control = navigation[0]
+            if control.get_attribute('aria-expanded') == 'true':
+                return
+            if check_status is None:
+                room.composer()
+            else:
+                room.composer(check_status=check_status)
+            timeout = room.bridge._timeout(1500)
+            need(control.evaluate(HISTORY_NAV_KEYBOARD_JS, False, timeout=timeout) is True)
+            control.focus(timeout=room.bridge._timeout(1500))
+            need((check_status or room.bridge.status)() == 'CONNECTED')
+            need(control.evaluate(HISTORY_NAV_KEYBOARD_JS, True, timeout=room.bridge._timeout(1500)) is True)
+            if control.get_attribute('aria-expanded') == 'true' or self.rows():
+                return
+            # No forced click or injected events. The existing room identity /
+            # transcript checks remain the only authority for selecting it.
+            control.press('Enter', timeout=room.bridge._timeout(1500))
+            return
+        need((check_status or room.bridge.status)() == 'CONNECTED')
+        if navigation[0].get_attribute('aria-expanded') != 'true':
+            navigation[0].click(timeout=room.bridge._timeout(5000))
 
     def select(self, row, *, occurrence=0, check_status=None):
         room = self.room
@@ -465,6 +511,38 @@ class DailyRoom:
                 binding=binding if state=='BOUND'else None)
         return False
 
+    def _history_status(self, read, until):
+        """Re-read the full native gate after a transient root-locator timeout.
+
+        A history scroll can temporarily stall Chromium while it mounts earlier
+        turns. Retry only the status read on the same document URL. Do not replay
+        the scroll, open another chat, or assume that the loader has cleared.
+        """
+        page = self.bridge.page
+        url = page.url
+        for attempt in range(3):
+            try:
+                status = read()
+            except Exception as error:
+                if (attempt == 2 or type(error).__name__ != 'TimeoutError'
+                        or not type(error).__module__.startswith('playwright.')
+                        or 'Locator.evaluate: Timeout' not in str(error)
+                        or 'waiting for locator("html")' not in str(error)):
+                    raise
+                _page_url(page, url)
+                delay = 150 * (attempt + 1)
+                if self.bridge.clock() + delay / 1000 >= until:
+                    raise
+                page.wait_for_timeout(delay)
+                _page_url(page, url)
+                if self.bridge.clock() >= until:
+                    raise
+                continue
+            if attempt:
+                _page_url(page, url)
+                need(self.bridge.clock() < until)
+            return status
+
     def restore(self, anchors, binding, state, *, prefix_identity=None, target=None, check_status=None):
         """Select owned history. A screening target can require more than room identity.
 
@@ -487,7 +565,7 @@ class DailyRoom:
             # snapshot does not establish that the owned room is absent.
             history_until = self.bridge._until(5)
             while self.bridge.clock() < history_until:
-                status = status_read()
+                status = self._history_status(status_read, history_until)
                 need(status in ('CONNECTED', 'UNAVAILABLE'))
                 if status == 'CONNECTED':
                     choices = self.history.rows()
@@ -523,7 +601,7 @@ class DailyRoom:
                 target_state = None
                 while self.bridge.clock() < until:
                     try:
-                        status = status_read()
+                        status = self._history_status(status_read, until)
                     except HumanGateObservationUnavailable as error:
                         if str(error) != 'HUMAN_GATE_UI_OBSERVATION_DEADLINE':
                             raise
@@ -719,10 +797,12 @@ class DailyRoom:
         until = self.bridge._until(20)
         status_read = check_status or (lambda: self.bridge.status())
         poll_milliseconds = 250 if target is not None else 50
-        navigation = {'check_status': check_status} if check_status is not None else {}
+        def read_gate():
+            return self._history_status(status_read, until)
+
         while self.bridge.clock() < until:
-            need(status_read() == 'CONNECTED')
-            self.composer(**navigation)  # Preserve an owner draft or unsent attachments.
+            need(read_gate() == 'CONNECTED')
+            self.composer(check_status=read_gate)  # Preserve an owner draft or unsent attachments.
             messages = self.bridge.page.locator(self.native.MESSAGE)
             container = messages.evaluate_all(HISTORY_OLDER_UI_JS, {'action': 'observe'})
             need(type(container) is dict)
@@ -730,7 +810,7 @@ class DailyRoom:
             if (container.get('available') is not True
                     or container.get('message_count') != len(rows)):
                 return None  # No unambiguous actual message scroll container.
-            need(status_read() == 'CONNECTED')
+            need(read_gate() == 'CONNECTED')
             action = messages.evaluate_all(HISTORY_OLDER_UI_JS,
                 {'action': 'show_oldest', 'observed': container})
             after = messages.evaluate_all(HISTORY_OLDER_UI_JS, {'action': 'observe'})
@@ -741,7 +821,7 @@ class DailyRoom:
             previous_count = len(rows)
             advancement_until = min(until, self.bridge._until(5))
             while self.bridge.clock() < advancement_until:
-                status = status_read()
+                status = self._history_status(status_read, advancement_until)
                 need(status in ('CONNECTED', 'UNAVAILABLE'))
                 if status == 'CONNECTED':
                     current = self.full_turns()
