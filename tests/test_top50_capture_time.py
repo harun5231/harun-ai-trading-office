@@ -45,6 +45,7 @@ class CaptureTimeTests(unittest.TestCase):
             self.assertTrue(parser.analysis_input_unreadable(reply))
             self.assertEqual(parser.parse_reply_for_payload(reply, payload('POWERUSDT'))['side'], 'HOLD')
         for text in (FORMAT.replace('terbaca;', 'tidak terbaca;'), FORMAT + ' Namun chart salah.',
+                     FORMAT + ' Namun CSV 1H tidak cocok dengan chart.',
                      FORMAT + ' CSV 15m belum diterima.', FORMAT + ' Kecuali chart 1H.',
                      FORMAT.replace('kesalahan format', 'data harga pada chart'),
                      FORMAT.replace('kesalahan format.', 'kesalahan format, tetapi CSV tidak lengkap.')):

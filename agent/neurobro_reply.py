@@ -160,7 +160,7 @@ def _technical_analysis_text(text, *, hold=False):
         # absent files. Keep every other clause subject to the same checks.
         text = _ENTRY_CONFIRMATION_ONLY.sub(' ', text)
     if hold and _READABLE_ANALYSIS_INPUT.search(text):
-        if _CURRENT_INPUT_EXCEPTION.search(text):
+        if _CURRENT_INPUT_EXCEPTION.search(text) or _CAPTURE_CONFLICT.search(text):
             return True
         for pattern in _ANALYSIS_INPUT_NONCOMPLAINTS:
             text = pattern.sub(' ', text)
