@@ -75,8 +75,8 @@ jobs:
           assert re.fullmatch(r'[0-9a-f]{40}',os.environ['SOURCE_COMMIT'])
           assert re.fullmatch(r'[0-9a-f]{64}',os.environ['CONTRACT_SHA'])
           assert re.fullmatch(r'[0-9a-f]{64}',os.environ['DIALOGUE_SHA'])
-          assert os.environ['DIALOGUE_SHA']=='be0bbae617ec14d74cf0347bcaf3a442e4f9c97ab4bec797bd119a0ef84c0357'
-          assert os.environ['LLM_SHA']=='4d30ee325b897f8613e0f9e9dfd34d29742e0f03501fb24eb05a0b89f238e9e6'
+          assert os.environ['DIALOGUE_SHA']=='472714228ad9382311bd1e746a65c7ff6c4c3f5e6d3459d74a006a45d0113df7'
+          assert os.environ['LLM_SHA']=='3ee5526790acc13a8ebf6129bf4476921a48b9b27a1a4727ba938148948135ab'
           assert os.environ['PROMPT_SHA']=='419ce2902b2c10bece30182a4347ce749e2f386bcd13f273de110baa603186aa'
           with open('dialogue-agent-image.json','w') as output:
               json.dump({'schema_version':1,'source_repository':'harun5231/harun-ai-trading-office',

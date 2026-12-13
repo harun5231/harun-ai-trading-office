@@ -289,6 +289,40 @@ class LLMTests(unittest.TestCase):
         compose = dialogue_schema('COMPOSE_ANALYSIS', 'Analisa ADAUSDT')
         self.assertIn('Minta RISK REWARD', compose['properties']['question']['description'])
 
+    def test_analysis_treats_tp_as_an_analyst_recommendation_not_a_negotiation(self):
+        for action, tp, question in (
+            ('COMPLETE', '"108"', ''),
+            ('CLARIFY', 'null', 'Berapa satu rekomendasi TP final untuk setup tersebut?'),
+        ):
+            with self.subTest(action=action):
+                reply = ('SL di bawah swing low dan area sapuan.\n'
+                         '{"COIN":"LINKUSDT","ARAH":"LONG","ENTRY":"100","SL":"98","TP":' + tp + '}')
+                result = self.model(dict(action=action, symbols=['LINKUSDT'], question=question)).plan(
+                    [], reply, phase='ANALYSIS', jakarta_day='2026-12-13')
+                self.assertEqual((result.action, result.question), (action, question))
+                payload = self.calls[-1]
+                self.assertTrue(payload['input'][-1]['content'].endswith(reply))
+                instructions = ' '.join(payload['instructions'].split())
+                self.assertIn('tanyakan TP hanya jika nilainya hilang atau ambigu', instructions)
+                self.assertIn('Perbedaan RR rekomendasi TP saja tidak membuka diskusi baru', instructions)
+                self.assertIn('SL di area sapuan sebelum invalidasi', instructions)
+                self.assertIn('permintaan JSON final sesuai fase', instructions)
+                self.assertNotIn('Risk Manager', instructions)
+                self.assertNotIn('menormalkan TP', instructions)
+                fields = payload['text']['format']['schema']['properties']
+                self.assertIn('Jangan meminta revisi TP', fields['question']['description'])
+                self.assertNotIn('Risk Manager', fields['question']['description'])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_tp_policy_preserves_preexisting_compose_contract(self):
+        # Previously stored COMPOSE requests are rehashed during recovery.
+        import hashlib
+        self.assertEqual(hashlib.sha256(INSTRUCTIONS.encode()).hexdigest(),
+                         'bc8da43689cf189fce8137985a6ebfd181024cc3039e991d8473e66f3e2e9b55')
+        schema = dialogue_schema('COMPOSE_ANALYSIS', 'Analisa HEIUSDT')
+        self.assertEqual(hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest(),
+                         'dd9f2debec985a3a96546eeb3a34d05097101f95e6a9f1a73802e5f3f7a3d9e5')
+
     def test_actual_analysis_payload_distinguishes_clear_market_hold_from_completion(self):
         reply=(Path(__file__).parent/'fixtures/neurobro_doge_clear_hold_20261105.txt').read_text()
         answer=self.model({'action':'HOLD','symbols':['DOGEUSDT'],'question':''}).plan(
