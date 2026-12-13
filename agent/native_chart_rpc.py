@@ -218,19 +218,44 @@ def make_website_rpc(*, expected_playwright_version, monotonic=time.monotonic):
                           and 0 <= point[1] < website_viewport['height'])
                     return point
 
-                notice = await impl.eval_on_selector_all('html', PUBLIC_TOKEN_RISK_NOTICE)
-                if notice.get('state') == 'ACTIONABLE':
-                    # Only this exact informational notice is acknowledged on
-                    # the isolated public chart. Other dialogs receive no input.
-                    await impl.mouse.click(*verified_point(notice['point']))
+                # The mask can precede its contents or cover the button while
+                # the modal animates. Observe only, using the existing budget.
+                notice_until = min(deadline, now + remaining, monotonic() + 3)
+                chart_url = impl.url
+                while True:
+                    notice = await impl.eval_on_selector_all('html', PUBLIC_TOKEN_RISK_NOTICE)
+                    if notice.get('state') in ('ABSENT', 'ACTIONABLE'):
+                        break
+                    if monotonic() >= notice_until:
+                        raise NativeChartRPCUnavailable('BINANCE_PUBLIC_CHART_DIALOG_UNVERIFIED')
+                    await asyncio.sleep(0.05)
+                if notice['state'] == 'ACTIONABLE':
+                    # Bind the one trusted click to the exact live notice on
+                    # this isolated chart. Never click a stale screen point.
+                    _need(impl.context.pages == [impl] and impl.url == chart_url)
+                    verified_point(notice['point'])
+                    words = [re.escape(word) for word in (notice['warning'] + ' I Understand').split()]
+                    label = re.compile(r'^\s*' + r'\s*'.join(words) + r'\s*$')
+                    owned = impl.locator('.bn-mask.bn-modal[role="presentation"]:visible '
+                        '.bn-modal-wrap[role="dialog"][aria-label="modal"]:visible').filter(hasText=label)
+                    timeout_ms = max(1, int(min(3, deadline - monotonic()) * 1000))
+                    target = owned.get_by_role('button', name='I Understand', exact=True)
+                    button = await target.element_handle(timeout=timeout_ms)
+                    try:
+                        await button.click(trial=True, timeout=timeout_ms)
+                        fresh = await impl.eval_on_selector_all('html', PUBLIC_TOKEN_RISK_NOTICE)
+                        if (fresh.get('state') != 'ACTIONABLE' or fresh.get('warning') != notice['warning']
+                                or impl.context.pages != [impl] or impl.url != chart_url):
+                            raise NativeChartRPCUnavailable('BINANCE_PUBLIC_CHART_DIALOG_UNVERIFIED')
+                        await button.click(timeout=timeout_ms)
+                    finally:
+                        await button.dispose()
                     while monotonic() < deadline:
                         if (await impl.eval_on_selector_all('html', PUBLIC_TOKEN_RISK_NOTICE)).get('state') == 'ABSENT':
                             break
                         await asyncio.sleep(0.05)
                     else:
                         raise NativeChartRPCUnavailable('BINANCE_PUBLIC_TOKEN_RISK_NOTICE_STILL_VISIBLE')
-                elif notice.get('state') != 'ABSENT':
-                    raise NativeChartRPCUnavailable('BINANCE_PUBLIC_CHART_DIALOG_UNVERIFIED')
 
                 state=await impl.eval_on_selector_all('html', VOLUME_ONLY)
                 _need(type(state) is dict and state.get('ma_rows') in (0,1)

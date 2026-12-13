@@ -406,6 +406,8 @@ class ActorCharts:
     def __call__(self, *, payload, deadline, dispatch_check):
         need(type(payload) is dict and finite(deadline) and finite(self.clock())
              and self.clock() < deadline and callable(dispatch_check))
+        if hasattr(self, 'send_availability'):
+            self.send_availability.before_send(followup=True)
         original = canonical(payload)
         # The admitted original request is historical conversation input after
         # a long discussion. Read only its immutable symbol/time reference;
@@ -524,6 +526,8 @@ def install_actor_bridge(bridge, *, actor, archive_root, expected_playwright_ver
     binder = getattr(delegated.client, 'bind_native_analysis_receipts', None)
     if callable(binder):
         binder(archive_root, active_scope)
+    from .native_send_availability import install_send_availability
+    install_send_availability(delegated, actor, archive_root)
     return delegated
 
 
