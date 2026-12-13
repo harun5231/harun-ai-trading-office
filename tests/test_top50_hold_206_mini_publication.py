@@ -56,22 +56,32 @@ class PublicationScopeTests(unittest.TestCase):
         self.assertEqual(publication.before, publisher.AFTER)
         self.assertEqual(publication.after, {**publication.before,
                          candidate_path: publisher.digest(publisher.discussion_structure_inputs()[candidate_path])})
-        self.assertEqual(publication.after[candidate_path], publisher.TERRA.before[candidate_path])
+        self.assertEqual(publication.after[candidate_path], publisher.TERRA_V1.before[candidate_path])
 
-    def test_terra_replaces_model_sources_and_contract_on_installed_parent(self):
-        p = publisher.TERRA
-        self.assertEqual(p.parent_id, "sha256:36257872f68b81d92d4af116f5b4b266fbc413e5469a10f1053fd4465dc0f9d3")
-        self.assertEqual(p.parent_revision, "06273d79cf03c93a82d49ee95d151a23a4eec9ef")
+    def test_terra_inherits_deployed_model_and_contract_and_changes_only_the_pinned_client(self):
+        original, p = publisher.TERRA_V1, publisher.TERRA
+        self.assertEqual(original.parent_id, "sha256:36257872f68b81d92d4af116f5b4b266fbc413e5469a10f1053fd4465dc0f9d3")
+        self.assertEqual(original.parent_revision, "06273d79cf03c93a82d49ee95d151a23a4eec9ef")
+        self.assertEqual(p.name, "TOP50_DIALOGUE_TERRA_V2")
+        self.assertEqual(p.parent_id, "sha256:1dc6fadc31605869c5806870e8547f368a92929ff6740a22da0f93506a10735d")
+        self.assertEqual(p.parent_revision, "8e613bd5a7605375f87b58bcd49cd811bf838f33")
+        self.assertEqual(p.evidence, dict(model="gpt-6.1-terra", parent_activation_run=48983842784))
+        self.assertEqual(p.before, original.after)
         files = publisher.terra_inputs()
-        self.assertEqual(set(files), {publisher.SERVICE, publisher.LLM, publisher.BRIDGE, publisher.CONTRACT_PATH})
+        self.assertEqual(set(files), {publisher.SERVICE, publisher.LLM})
         self.assertEqual(p.after, {**p.before, **{path: publisher.digest(raw) for path, raw in files.items()}})
         self.assertTrue(all(p.before[path] != p.after[path] for path in files))
         self.assertEqual(files[publisher.SERVICE], standard.build_source())
+        old_service = files[publisher.SERVICE].replace(p.after[publisher.LLM].encode(), p.before[publisher.LLM].encode())
+        self.assertEqual(publisher.digest(old_service), original.after[publisher.SERVICE])
         self.assertEqual(p.after["agent/native_prompt_composition.py"],
                          publisher.DISCUSSION_STRUCTURE.after["agent/native_prompt_composition.py"])
-        contract = json.loads(files[publisher.CONTRACT_PATH])
+        contract_bytes = (publisher.ROOT / "deploy/neurobro-dialogue.contract.json").read_bytes()
+        contract = json.loads(contract_bytes)
         self.assertEqual(contract["model"], "gpt-6.1-terra")
-        self.assertEqual(p.contract, publisher.digest(files[publisher.CONTRACT_PATH]))
+        self.assertEqual(p.contract, publisher.digest(contract_bytes))
+        self.assertEqual(p.contract, original.after[publisher.CONTRACT_PATH])
+        self.assertEqual(p.after[publisher.BRIDGE], publisher.digest((publisher.ROOT / publisher.BRIDGE).read_bytes()))
         for field in ("trading_authority", "model_price_authority", "browser_dispatch_authority"):
             self.assertIs(contract[field], False)
         fixture = publisher.smoke_fixture(p)
@@ -79,6 +89,7 @@ class PublicationScopeTests(unittest.TestCase):
         self.assertEqual(fixture.count("gpt-6.1-terra"), 3)
         for path in (publisher.SERVICE, publisher.LLM, "agent/native_prompt_composition.py"):
             self.assertIn(p.after[path], fixture)
+            self.assertIn(original.after[path], publisher.smoke_fixture(original))
         self.assertIn("gpt-5-mini", publisher.smoke_fixture(publisher.DISCUSSION_STRUCTURE))
 
     def test_terra_refuses_legacy_oci_contract_label(self):
@@ -224,9 +235,13 @@ class PublicationScopeTests(unittest.TestCase):
             publisher.inherited(base, candidate, revision)
 
     def test_invalid_parent_fails_before_build_smoke_and_push(self):
-        record = {"Id": "sha256:" + "0" * 64, "RepoDigests": [publisher.BASE]}
+        p = publisher.TERRA
+        # The previous publication workflow expected the pre-Terra contract.
+        # A valid image and revision with that obsolete label must be refused.
+        record = {"Id": p.parent_id, "RepoDigests": [p.base]}
         with patch.dict(publisher.os.environ, {"GITHUB_SHA": "1" * 40}), \
-                patch.object(publisher, "inspect", return_value={**record, "Config": {"Labels": {}},
+                patch.object(publisher, "inspect", return_value={**record, "Config": {
+                    "Labels": {**publisher.LABELS, publisher.LOCK: p.parent_revision}},
                     "Os": "linux", "Architecture": "amd64"}), \
                 patch.object(publisher, "registry_config", return_value="sha256:"+"1"*64), \
                 patch.object(publisher, "docker") as docker:

@@ -256,6 +256,39 @@ class LLMTests(unittest.TestCase):
         self.assertEqual(result.action,"CLARIFY")
         self.assertEqual(result.question,"Mohon lengkapi keputusan saat ini?")
 
+    def test_ranked_review_keeps_full_history_and_does_not_ask_for_a_setup_after_hold(self):
+        held = ('ADAUSDT masih harus menunggu retest. Tidak ada limit yang valid.\n'
+                '{"COIN":"ADAUSDT","ARAH":"HOLD","ENTRY":null,"TP":null,"SL":null}')
+        history = [{"role": "user", "content": json.dumps([
+            {"role": "user", "text": "Analisa ADAUSDT dengan chart dan CSV."},
+            {"role": "assistant", "text": "CSV belum terbaca."},
+            {"role": "user", "text": "Saya sertakan ulang data yang kurang."},
+            {"role": "assistant", "text": "Data terbaca. HOLD karena RR."},
+            {"role": "user", "text": "Adakah alternatif limit yang layak sekarang?"},
+        ])}]
+        for action, question in [
+            ('HOLD', ''),
+            ('CLARIFY', 'Bagian data mana yang belum dapat diverifikasi?'),
+        ]:
+            # Supply actual transport decisions. No local rule may turn a question into a HOLD.
+            result = self.model(dict(action=action, symbols=[], question=question)).plan(
+                history, held, phase='ANALYSIS', jakarta_day='2026-12-13')
+            self.assertEqual((result.action, result.question), (action, question))
+            payload = self.calls[-1]
+            self.assertEqual(payload['input'][:-1], history)
+            self.assertTrue(payload['input'][-1]['content'].endswith(held))
+            fields = payload['text']['format']['schema']['properties']
+            self.assertEqual(fields['action']['enum'], ['CLARIFY', 'HOLD', 'COMPLETE'])
+            self.assertIn('Kosongkan question untuk HOLD', fields['question']['description'])
+            self.assertIn('Jangan mengusulkan atau menyalin angka harga', fields['question']['description'])
+            self.assertNotIn('Minta RISK REWARD', fields['question']['description'])
+            self.assertIn('Jika masalah data sudah teratasi', payload['instructions'])
+            self.assertIn('setelah ditanya alternatif Neurobro tetap HOLD', payload['instructions'])
+            self.assertIn('SL di area sapuan sebelum invalidasi', payload['instructions'])
+        self.assertEqual(len(self.calls), 2)
+        compose = dialogue_schema('COMPOSE_ANALYSIS', 'Analisa ADAUSDT')
+        self.assertIn('Minta RISK REWARD', compose['properties']['question']['description'])
+
     def test_actual_analysis_payload_distinguishes_clear_market_hold_from_completion(self):
         reply=(Path(__file__).parent/'fixtures/neurobro_doge_clear_hold_20261105.txt').read_text()
         answer=self.model({'action':'HOLD','symbols':['DOGEUSDT'],'question':''}).plan(
