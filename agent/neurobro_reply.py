@@ -61,9 +61,12 @@ _ENTRY_CONFIRMATION_ONLY = re.compile(
     r'(?:menentukan|mengonfirmasi|menetapkan)\s+entry(?:\s+saat\s+ini)?(?=[ \t]*(?:[.!]|$))', re.I)
 # A live chart includes the running candle. Its capture time can differ
 # slightly from the last closed CSV candle even when both files are readable.
+_CHART_AND_CSV = (
+    r'(?:(?:screenshot|chart)\s+dan\s+(?:kedua\s+)?csv|'
+    r'csv\s+dan\s+(?:kedua\s+)?(?:screenshot|chart))')
 _READABLE_CAPTURE_TIME = re.compile(
     r'((?:^|(?<=[.!?;\n]))[ \t]*(?:(?:kedua|dua|semua)\s+)?'
-    r'(?:screenshot|chart)\s+dan\s+(?:kedua\s+)?csv\s+(?:sudah\s+)?terbaca'
+    + _CHART_AND_CSV + r'\s+(?:sudah\s+)?terbaca'
     r'\s*,?\s+(?:tetapi|tapi|namun)\s+(?:waktunya|waktu\s+pengambilan(?:nya)?)\s+)'
     r'(?:sedikit\s+berbeda|berbeda\s+sedikit)(?=[ \t]*:\s*(?:csv|chart|screenshot|candle)\b)', re.I)
 _CAPTURE_CONFLICT = re.compile(
@@ -80,7 +83,7 @@ _LIVE_QUOTE_COMPARISON = re.compile(
 _READABLE_ANALYSIS_INPUT = re.compile(
     r'\b(?:(?:keempat|semua|seluruh)\s+)?lampiran(?:\s+(?:baru|terbaru|ini|saat\s+ini))?'
     r'\s+(?:(?:sudah|kini|sekarang|dapat|bisa)\s+)*terbaca\b'
-    r'|\bchart\s+dan\s+(?:kedua\s+)?csv\s+(?:(?:sudah|kini|sekarang|dapat|bisa)\s+)*terbaca\b'
+    r'|\b' + _CHART_AND_CSV + r'\s+(?:(?:sudah|kini|sekarang|dapat|bisa)\s+)*terbaca\b'
     r'|' + _NO_UNREADABLE_PART,
     re.I)
 _ANALYSIS_INPUT_NONCOMPLAINTS = tuple(re.compile(p, re.I) for p in (
@@ -94,12 +97,16 @@ _ANALYSIS_INPUT_NONCOMPLAINTS = tuple(re.compile(p, re.I) for p in (
     # A live price/closed CSV difference does not imply a data error.
     r'\bclose\s+csv\s+tidak\s+dengan\s+sendirinya\s+menandakan\s+data\s+salah\b',
     # "No discrepancy is visible" is the opposite of file unreadability.
+    # Keep the subject intact so that a separate file defect still blocks.
+    r'(?:^|(?<=[;,.!]))\s*(?:tidak|tak)\s+(?:terlihat|tampak)\s+'
+    r'(?:adanya\s+)?(?:kesalahan|masalah)\s+format(?=[ \t]*(?:[.!;]|$))',
     r'\btidak\s+terlihat\s+ketidakcocokan\s+ohlc\b',
     r'\bscreenshot\s+dapat\s+diambil\s+pada\s+momen\s+berbeda\b',
 ))
 _CURRENT_INPUT_EXCEPTION = re.compile(
     r'\bkecuali\s+(?:(?:kedua|salah\s+satu|file|berkas)\s+)*'
     r'(?:csv|chart|screenshot|gambar|lampiran)\b'
+    r'|\bchart\s+(?:(?:15m|1h|yang\s+dikirim)\s+)?salah\b'
     r'|\b(?:csv|chart|screenshot|gambar|lampiran)\b[^.!?\n]{0,40}'
     r'\b(?:tidak|belum|tak)\s+(?:(?:dapat|bisa)\s+)?(?:dibaca|divalidasi|dicocokkan)\b',
     re.I)
@@ -153,7 +160,7 @@ def _technical_analysis_text(text, *, hold=False):
         # absent files. Keep every other clause subject to the same checks.
         text = _ENTRY_CONFIRMATION_ONLY.sub(' ', text)
     if hold and _READABLE_ANALYSIS_INPUT.search(text):
-        if _CURRENT_INPUT_EXCEPTION.search(text):
+        if _CURRENT_INPUT_EXCEPTION.search(text) or _CAPTURE_CONFLICT.search(text):
             return True
         for pattern in _ANALYSIS_INPUT_NONCOMPLAINTS:
             text = pattern.sub(' ', text)
