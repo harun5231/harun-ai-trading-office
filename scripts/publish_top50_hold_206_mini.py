@@ -101,12 +101,23 @@ TERRA_V1 = Publication(
 )
 # Published by 48983664689, installed by 48983842784. Only the analysis
 # instructions and the service's exact client hash change in this layer.
-TERRA = Publication(
+TERRA_V2 = Publication(
     "TOP50_DIALOGUE_TERRA_V2", "dialogue-top50-terra",
     "sha256:1dc6fadc31605869c5806870e8547f368a92929ff6740a22da0f93506a10735d",
     "8e613bd5a7605375f87b58bcd49cd811bf838f33",
-    TERRA_V1.after, {**TERRA_V1.after, SERVICE: runtime.SOURCE_SHA256, LLM: runtime.MODEL_SOURCE_SHA256},
+    TERRA_V1.after, {**TERRA_V1.after,
+                     SERVICE: "be0bbae617ec14d74cf0347bcaf3a442e4f9c97ab4bec797bd119a0ef84c0357",
+                     LLM: "4d30ee325b897f8613e0f9e9dfd34d29742e0f03501fb24eb05a0b89f238e9e6"},
     dict(model="gpt-6.1-terra", parent_activation_run=48983842784),
+    contract=TERRA_CONTRACT,
+)
+# The deployed parent is the Terra HOLD release from publication 49052440203.
+TERRA = Publication(
+    "TOP50_DIALOGUE_TERRA_V3", "dialogue-top50-terra",
+    "sha256:32fc527258c2cb5e178e1763af8dd4bab0ad6ab11763b86dd48b177e18976d82",
+    "e8ea3b84eda7c76c6fcfda2d88b29ad8e4fc3657",
+    TERRA_V2.after, {**TERRA_V2.after, SERVICE: runtime.SOURCE_SHA256, LLM: runtime.MODEL_SOURCE_SHA256},
+    dict(model="gpt-6.1-terra", parent_activation_run=49052658714),
     contract=TERRA_CONTRACT,
 )
 
@@ -261,7 +272,7 @@ def smoke_fixture(publication):
     for old, new in standard.items():
         need(fixture.count(old) == 1, "OFFLINE_SMOKE_HASH_PROFILE_MISMATCH")
         fixture = fixture.replace(old, new)
-    if publication is TERRA or publication is TERRA_V1:
+    if publication in (TERRA_V1, TERRA_V2, TERRA):
         need(fixture.count("gpt-5-mini") == 3, "OFFLINE_SMOKE_MODEL_PROFILE_MISMATCH")
         fixture = fixture.replace("gpt-5-mini", publication.evidence["model"])
     return fixture
