@@ -80,6 +80,24 @@ _LIVE_QUOTE_COMPARISON = re.compile(
     r'\s+(?:yang\s+)?(?:masih\s+)?berjalan[.!])\s+'
     r'(?:jadi\s+)?harga\s+csv\s+terakhir\s+tidak\s+sepenuhnya\s+cocok\s+'
     r'dengan\s+harga\s+(?:pada|di)\s+(?:screenshot|chart)(?=[ \t]*(?:[.!]|$))', re.I)
+# A nearby file name does not make the file the subject of every predicate.
+# Limit the exception to an explicit first-person time correction or an
+# explicit denial of a closed-bar discrepancy explained by live movement.
+_HOLD_ATTRIBUTION = re.compile(
+    r'(\b(?:saya|kami|aku)\s+(?:sebelumnya\s+)?)(salah)'
+    r'(?=\s+(?:membaca|menafsirkan)\s+(?:waktu|jam)\s+'
+    r'(?:akhir|tutup|penutupan)(?:nya)?\b)'
+    r'|(\b(?:perubahan|pergerakan)\s+(?:intrabar|candle\s+(?:yang\s+)?(?:masih\s+)?berjalan)'
+    r'\s*[,;:–—-]\s*)(bukan)(?=\s+(?:ketidakcocokan|ketidaksesuaian|perbedaan)'
+    r'\s+(?:pada|di)\s+(?:candle|bar)\s+(?:yang\s+)?(?:sudah\s+)?tertutup\b)', re.I)
+
+
+def _mask_attribution(match):
+    # Preserve the file subject, clause boundaries and every other complaint.
+    marker = match[2] or match[4]
+    return match[0][:-len(marker)] + ' ' * len(marker)
+
+
 _READABLE_ANALYSIS_INPUT = re.compile(
     r'\b(?:(?:keempat|semua|seluruh)\s+)?lampiran(?:\s+(?:baru|terbaru|ini|saat\s+ini))?'
     r'\s+(?:(?:sudah|kini|sekarang|dapat|bisa)\s+)*terbaca\b'
@@ -156,6 +174,11 @@ def _technical_analysis_text(text, *, hold=False):
             if _CURRENT_INPUT_EXCEPTION.search(text) or _CAPTURE_CONFLICT.search(timing_text):
                 return True
             text = timing_text
+        attributed, count = _HOLD_ATTRIBUTION.subn(_mask_attribution, text)
+        if count:
+            if _CURRENT_INPUT_EXCEPTION.search(text) or _CAPTURE_CONFLICT.search(text):
+                return True
+            text = attributed
         # Lack of a market entry signal in the CSV alone is distinct from
         # absent files. Keep every other clause subject to the same checks.
         text = _ENTRY_CONFIRMATION_ONLY.sub(' ', text)

@@ -36,6 +36,12 @@ FORMAT = ('HOLD - jangan kejar entry di tengah volatilitas. '
           'sementara screenshot menampilkan candle 17:30 berjalan.')
 
 
+CORRECTION = ('Penilaian sebelumnya keliru: candle 1H terakhir memang sudah ada di CSV, '
+              'tetapi saya salah membaca waktu akhirnya. Keputusan tetap HOLD.')
+INTRABAR = ('Angka screenshot itu perubahan intrabar, bukan ketidakcocokan pada candle tertutup. '
+            'Keputusan tetap HOLD - belum ada konfirmasi penutupan candle yang konsisten untuk setup.')
+
+
 class CaptureTimeTests(unittest.TestCase):
     def test_readable_files_and_absence_of_format_errors(self):
         for text in (FORMAT, FORMAT.replace('CSV dan chart', 'chart dan CSV'),
@@ -95,8 +101,36 @@ class CaptureTimeTests(unittest.TestCase):
             with self.assertRaises(parser.ReplyIncomplete):
                 parser.parse_reply_for_payload(text, payload('ATUSDT'))
 
+    def test_attribution_does_not_waive_other_complaints(self):
+        for note in (CORRECTION, INTRABAR, CORRECTION + ' ' + INTRABAR,
+                     CORRECTION.replace('saya salah', 'kami salah'),
+                     INTRABAR.replace('perubahan intrabar', 'pergerakan candle berjalan')):
+            with self.subTest(note=note):
+                reply = note + hold('RIVERUSDT')
+                self.assertEqual(parser.parse_reply_for_payload(reply, payload('RIVERUSDT'))['side'], 'HOLD')
+                self.assertTrue(parser.analysis_input_unreadable(reply))
+                self.assertFalse(parser.analysis_input_unreadable(reply, readable_hold_caveats=True))
+                for complaint in ('Chart 15m salah.', 'CSV 1H tidak cocok dengan chart.',
+                                  'CSV belum terbaca.', 'CSV salah.', 'Screenshot berbeda simbol.',
+                                  'Lampiran belum lengkap.', 'Kecuali CSV 1H.'):
+                    with self.subTest(complaint=complaint):
+                        with self.assertRaisesRegex(parser.ReplyIncomplete, 'NEUROBRO_INPUT_UNREADABLE'):
+                            parser.parse_reply_for_payload(note + ' ' + complaint + hold('RIVERUSDT'), payload('RIVERUSDT'))
+                for side, tp, sl in [('LONG', 12, 9), ('SHORT', 8, 11)]:
+                    signal = dict(COIN='RIVERUSDT', ARAH=side, ENTRY=10, TP=tp, SL=sl)
+                    with self.assertRaisesRegex(parser.ReplyIncomplete, 'NEUROBRO_INPUT_UNREADABLE'):
+                        parser.parse_reply_for_payload(note + json.dumps(signal), payload('RIVERUSDT'))
+        for note in (CORRECTION.replace('saya salah membaca', 'CSV salah mencatat'),
+                     CORRECTION.replace('saya salah membaca', 'waktunya salah, periksa'),
+                     INTRABAR.replace('bukan ketidakcocokan', 'bukan data yang benar'),
+                     INTRABAR.replace('bukan ketidakcocokan', 'bukan hanya ketidakcocokan'),
+                     INTRABAR.replace('intrabar,', 'intrabar salah,'),
+                     INTRABAR.replace('tertutup.', 'tertutup, tetapi CSV 1H salah.')):
+            with self.subTest(note=note):
+                self.assertTrue(parser.analysis_input_unreadable(note+hold('RIVERUSDT'), readable_hold_caveats=True))
+
     def test_real_hook_stops_after_reviewed_hold(self):
-        for explanation in (MARKET + QUOTES, FORMAT):
+        for explanation in (MARKET + QUOTES, FORMAT, CORRECTION, INTRABAR):
             with self.subTest(explanation=explanation):
                 self.check_reviewed_hold(explanation)
 
