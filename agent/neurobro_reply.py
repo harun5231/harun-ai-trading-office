@@ -59,6 +59,16 @@ _NO_UNREADABLE_PART = (
 _ENTRY_CONFIRMATION_ONLY = re.compile(
     r'(?:^|(?<=[;.!?\n]))[ \t]*(?:level\s+dari\s+)?csv(?:\s+(?:15m|1h))?\s+saja\s+(?:belum|tidak)\s+cukup\s+untuk\s+'
     r'(?:menentukan|mengonfirmasi|menetapkan)\s+entry(?:\s+saat\s+ini)?(?=[ \t]*(?:[.!]|$))', re.I)
+# A live chart includes the running candle. Its capture time can differ
+# slightly from the last closed CSV candle even when both files are readable.
+_READABLE_CAPTURE_TIME = re.compile(
+    r'((?:^|(?<=[.!?;\n]))[ \t]*(?:(?:kedua|dua|semua)\s+)?'
+    r'(?:screenshot|chart)\s+dan\s+(?:kedua\s+)?csv\s+(?:sudah\s+)?terbaca'
+    r'\s*,?\s+(?:tetapi|tapi|namun)\s+(?:waktunya|waktu\s+pengambilan(?:nya)?)\s+)'
+    r'(?:sedikit\s+berbeda|berbeda\s+sedikit)(?=[ \t]*:\s*(?:csv|chart|screenshot|candle)\b)', re.I)
+_CAPTURE_CONFLICT = re.compile(
+    r'\b(?:csv|chart|screenshot|gambar|lampiran|data|simbol|waktu)\b[^.!?\n]{0,60}'
+    r'\b(?:tidak|belum|tak)\s+(?:sepenuhnya\s+)?(?:cocok|sesuai|selaras|sinkron|konsisten)\b', re.I)
 _READABLE_ANALYSIS_INPUT = re.compile(
     r'\b(?:(?:keempat|semua|seluruh)\s+)?lampiran(?:\s+(?:baru|terbaru|ini|saat\s+ini))?'
     r'\s+(?:(?:sudah|kini|sekarang|dapat|bisa)\s+)*terbaca\b'
@@ -123,6 +133,13 @@ def _analysis_hold_summary(value):
 
 def _technical_analysis_text(text, *, hold=False):
     if hold:
+        # Preserve the subjects for any separate complaint. This local
+        # classification never edits the reply, its digest or a trade setup.
+        timing_text, notes = _READABLE_CAPTURE_TIME.subn(r'\1', text)
+        if notes:
+            if _CURRENT_INPUT_EXCEPTION.search(text) or _CAPTURE_CONFLICT.search(text):
+                return True
+            text = timing_text
         # Lack of a market entry signal in the CSV alone is distinct from
         # absent files. Keep every other clause subject to the same checks.
         text = _ENTRY_CONFIRMATION_ONLY.sub(' ', text)
