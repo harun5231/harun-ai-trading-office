@@ -54,6 +54,12 @@ def _rank(db, cycle, operation, *, pending, outcome=OUTCOME):
     _assert(anchor is not None)
     anchor = dict(anchor)
     context = json.loads(anchor["data"]).get("top50_day")
+    if isinstance(context, dict) and "completed_rounds" in context:
+        from .top50_screening import _round_view
+        selected = _round_view(context, cycle["id"])
+        # Archived outcomes can be verified, never resumed as live grants.
+        _assert(not pending or selected is context)
+        context = selected
     _assert(type(context) is dict and context.get("mode") == MODE and type(context.get("bindings")) is dict
              and type(context.get("outcomes")) is dict and type(context.get("next_idx")) is int
              and 0 <= context["next_idx"] <= WIDTH
