@@ -20,14 +20,16 @@ BASE_SHA256 = '4700ad77d5e7d05857d3eb1bc8f14c5d3cb3731e36fbbec80025a378b9c42ca7'
 UTC_PATCH = 'b06fdf08abee9feeedc686f5ef5b25aa717ea03f'
 UTC_SOURCE_SHA256 = '8ff6f3d25a4dc72c644b101205620196b4f6c202b0e32af947fbd1cc948fbcde'
 V5_SOURCE_SHA256 = 'de20014917614a913b24a61b13ad1dcdb2eac6b74d92806d972f5c31c10c86aa'
-SOURCE_SHA256 = '472714228ad9382311bd1e746a65c7ff6c4c3f5e6d3459d74a006a45d0113df7'
-CANONICAL_SERVICE_SHA256 = 'd27b94060d577bec6dd145efe50cef54ec008479a9eabc942eeff304323e7985'
+TERRA_V3_MODEL_SHA256 = '3ee5526790acc13a8ebf6129bf4476921a48b9b27a1a4727ba938148948135ab'
+TERRA_V3_SERVICE_SHA256 = '472714228ad9382311bd1e746a65c7ff6c4c3f5e6d3459d74a006a45d0113df7'
+SOURCE_SHA256 = '066700c28e2943bb638dfc57f4697c7ec444b65ebd45fdce716ded501d58b041'
+CANONICAL_SERVICE_SHA256 = '5bbff6fbd5bf28b94c4cb27f8570509e31a638494b96248e0bece3657863b569'
 PROMPT_SOURCE_SHA256 = '419ce2902b2c10bece30182a4347ce749e2f386bcd13f273de110baa603186aa'
 GENERATED = Path('deploy/.mini-dialogue-runtime/agent/dialogue_service.py')
 GENERATED_LLM = Path('deploy/.mini-dialogue-runtime/agent/llm.py')
 GENERATED_STATUS = Path('deploy/.mini-dialogue-runtime/agent/native_status_bridge.py')
 GENERATED_PROMPT = Path('deploy/.mini-dialogue-runtime/agent/native_prompt_composition.py')
-MODEL_SOURCE_SHA256 = '3ee5526790acc13a8ebf6129bf4476921a48b9b27a1a4727ba938148948135ab'
+MODEL_SOURCE_SHA256 = '078c133ab8c52d2895df394ded87ad85049b882bdf85c77eabf8b620e3272d7b'
 # Preserve the source-verified V5 preimage; apply new grammar only after V6 derivation.
 V5_DISCUSSION_SOURCE = 'def _without_discussion_structure(question):\n    """Ignore proven list labels and explicit RR notation, never price levels."""\n    blocks=re.split(r\'(\\n[ \\t]*\\n)\',question)\n    for index in range(0,len(blocks),2):\n        block=blocks[index]\n        labels=list(re.finditer(r\'(?m)(^|[,;:\\n])[ \\t]*([1-9]\\d?)\\)[ \\t]+(?=[^\\W\\d_])\',block))\n        if len(labels)<2 or [int(item.group(2)) for item in labels]!=list(range(1,len(labels)+1)):\n            continue\n        first=labels[0];intro=block[:first.start()]\n        introduced=(first.start()==0 or first.group(1)==\':\'\n            and re.search(r\'\\b(?:output|jawaban|ringkasan|format|poin|langkah|syarat|kriteria|evaluasi|rincian)\\b\',intro,re.I)\n            and not re.search(r\'\\b(?:ENTRY|SL|TP|harga|price)\\s*$\',intro,re.I))\n        if introduced:\n            for item in reversed(labels):\n                start,end=item.span(2);block=block[:start]+block[end:]\n            blocks[index]=block\n    question=\'\'.join(blocks)\n    ratio=r\'1\\s*:\\s*[1-9]\\d{0,2}(?!\\d|[.,]\\d)\'\n    series=ratio+r\'(?:\\s*/\\s*\'+ratio+r\')*\'\n    question=re.sub(r\'(?i)(\\b(?:RISK\\s*REWARD|R\\s*:\\s*R|RR)\\s*\'\n        r\'(?:(?:minimal|minimum|target|sebesar|adalah)\\s*)?)(\'+series+r\')\',r\'\\1\',question)\n    question=re.sub(r\'(?i)(\\b(?:rekomendasi\\s+)?TP\\s*\\(\\s*\'\n        r\'(?:boleh|RR|R\\s*:\\s*R|RISK\\s*REWARD)\\s+)(\'+series+r\')(\\s*\\))\',r\'\\1\\3\',question)\n    return question'
 V5_DISCUSSION_SHA256 = 'bc9c9b2ca6921eef2bd7f99244fe72b9858943f2eb4c5c6899eb2f69bfb7c7fa'
@@ -113,7 +115,15 @@ def apply_purpose_policy(raw,root=ROOT):
         and node.name == '_archive_compose_request']
     if len(helpers)!=1 or sha256(V5_DISCUSSION_SOURCE.encode())!=V5_DISCUSSION_SHA256:
         raise ValueError('MINI_DISCUSSION_STRUCTURE_SOURCE_UNVERIFIED')
-    helper='\n\n\n'.join([*(ast.get_source_segment(current,node) for node in helpers),V5_DISCUSSION_SOURCE])
+    # Reconstruct the pinned V5 preimage before projecting the new archive guard.
+    archive=ast.get_source_segment(current,helpers[0])
+    archive=archive.replace(
+        "        need(OpenAIDialogue.quota_archive_matches(memory,'delegated-model:'+original['request_id'],\n"
+        "                operation_id,original['phase'],request_hash),'DIALOGUE_OPERATION_ID_MISMATCH')\n",'',1)
+    archive=archive.replace('        memo={key:value',
+        "        need(operation_id=='delegated-model:'+original['request_id'],'DIALOGUE_OPERATION_ID_MISMATCH')\n"
+        "        memo={key:value",1)
+    helper='\n\n\n'.join([archive,V5_DISCUSSION_SOURCE])
     source=source.replace('def validate_question_sources(',helper+'\n\n\ndef validate_question_sources(',1)
     source=source.replace('_without_sourced_utc_times(question,request))',
         '_without_discussion_structure(_without_sourced_utc_times(question,request)))',1)
@@ -244,10 +254,47 @@ def apply_context_privacy_policy(raw,root=ROOT):
     return apply_reviewed_analysis_guards(source, current).encode()
 
 
+def build_terra_v3_source(root=ROOT):
+    """Verify the exact installed service from which the V4 layer is derived."""
+    source=apply_context_privacy_policy(build_v5_source(root),root).decode()
+    source=source.replace('def known_compose_response(self,request,operation=None):',
+                          'def known_compose_response(self,request):',1)
+    source=source.replace("operation=operation or 'delegated-model:'","operation='delegated-model:'",1)
+    raw=source.replace(MODEL_SOURCE_SHA256,TERRA_V3_MODEL_SHA256,1).encode()
+    if sha256(raw)!=TERRA_V3_SERVICE_SHA256:
+        raise ValueError('MINI_TERRA_V3_PREIMAGE_CHANGED')
+    return raw
+
+
+def apply_quota_recovery(raw,reviewed):
+    """Project only the quota-aware caller, archive and known-response lookup."""
+    if sha256(raw)!=TERRA_V3_SERVICE_SHA256 or sha256(reviewed.encode())!=CANONICAL_SERVICE_SHA256:
+        raise ValueError('MINI_TERRA_QUOTA_PARENT_CHANGED')
+    def body(text,name):
+        nodes=[node for node in ast.walk(ast.parse(text)) if isinstance(node,ast.FunctionDef) and node.name==name]
+        if len(nodes)!=1:raise ValueError('MINI_TERRA_QUOTA_METHOD_UNVERIFIED')
+        return ast.get_source_segment(text,nodes[0])
+    source=raw.decode()
+    for name in ('_archive_compose_request','known_compose_response'):
+        projected=body(reviewed,name).replace('self.backend!=MINI_BACKEND or ','',1)
+        source=source.replace(body(source,name),projected,1)
+    process=body(reviewed,'process')
+    start="            operation_id = 'delegated-model:' + request['request_id']\n"
+    stop='            if recovered is not None:\n'
+    if process.count(start)!=1 or process.count(stop)!=1:
+        raise ValueError('MINI_TERRA_QUOTA_PROCESS_UNVERIFIED')
+    caller=process[process.index(start):process.index(stop)].replace('self.backend == MINI_BACKEND and ','',1)
+    old=start+'            recovered=self.known_compose_response(request)\n'
+    if source.count(old)!=1 or source.count(TERRA_V3_MODEL_SHA256)!=1 or 'self.backend' in caller:
+        raise ValueError('MINI_TERRA_QUOTA_TARGET_UNVERIFIED')
+    source=source.replace(old,caller,1).replace(TERRA_V3_MODEL_SHA256,MODEL_SOURCE_SHA256,1)
+    return source.encode()
+
+
 def build_source(root=ROOT):
-    raw=apply_context_privacy_policy(build_v5_source(root),root)
+    raw=apply_quota_recovery(build_terra_v3_source(root),(Path(root)/'agent/dialogue_service.py').read_text())
     if sha256(raw)!=SOURCE_SHA256:
-        raise ValueError('MINI_V6_DERIVED_SOURCE_CHANGED')
+        raise ValueError('MINI_TERRA_QUOTA_DERIVED_SOURCE_CHANGED')
     compile(raw,'retained-mini-dialogue-service.py','exec')
     return raw
 

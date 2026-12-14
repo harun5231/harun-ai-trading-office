@@ -185,9 +185,10 @@ def _archive_compose_request(memory, operation_id, request, observed_at):
     try:
         original=decode_json(canonical(request).encode())
         validate_request(original,now=observed_at)
-        need(operation_id=='delegated-model:'+original['request_id'],'DIALOGUE_OPERATION_ID_MISMATCH')
         memo={key:value for key,value in original.items() if key!='deadline_epoch'}
         request_hash=hashlib.sha256(canonical(memo).encode()).hexdigest()
+        need(OpenAIDialogue.quota_archive_matches(memory,'delegated-model:'+original['request_id'],
+                operation_id,original['phase'],request_hash),'DIALOGUE_OPERATION_ID_MISMATCH')
         key='dialogue-compose-request-v1:'+operation_id
         with memory.transaction():
             row=memory.db.execute('SELECT kind,request_hash,state FROM operations WHERE operation_id=?',
@@ -414,7 +415,7 @@ def compose_recovery_payload(request,history,max_output_tokens):
     """Reconstruct only the source-pinned existing COMPOSE input; never dispatch."""
     from .llm import INSTRUCTIONS,COMPOSE_TASK_HEADER,dialogue_schema,MAX_MODEL_INPUT_BYTES
     need(hashlib.sha256(Path(__file__).with_name('llm.py').read_bytes()).hexdigest()
-        =='3ee5526790acc13a8ebf6129bf4476921a48b9b27a1a4727ba938148948135ab',
+        =='078c133ab8c52d2895df394ded87ad85049b882bdf85c77eabf8b620e3272d7b',
         'DIALOGUE_OPERATION_UNKNOWN')
     need(request['phase'] in {'COMPOSE_ANALYSIS','COMPOSE_PENDING_REVIEW'}and type(history)is list
         and len(history)<=12 and all(type(row)is dict and set(row)=={'role','content'}
@@ -826,11 +827,11 @@ class DialogueEngine:
             return 'AVAILABLE' if self.model.runtime_ready() else 'INVALID'
         return key_state(self.key_file)
 
-    def known_compose_response(self,request):
+    def known_compose_response(self,request,operation=None):
         """Read a proven paid response under its original ID; preserve UNKNOWN."""
         if self.backend!=MINI_BACKEND or request['phase']not in {'COMPOSE_ANALYSIS','COMPOSE_PENDING_REVIEW'}:
             return None
-        operation='delegated-model:'+request['request_id'];archive_key='dialogue-compose-request-v1:'+operation
+        operation=operation or 'delegated-model:'+request['request_id'];archive_key='dialogue-compose-request-v1:'+operation
         audit_key='dialogue-compose-response-recovery-v1:'+operation
         def bound(value):need(value,'DIALOGUE_OPERATION_UNKNOWN')
         try:
@@ -1228,7 +1229,16 @@ class DialogueEngine:
                 else 'DIALOGUE_MODEL_KEY_MISSING' if state == 'MISSING'
                 else 'DIALOGUE_MODEL_KEY_UNAVAILABLE')
             operation_id = 'delegated-model:' + request['request_id']
-            recovered=self.known_compose_response(request)
+            if (self.backend == MINI_BACKEND and isinstance(self.model,OpenAIDialogue)
+                    and request['phase'] in ('ANALYSIS','COMPOSE_ANALYSIS')):
+                memo_hash=hashlib.sha256(canonical(dialogue_operation_memo(request)).encode()).hexdigest()
+                try:
+                    operation_id=self.model.quota_operation(operation_id,request['phase'],memo_hash)
+                except NotSent:
+                    raise DialogueError('DIALOGUE_MODEL_NOT_SENT') from None
+                except Exception:
+                    raise DialogueError('DIALOGUE_OPERATION_UNKNOWN') from None
+            recovered=self.known_compose_response(request,operation_id)
             if recovered is not None:
                 need(not self.stopping.is_set() and self.configuration_ready(),'DIALOGUE_UNAVAILABLE')
                 validate_request(request,now=self.clock())
@@ -1282,6 +1292,8 @@ class DialogueEngine:
                         arguments['source_facts'] = request['source_facts']
                     if self.backend == HERMES_BACKEND:
                         self.model.bind_request(request)
+                    if isinstance(self.model,OpenAIDialogue):
+                        self.model.bind_operation(current_id,request['phase'])
                     decision = self.model.plan(history, request['reply'], **arguments)
                 finally:
                     self.model.transport = original_transport

@@ -419,6 +419,100 @@ class OpenAIDialogue:
             raise NotSent('DIALOGUE_MODEL_PURPOSE_NOT_ALLOWED')
         self._operation_context = {'operation_id':operation_id,'phase':phase}
 
+    @staticmethod
+    def quota_child(link):
+        raw = json.dumps(link,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+        return 'delegated-model:'+hashlib.sha256(raw).hexdigest()
+
+    @staticmethod
+    def quota_archive_matches(memory, root, target, phase, request_hash):
+        """Only an admitted retry of this same memo can archive a child draft."""
+        current = root
+        visited = set()
+        while current != target:
+            if current in visited:
+                return False
+            visited.add(current)
+            link = memory.get('dialogue-quota-retry-v1:'+current)
+            if (type(link) is not dict or link.get('kind') != 'TERRA_QUOTA_RETRY_V1'
+                    or (link.get('root'),link.get('parent'),link.get('phase'),link.get('request_hash'))
+                    != (root,current,phase,request_hash)):
+                return False
+            current = OpenAIDialogue.quota_child(link)
+        return True
+
+    def _quota_receipts(self, operation, phase, updated):
+        """Require one unambiguous provider 429, never silence or a local timeout."""
+        def exact(family):
+            prefix = 'dialogue-model-api-'+family+':'
+            rows = self.memory.db.execute(
+                "SELECT key,value FROM metadata WHERE key GLOB ? AND json_valid(value) "
+                "AND json_extract(value,'$.operation_id')=? LIMIT 2",(prefix+'*',operation)).fetchall()
+            if len(rows) != 1:
+                raise NotSent('MODEL_QUOTA_RECEIPT_UNVERIFIED')
+            key, raw = rows[0]
+            item = json.loads(raw)
+            packed = json.dumps(item,sort_keys=True,allow_nan=False,
+                separators=None if family=='dispatch' else (',',':')).encode()
+            if (key != prefix+hashlib.sha256(packed).hexdigest() or item.get('schema_version') != 1
+                    or item.get('authority') != 'OPENAI_API_OBSERVATION' or item.get('phase') != phase
+                    or item.get('model') != self.model or item.get('operation_id') != operation):
+                raise NotSent('MODEL_QUOTA_RECEIPT_UNVERIFIED')
+            return key, item
+
+        dispatch_key, dispatch = exact('dispatch')
+        result_key, result = exact('result')
+        if (dispatch.get('stage') != 'DISPATCH_INTENT' or result.get('dispatch_key') != dispatch_key
+                or not re.fullmatch('[a-f0-9]{64}',dispatch.get('request_payload_sha256',''))
+                or result.get('stage') != 'PROVIDER_RESPONSE' or result.get('http_status') != 429
+                or result.get('request_sent') is not True or result.get('provider_response_received') is not True
+                or result.get('usage') is not None or 'provider_response_id' in result
+                or not 0 < dispatch['observed_at'] <= result['observed_at'] <= updated):
+            raise NotSent('MODEL_QUOTA_RECEIPT_UNVERIFIED')
+        return dispatch_key, result_key
+
+    def quota_operation(self, root, phase, request_hash):
+        """Resolve a memo through immutable, explicitly rejected provider attempts.
+
+        Memory.operation owns the single STARTED claim and the eventual cache.
+        The public browser request, transcript and reply ID never change.
+        """
+        if (phase not in ('ANALYSIS','COMPOSE_ANALYSIS') or self.model != 'gpt-6.1-terra'
+                or not re.fullmatch(r'delegated-model:[a-f0-9]{64}',root)
+                or not re.fullmatch('[a-f0-9]{64}',request_hash)):
+            return root
+        operation = root
+        seen = set()
+        with self.memory.transaction():
+            while operation not in seen:
+                seen.add(operation)
+                row = self.memory.db.execute(
+                    "SELECT kind,request_hash,state,result,updated_at FROM operations WHERE operation_id=?",
+                    (operation,)).fetchone()
+                if row is None:
+                    # No new memo should acquire a durable negative merely for
+                    # observing another request's still-active cooldown.
+                    self._check_http_cooldown()
+                    return operation
+                if row[:3] != ('DELEGATED_MODEL_DIALOGUE',request_hash,'DONE'):
+                    return operation
+                outcome = json.loads(row[3])
+                if (not isinstance(outcome,dict) or set(outcome) != {'_agent_not_sent'}
+                        or outcome['_agent_not_sent'] not in ('MODEL_RATE_LIMITED','MODEL_INSUFFICIENT_QUOTA')):
+                    return operation
+                dispatch, result = self._quota_receipts(operation,phase,row[4])
+                link = dict(kind='TERRA_QUOTA_RETRY_V1',parent=operation,root=root,phase=phase,
+                            request_hash=request_hash,dispatch_key=dispatch,result_key=result)
+                key = 'dialogue-quota-retry-v1:'+operation
+                previous = self.memory.get(key)
+                if previous is None:
+                    self._check_http_cooldown()
+                    self.memory.put(key,link)
+                elif previous != link:
+                    raise NotSent('MODEL_QUOTA_RECEIPT_UNVERIFIED')
+                operation = self.quota_child(link)
+        raise NotSent('MODEL_QUOTA_RECEIPT_UNVERIFIED')
+
     def _api_dispatch(self, payload, context):
         # Reservations are conservative limits, not billed usage. This records
         # write-ahead dispatch intent; wire delivery/cost are not yet known.
