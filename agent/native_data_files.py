@@ -28,17 +28,11 @@ FINAL_JSON_REQUEST_ENDING = (
 TOP50_OWNER_PROMPT_SHA256 = "c56acdf2816e9aced208b7d29ab636b95389db7be00a1bf6abe9122e598aa231"
 
 def _owner_top50(payload):
-    context = payload.get('context')
-    if not isinstance(context, dict):
-        return False
-    symbol, operation, prompt = context.get('symbol'), payload.get('operation'), payload.get('prompt')
-    return (type(symbol) is type(operation) is type(prompt) is str
-        and re.fullmatch(r'[A-Z0-9]{2,24}USDT', symbol)
-        and operation.endswith(':analysis-v9:' + symbol)
-        and hashlib.sha256(prompt.replace(symbol,'[COIN]').encode()).hexdigest()==TOP50_OWNER_PROMPT_SHA256)
+    from .neurobro_reply import _is_top50_analysis
+    return _is_top50_analysis(payload)
 
 
-def final_json_prompt(payload, rendered):
+def final_json_prompt(payload, rendered, *, entry_sl_followup=False):
     """Add the public phase contract only at a NEW rendered-send boundary.
 
     Do not call this while reading an old render receipt. The legacy native
@@ -75,6 +69,17 @@ def final_json_prompt(payload, rendered):
         if fields == {'symbol', 'order_ref', 'decision'}:
             contract = ('Untuk coin/order ini, pilih satu KEPUTUSAN TAHAN atau BATALKAN. Format: '
                 + json.dumps({'COIN': symbol, 'KEPUTUSAN': 'TAHAN/BATALKAN'}, separators=(',', ':')) + '.')
+        elif entry_sl_followup:
+            # The native formatter sees only the clarification, not the original
+            # template. Replace just its deterministic legacy summary.
+            old_summary = compact_summary(payload)
+            if rendered.endswith(old_summary):
+                rendered = rendered[:-len(old_summary)] + 'Acuan percakapan: ' + payload['marker']
+            contract = ('Isi arah LONG/SHORT dan harga aktualmu: '
+                + json.dumps({'COIN': symbol, 'ARAH': 'LONG/SHORT', 'ENTRY': 'harga',
+                    'SL': 'harga'}, separators=(',', ':'))
+                + '. Jika HOLD: ' + json.dumps({'COIN': symbol, 'ARAH': 'HOLD',
+                    'ENTRY': None, 'SL': None}, separators=(',', ':')) + '.')
         else:
             contract = ('Isi arah LONG/SHORT dan harga aktualmu: '
                 + json.dumps({'COIN': symbol, 'ARAH': 'LONG/SHORT', 'ENTRY': 'harga',
@@ -174,6 +179,9 @@ def compact_summary(payload):
     marker = payload.get('marker')
     _need(type(marker) is str and marker and '\n' not in marker)
     required = payload.get('output_schema', {}).get('required', [])
+    from .neurobro_reply import entry_sl_analysis
+    if {'symbol', 'side'} <= set(required) and entry_sl_analysis(payload):
+        return 'Acuan percakapan: ' + marker
     if set(required) == {'symbols'}:
         summary = 'Akhiri dengan daftar COIN yang dipilih sesuai jumlah permintaan, beserta alasan singkat.'
     elif set(required) == {'symbol', 'order_ref', 'decision'}:

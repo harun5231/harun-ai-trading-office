@@ -15,7 +15,31 @@ MODE = 'TOP50_V1'
 EPOCHS_PER_ROUND = 3
 VALIDATED = frozenset(('READY_FOR_EXECUTION', 'EXECUTION_BLOCKED', 'ENTRY_PENDING',
                        'POSITION_PROTECTED', 'PROTECTION_INCOMPLETE', 'CLOSED'))
-PROMPT = Path(__file__).with_name('top50_analysis_prompt.txt').read_text(encoding='utf8').strip()
+# Keep exact historical text available for already sealed native requests.
+LEGACY_PROMPT = Path(__file__).with_name('top50_analysis_prompt.txt').read_text(encoding='utf8').strip()
+PROMPT = """Aku berikan data chart realtime pada coin [COIN] di Binance Futures, 2 timeframe 1 jam dan 15 menit. Silahkan analisa dengan akurat dan profitable. Aku mau entry di timeframe 15 menit untuk scalping.
+
+Tentukan!
+
+LONG, SHORT, atau HOLD
+
+ENTRY
+
+Tentukan SL di luar titik invalidasi struktur pasar. Perhitungkan swing high/low, likuiditas, volatilitas, wick, dan false breakout. Hindari area yang mudah tersapu wick. Jelaskan alasan ENTRY dan letak SL secara singkat.
+
+[COIN] — Binance Futures USDT Perpetual. Lampiran: chart asli 1H/15M dan CSV masing-masing 200 candle tertutup. Jika bahan belum terbaca, sebutkan bagian yang perlu diperbaiki.
+
+Neurobro tentukan keputusan akhir: COIN, LONG/SHORT/HOLD, ENTRY, SL.
+
+Isi arah LONG/SHORT dan harga aktualmu:
+
+{"COIN":"[COIN]","ARAH":"LONG/SHORT","ENTRY":"harga","SL":"harga"}
+
+Jika HOLD:
+
+{"COIN":"[COIN]","ARAH":"HOLD","ENTRY":null,"SL":null}
+
+Setelah penjelasanmu, akhiri jawaban dengan satu JSON final sesuai format yang diminta."""
 
 
 def prompt(symbol):

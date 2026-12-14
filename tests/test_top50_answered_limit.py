@@ -9,7 +9,7 @@ from agent.ranked_market_hold import answered_limit_hold
 from tests import test_native_browser_hook as browser, test_top50_release as ranked
 from worker import analysis_response_recovery as recovery
 from worker.neuroapi import SETUP_SCHEMA_V4
-from worker.top50_screening import prompt
+from worker.top50_screening import LEGACY_PROMPT, prompt
 
 PRIOR = 'Neurobro, konfirmasi lagi kemungkinan LIMIT ENTRY 15m untuk EDENUSDT dengan RISK REWARD minimal 1:2.'
 REPEAT = 'Tolong nilai kemungkinan LIMIT ENTRY pada EDENUSDT yang memenuhi RISK REWARD minimal 1:2.'
@@ -53,7 +53,8 @@ class AnsweredLimitTests(unittest.TestCase):
     def test_browser_allows_first_limit_question_then_stops_before_next_upload(self):
         case = browser.NativeFreshFollowupTests()
         case.harness()
-        case.value.update(operation=ranked.OP, prompt=prompt('BTCUSDT'), output_schema=SETUP_SCHEMA_V4)
+        case.value.update(operation=ranked.OP, prompt=LEGACY_PROMPT.replace('[COIN]', 'BTCUSDT'),
+                          output_schema=SETUP_SCHEMA_V4)
         case.bridge.initial = 'HOLD karena RR pada harga saat ini belum sesuai. BTCUSDT'
         case.bridge.final = btc(ANSWER)
         original = case.bridge._turns

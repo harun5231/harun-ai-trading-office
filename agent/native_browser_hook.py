@@ -44,6 +44,21 @@ FINAL_SETUP_JSON_REQUEST = (
     'ARAH LONG/SHORT/HOLD; untuk HOLD harga null.')
 
 
+_ENTRY_SL_REVIEW = (
+    'Mohon pertegas keputusan saat ini untuk coin yang sedang dibahas. '
+    'Untuk setup aktif, jelaskan ENTRY dan SL di luar sapuan wick berdasarkan invalidasi struktur.')
+_TARGET_QUESTION = re.compile(
+    r'\b(?:tp\d*|take[\s_-]*profit|target(?:\s+(?:profit|harga))?|r\s*[:/]?\s*r|'
+    r'risk[\s/_-]*reward|reward[\s/_-]*risk|rasio\s+(?:imbalan|risiko)|\d+\s*r)\b'
+    r'|\b1\s*:\s*\d+\b', re.I)
+
+
+def _entry_sl_question(question):
+    # Replayed drafts remain immutable. A target-only clarification cannot
+    # authorize a setup or impose a ratio on the analyst.
+    return _ENTRY_SL_REVIEW if _TARGET_QUESTION.search(question) else question
+
+
 def _same_text(left, right):
     return (type(left) is str and type(right) is str
             and left.replace('\r\n', '\n').strip() == right.replace('\r\n', '\n').strip())
@@ -270,6 +285,8 @@ class DelegatedDOMBridge:
         payload_digest = _digest(payload)
         from .native_data_files import _owner_top50
         review_top50 = _owner_top50(payload)
+        from .neurobro_reply import entry_sl_analysis
+        entry_sl = entry_sl_analysis(payload)
         from .native_evaluation_protocol import is_evaluation_schema
         historical = is_evaluation_schema(payload.get('output_schema'))
         evaluation = None
@@ -483,7 +500,9 @@ class DelegatedDOMBridge:
                 unknown()
             followup_payload = copy.deepcopy(payload)
             followup_payload['context'], followup_payload['prompt'] = fresh['context'], question
-            rendered = final_json_prompt(followup_payload, self.native.user_prompt(followup_payload))
+            rendered = self.native.user_prompt(followup_payload)
+            rendered = (final_json_prompt(followup_payload, rendered, entry_sl_followup=True)
+                if entry_sl else final_json_prompt(followup_payload, rendered))
             _require_web_prompt(rendered)
             if (type(rendered) is not str or not rendered.startswith(question)
                     or len(rendered.encode()) > 384*1024
@@ -716,6 +735,10 @@ class DelegatedDOMBridge:
                     from .native_analysis_receipt import refuse_reviewed_no_progress
                     def render_prior(question):
                         from .native_analysis_receipt import question_was_answered
+                        if entry_sl:
+                            followup = dict(payload, prompt=_entry_sl_question(question), context=active_context)
+                            return final_json_prompt(followup, self.native.user_prompt(followup),
+                                entry_sl_followup=True)
                         rendered=(question if phase=='SCREENING' else
                             self.native.user_prompt(dict(payload,prompt=question,context=active_context)))
                         # Old already-sent questions keep their exact text. A
@@ -963,6 +986,8 @@ class DelegatedDOMBridge:
                             'dalam bentuk COIN: simbol USDT Perpetual.')
             if phase == 'SCREENING':
                 question = final_json_prompt(payload, question)
+            if entry_sl and phase == 'ANALYSIS':
+                question = _entry_sl_question(question)
             if (review_top50 and generic_attachment_question(question)
                     and any(generic_attachment_question(row.get('text')) for row in observed_turns[2::2])):
                 # Formatting, markers or refreshed file receipts cannot make

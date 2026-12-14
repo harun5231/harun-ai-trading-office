@@ -50,7 +50,7 @@ class Signal:
     symbol: str
     side: str
     entry: Decimal
-    tp: Decimal
+    tp: Decimal | None
     sl: Decimal
     quantity: Decimal | None = None
 
@@ -293,7 +293,7 @@ def _tp_normalization(signal,tp,rules):
         exit_slippage_rate=format(EXIT_SLIPPAGE_RATE,'f'),taker_fee_rate=format(rules.taker_fee_rate,'f'))
 
 
-def _validate_normalized_signal(signal,rules,*,check_fresh=True,require_original_rr=True):
+def _validate_normalized_signal(signal,rules,*,check_fresh=True,require_original_rr=True,allow_entry_sl=False):
     if type(rules.observed_at) not in (int,float) or not math.isfinite(rules.observed_at) or rules.observed_at<0:
         raise Review('INVALID_RULES')
     if check_fresh and not 0<=time.time()-rules.observed_at<=300:raise Review('NEEDS_REVIEW: filter pasar kedaluwarsa')
@@ -302,10 +302,13 @@ def _validate_normalized_signal(signal,rules,*,check_fresh=True,require_original
     if any(not isinstance(value,D) or not value.is_finite() or value<0 for value in (rules.min_price,rules.max_price)) or rules.min_price>rules.max_price:
         raise Review('INVALID_RULES')
     if signal.side not in ('LONG','SHORT') or not re.fullmatch(r'[A-Z0-9]{2,18}USDT',signal.symbol):raise Review('INVALID_SIDE')
-    for value in (signal.entry,signal.tp,signal.sl):number(value)
-    if not (signal.sl<signal.entry<signal.tp if signal.side=='LONG' else signal.tp<signal.entry<signal.sl):raise Review('INVALID_ENTRY_TP_SL')
-    distance=abs(Fraction(signal.entry)-Fraction(signal.sl))
-    if require_original_rr and abs(Fraction(signal.tp)-Fraction(signal.entry))<2*distance:raise Review('RISK_REWARD_BELOW_2')
+    for value in (signal.entry,signal.sl):number(value)
+    if not (signal.sl<signal.entry if signal.side=='LONG' else signal.entry<signal.sl):raise Review('INVALID_ENTRY_TP_SL')
+    if signal.tp is not None or require_original_rr or not allow_entry_sl:
+        number(signal.tp)
+        if not (signal.entry<signal.tp if signal.side=='LONG' else signal.tp<signal.entry):raise Review('INVALID_ENTRY_TP_SL')
+        distance=abs(Fraction(signal.entry)-Fraction(signal.sl))
+        if require_original_rr and abs(Fraction(signal.tp)-Fraction(signal.entry))<2*distance:raise Review('RISK_REWARD_BELOW_2')
     # The original model TP is retained for audit; only entry/SL execute directly.
     for price in (signal.entry,signal.sl):
         if not rules.min_price<=price<=rules.max_price or (Fraction(price)/Fraction(rules.tick)).denominator!=1:

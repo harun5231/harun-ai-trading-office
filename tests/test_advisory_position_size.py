@@ -138,7 +138,10 @@ class PrivateRiskPromptContractTests(unittest.TestCase):
             description = schema['properties']['question']['description']
             self.assertIn('Jangan ungkap anggaran risiko pribadi', description)
             self.assertIn('meminta quantity/ukuran posisi', description)
-            self.assertIn('RISK REWARD 1:2', description)
+            if phase == 'ANALYSIS':
+                self.assertNotIn('RISK REWARD 1:2', description)
+            else:
+                self.assertIn('RISK REWARD 1:2', description)  # Historical generic compose.
 
     def test_unsafe_old_render_receipt_stays_readable_but_fresh_draft_cannot_reach_web(self):
         with tempfile.TemporaryDirectory() as directory:

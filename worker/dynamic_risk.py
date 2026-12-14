@@ -482,7 +482,7 @@ def plan(signal, rules, risk_target, *, check_fresh=True):
     _need(isinstance(rules, DynamicRules), 'INVALID_RULES_SCHEMA')
     rules = replace(rules, dynamic_cost_evidence=copy.deepcopy(rules.dynamic_cost_evidence),
         leverage_brackets=copy.deepcopy(rules.leverage_brackets))
-    _validate_normalized_signal(signal, rules, check_fresh=check_fresh, require_original_rr=False)
+    _validate_normalized_signal(signal, rules, check_fresh=check_fresh, require_original_rr=False, allow_entry_sl=True)
     target = validated_risk_target(risk_target)
     quantity = maximum_quantity(signal.entry, signal.sl, signal.side, rules, target,
         symbol=signal.symbol, check_fresh=check_fresh)
@@ -500,8 +500,10 @@ def plan(signal, rules, risk_target, *, check_fresh=True):
     _need(values['gross_reward'] >= price_target, 'NO_LEGAL_PRICE_PNL_2R_TP')
     selected_leverage, leverage = leverage_for(q*e, rules, signal.symbol, check_fresh=check_fresh)
     difference = values['gross_reward']-price_target
+    proposal = None if signal.tp is None else format(signal.tp, 'f')
+    proposal_rr = None if proposal is None else str(_ratio_decimal(abs(F(signal.tp)-e)/abs(e-s)))
     return dict(symbol=signal.symbol, side=signal.side, entry=format(signal.entry, 'f'),
-        sl=format(signal.sl, 'f'), tp=_exact_text(tp), neurobro_tp=format(signal.tp, 'f'),
+        sl=format(signal.sl, 'f'), tp=_exact_text(tp), neurobro_tp=proposal,
         execution_tp=_exact_text(tp), quantity=format(quantity, 'f'), execution_quantity=format(quantity, 'f'),
         margin_mode='CROSS', leverage=selected_leverage, order_type='LIMIT', mode='ORDER_INTENT',
         risk_target_usdt=format(target, 'f'), rules_checked_at=rules.observed_at,
@@ -514,8 +516,8 @@ def plan(signal, rules, risk_target, *, check_fresh=True):
         leverage_evidence=leverage,
         tp_normalization=dict(version=POLICY_VERSION, source='OWNER_AUTHORIZED_RISK_MANAGER',
             model_entry=format(signal.entry, 'f'), model_sl=format(signal.sl, 'f'),
-            model_tp=format(signal.tp, 'f'), execution_tp=_exact_text(tp),
-            model_gross_rr=str(_ratio_decimal(abs(F(signal.tp)-e)/abs(e-s))),
+            model_tp=proposal, execution_tp=_exact_text(tp),
+            model_gross_rr=proposal_rr,
             nominal_risk_target_usdt=format(target, 'f'), actual_sl_total_risk_usdt=_exact_text(values['total']),
             target_price_pnl_usdt=_exact_text(price_target),
             price_pnl_target_difference_usdt=_exact_text(difference),
@@ -536,8 +538,11 @@ def validate(plan_value, rules, *, check_fresh=False):
         else:
             raise Review('INVALID_COST_MODEL')
         original = plan_value['tp_normalization']
+        proposal = original['model_tp']
+        if proposal is not None or builder is _legacy_plan:
+            proposal = number(proposal)
         signal = Signal(plan_value['symbol'], plan_value['side'], number(original['model_entry']),
-            number(original['model_tp']), number(original['model_sl']))
+            proposal, number(original['model_sl']))
         expected = builder(signal, rules, plan_value['risk_target_usdt'], check_fresh=check_fresh)
         for key, value in expected.items():
             _need(key in plan_value and plan_value[key] == value, 'ORDER_COSTS_CHANGED')

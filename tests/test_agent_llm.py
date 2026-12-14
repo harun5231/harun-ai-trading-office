@@ -289,10 +289,10 @@ class LLMTests(unittest.TestCase):
         compose = dialogue_schema('COMPOSE_ANALYSIS', 'Analisa ADAUSDT')
         self.assertIn('Minta RISK REWARD', compose['properties']['question']['description'])
 
-    def test_analysis_treats_tp_as_an_analyst_recommendation_not_a_negotiation(self):
+    def test_analysis_needs_no_tp_and_does_not_debate_voluntary_targets(self):
         for action, tp, question in (
             ('COMPLETE', '"108"', ''),
-            ('CLARIFY', 'null', 'Berapa satu rekomendasi TP final untuk setup tersebut?'),
+            ('COMPLETE', 'null', ''),
         ):
             with self.subTest(action=action):
                 reply = ('SL di bawah swing low dan area sapuan.\n'
@@ -303,14 +303,14 @@ class LLMTests(unittest.TestCase):
                 payload = self.calls[-1]
                 self.assertTrue(payload['input'][-1]['content'].endswith(reply))
                 instructions = ' '.join(payload['instructions'].split())
-                self.assertIn('tanyakan TP hanya jika nilainya hilang atau ambigu', instructions)
-                self.assertIn('Perbedaan RR rekomendasi TP saja tidak membuka diskusi baru', instructions)
+                self.assertNotIn('tanyakan TP', instructions)
+                self.assertIn('TP dan RR tidak diperlukan', instructions)
                 self.assertIn('SL di area sapuan sebelum invalidasi', instructions)
                 self.assertIn('permintaan JSON final sesuai fase', instructions)
                 self.assertNotIn('Risk Manager', instructions)
                 self.assertNotIn('menormalkan TP', instructions)
                 fields = payload['text']['format']['schema']['properties']
-                self.assertIn('Jangan meminta revisi TP', fields['question']['description'])
+                self.assertIn('Jangan meminta target', fields['question']['description'])
                 self.assertNotIn('Risk Manager', fields['question']['description'])
         self.assertEqual(len(self.calls), 2)
 
@@ -333,8 +333,8 @@ class LLMTests(unittest.TestCase):
         self.assertIn('COMPLETE hanya untuk keputusan aktif',instructions)
         self.assertIn('anggap masalah data sebagai HOLD pasar',instructions)
         for rule in ('wajib verifikasi kemungkinan entry di harga lain', 'SL pada titik invalidasi struktur',
-                'swing high/low, volatilitas', 'area sapuan likuiditas', 'memperlebar SL, atau menjauhkan TP',
-                'COIN, ARAH, ENTRY, TP dan SL', 'Jangan mengulang hal yang sudah dijawab atau memaksa transaksi'):
+                'swing high/low, volatilitas', 'area sapuan likuiditas', 'memperlebar SL secara sembarang',
+                'COIN, ARAH, ENTRY dan SL', 'Jangan mengulang hal yang sudah dijawab atau memaksa transaksi'):
             self.assertIn(rule,instructions)
         self.assertEqual(self.calls[-1]['text']['format']['schema']['properties']['action']['enum'],['CLARIFY','HOLD','COMPLETE'])
         # This analysis clarification does not change the agreed screening prompt.
