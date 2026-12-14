@@ -58,7 +58,7 @@ class PublicationScopeTests(unittest.TestCase):
                          candidate_path: publisher.digest(publisher.discussion_structure_inputs()[candidate_path])})
         self.assertEqual(publication.after[candidate_path], publisher.TERRA_V1.before[candidate_path])
 
-    def test_terra_inherits_deployed_model_and_contract_and_changes_only_the_pinned_client(self):
+    def test_terra_inherits_deployed_model_and_contract_and_overlays_quota_recovery(self):
         original, deployed, p = publisher.TERRA_V1, publisher.TERRA_V2, publisher.TERRA
         self.assertEqual(original.parent_id, "sha256:36257872f68b81d92d4af116f5b4b266fbc413e5469a10f1053fd4465dc0f9d3")
         self.assertEqual(original.parent_revision, "06273d79cf03c93a82d49ee95d151a23a4eec9ef")
@@ -67,17 +67,30 @@ class PublicationScopeTests(unittest.TestCase):
         self.assertEqual(deployed.parent_revision, "8e613bd5a7605375f87b58bcd49cd811bf838f33")
         self.assertEqual(deployed.evidence, dict(model="gpt-6.1-terra", parent_activation_run=48983842784))
         self.assertEqual(deployed.before, original.after)
-        self.assertEqual(p.name, "TOP50_DIALOGUE_TERRA_V3")
-        self.assertEqual(p.parent_id, "sha256:32fc527258c2cb5e178e1763af8dd4bab0ad6ab11763b86dd48b177e18976d82")
-        self.assertEqual(p.parent_revision, "e8ea3b84eda7c76c6fcfda2d88b29ad8e4fc3657")
-        self.assertEqual(p.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49052658714))
-        self.assertEqual(p.before, deployed.after)
+        tp = publisher.TERRA_V3
+        self.assertEqual(tp.name, "TOP50_DIALOGUE_TERRA_V3")
+        self.assertEqual(tp.parent_id, "sha256:32fc527258c2cb5e178e1763af8dd4bab0ad6ab11763b86dd48b177e18976d82")
+        self.assertEqual(tp.parent_revision, "e8ea3b84eda7c76c6fcfda2d88b29ad8e4fc3657")
+        self.assertEqual(tp.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49052658714))
+        self.assertEqual(tp.before, deployed.after)
+        self.assertEqual(tp.after[publisher.SERVICE], "472714228ad9382311bd1e746a65c7ff6c4c3f5e6d3459d74a006a45d0113df7")
+        self.assertEqual(tp.after[publisher.LLM], "3ee5526790acc13a8ebf6129bf4476921a48b9b27a1a4727ba938148948135ab")
+        self.assertEqual(p.name, "TOP50_DIALOGUE_TERRA_V4")
+        self.assertEqual(p.parent_id, "sha256:d7d00355315b12ef441671f83634c62c06e61891d897450a21cac8145622078d")
+        self.assertEqual(p.parent_revision, "6868f2aefb3d0278016bcd81b74f75452e3999bf")
+        self.assertEqual(p.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49057728323))
+        self.assertEqual(p.before, tp.after)
         files = publisher.terra_inputs()
         self.assertEqual(set(files), {publisher.SERVICE, publisher.LLM})
         self.assertEqual(p.after, {**p.before, **{path: publisher.digest(raw) for path, raw in files.items()}})
         self.assertTrue(all(p.before[path] != p.after[path] for path in files))
         self.assertEqual(files[publisher.SERVICE], standard.build_source())
-        old_service = files[publisher.SERVICE].replace(p.after[publisher.LLM].encode(), p.before[publisher.LLM].encode())
+        old_service = standard.build_terra_v3_source()
+        self.assertEqual(publisher.digest(old_service), tp.after[publisher.SERVICE])
+        old_service = old_service.replace(tp.after[publisher.LLM].encode(), tp.before[publisher.LLM].encode())
+        self.assertEqual(files[publisher.SERVICE].count(p.after[publisher.LLM].encode()), 1)
+        self.assertEqual(files[publisher.SERVICE].count(b"self.model.bind_operation(current_id,request['phase'])"), 2)
+        self.assertIn(b'.quota_operation(', files[publisher.SERVICE])
         self.assertEqual(publisher.digest(old_service), deployed.after[publisher.SERVICE])
         self.assertEqual(p.after["agent/native_prompt_composition.py"],
                          publisher.DISCUSSION_STRUCTURE.after["agent/native_prompt_composition.py"])
@@ -96,6 +109,7 @@ class PublicationScopeTests(unittest.TestCase):
             self.assertIn(p.after[path], fixture)
             self.assertIn(original.after[path], publisher.smoke_fixture(original))
             self.assertIn(deployed.after[path], publisher.smoke_fixture(deployed))
+            self.assertIn(tp.after[path], publisher.smoke_fixture(tp))
         self.assertIn("gpt-5-mini", publisher.smoke_fixture(publisher.DISCUSSION_STRUCTURE))
 
     def test_terra_refuses_legacy_oci_contract_label(self):
