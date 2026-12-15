@@ -436,6 +436,72 @@ class SentRoomCompletionObservationTests(unittest.TestCase):
         self.assertEqual((self.c.raw.fresh_calls,self.c.raw.clicks),(0,0))
         self.assertFalse(result['operation_completed'])
 
+    def long_room(self):
+        # The selected chat initially shows only 30 of the 250 bound rows.
+        # Loading the rest outlasts the initial five-second history window.
+        from types import SimpleNamespace
+        raw = self.c.raw
+        full = copy.deepcopy(raw.messages[:6])
+        for i in range(122):
+            full.extend([dict(role='user', text='Earlier request '+str(i), attachments=[]),
+                         dict(role='assistant', text='Earlier answer '+str(i), id='pair-'+str(i), complete=True)])
+        raw.messages = copy.deepcopy(full)
+        with self.c.room.store.open() as db:
+            db.execute('UPDATE daily_rooms SET anchors=?', (json.dumps(identities(raw._turns())),))
+        self.before = self.row()
+        self.c.room.history.rooms = [('Analisis RUNE', copy.deepcopy(full[-30:]))]
+        loads = [full[-120:], full]
+        scrolls = []
+        def evaluate_all(script, request):
+            if request['action'] == 'observe':
+                return dict(available=True, message_count=len(raw.messages))
+            scrolls.append(raw.clock())
+            if loads:
+                raw.messages = copy.deepcopy(loads.pop(0))
+                raw.wait(3000)
+            return dict(scrolled=True)
+        raw.page.locator = lambda _: SimpleNamespace(evaluate_all=evaluate_all)
+        return raw, scrolls
+
+    def test_absence_after_older_pages_settles_on_full_history_without_another_scroll(self):
+        raw, scrolls = self.long_room()
+        result = self.invoke()
+        proof = result['observation']
+        self.assertEqual(result['error_count'], 0, proof['errors'])
+        self.assertTrue(proof['history_restored'])
+        self.assertEqual(proof['analysis_history_absence']['rows_count'], 250)
+        self.assertEqual(proof['analysis_history_absence']['marker_mentions'], 0)
+        self.assertEqual(proof['stable_snapshot_reads'], 4)
+        self.assertGreaterEqual(raw.clock(), 11)
+        self.assertEqual(len(scrolls), 2)
+        self.assertEqual((raw.fresh_calls, raw.clicks), (0, 0))
+        self.assertEqual(self.row(), self.before)
+        self.assertNotIn('output', result)
+
+    def test_late_marker_during_full_history_settle_prevents_absence(self):
+        raw, _ = self.long_room()
+        def add_marker(ms):
+            raw.wait(ms)
+            if len(raw.messages) == 250 and self.payload['marker'] not in raw.messages[-1]['text']:
+                raw.messages[-1]['text'] += ' ' + self.payload['marker']
+        raw.page.wait_for_timeout = add_marker
+        result = self.invoke()
+        self.assertNotIn('analysis_history_absence', result['observation'])
+        self.assertEqual(self.row(), self.before)
+        self.assertEqual((raw.fresh_calls, raw.clicks), (0, 0))
+
+    def test_challenge_during_full_history_settle_cannot_authorize_absence(self):
+        raw, _ = self.long_room()
+        def challenge(ms):
+            raw.wait(ms)
+            if len(raw.messages) == 250:
+                self.c.status = 'CHALLENGE_REQUIRED'
+        raw.page.wait_for_timeout = challenge
+        result = self.invoke()
+        self.assertNotIn('analysis_history_absence', result['observation'])
+        self.assertEqual(self.row(), self.before)
+        self.assertEqual((raw.fresh_calls, raw.clicks), (0, 0))
+
     def test_sent_analysis_absence_is_bound_to_a_completed_same_room_search(self):
         self.c.raw.messages = self.c.raw.messages[:6]
         self.c.room.history.rooms = [('Analisis RUNE', copy.deepcopy(self.c.raw.messages))]

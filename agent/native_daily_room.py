@@ -26,6 +26,7 @@ from .native_human_gate_status import HumanGateObservationUnavailable, _page_url
 
 
 JOURNAL_NAME = 'neurobro-daily-rooms.sqlite3'
+_SETTLE_FULL_HISTORY = object()
 
 
 class DailyRoomUnavailable(ValueError):
@@ -664,6 +665,15 @@ class DailyRoom:
                         if target is not None:
                             options['target'] = target
                         restored = self.restore_older(rows, anchors, binding, state, **options)
+                        if restored is _SETTLE_FULL_HISTORY:
+                            # The first short window and its timer predate the
+                            # older rows. Require a fresh settling window using
+                            # the same gate, target, identity and outer deadline.
+                            started_wait = self.bridge.clock()
+                            until = self.bridge._until(5)
+                            complete_window = until >= started_wait + 5
+                            previous, stable, target_state = None, 0, None
+                            continue
                         if restored is not None:
                             observed_rows = restored
                             disposition = 'RESTORED_OLDER'
@@ -857,9 +867,18 @@ class DailyRoom:
                 if status == 'CONNECTED':
                     current = self.full_turns()
                     if self.matches(current, anchors, binding, state, archive_root=self.store.root,
-                            prefix_identity=prefix_identity or(self.day,self.room_id)) and (
-                            target is None or target(current) is True):
-                        return current
+                            prefix_identity=prefix_identity or(self.day,self.room_id)):
+                        result = target(current) if target is not None else True
+                        if result is True:
+                            return current
+                        # False means the selected, owned history is complete
+                        # but the requested turn is absent. Stop scrolling;
+                        # restore() must re-read before it can return any rows.
+                        if (result is False and state == 'BOUND' and anchors
+                                and len(current) >= len(anchors)
+                                and current[-1].get('role') == 'assistant'
+                                and current[-1].get('complete') is True):
+                            return _SETTLE_FULL_HISTORY
                     if (len(current) > previous_count and current[-1].get('role') == 'assistant'
                             and current[-1].get('complete') is True):
                         rows = current
