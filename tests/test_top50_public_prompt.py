@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from agent import native_pending_protocol as pending
-from agent.native_browser_hook import _store_new_composed_prompt
+from agent.native_browser_hook import _render_web_prompt, _store_new_composed_prompt
 from agent.native_chart_prompt import install
 from agent.native_daily_room import DailyRoom
 from agent.native_data_files import (CONTEXT_SEPARATOR, FINAL_JSON_REQUEST_ENDING, SCHEMA_SEPARATOR,
@@ -21,7 +21,7 @@ from agent.neurobro_reply import (analysis_prompt_bound, archived_analysis_promp
 from tests.test_agent_closed_candles_200 import NOW, native_context_200
 from tests.test_native_pending_protocol import INTENT, OPERATION
 from worker.neuroapi import SETUP_SCHEMA_V4
-from worker.top50_screening import prompt
+from worker.top50_screening import ADVISORY_CSV_PROMPT, prompt
 
 
 def sha(text):
@@ -71,6 +71,8 @@ class PublicRankedPromptTests(unittest.TestCase):
             self.assertIn('Boleh sertakan TP sebagai rekomendasi jika tersedia.', text)
             self.assertNotRegex(text, r'(?i)Acuan|Referensi percakapan|HARUN_|1:2|Risk Manager')
             self.assertIn('Waktu data: ', text)
+            self.assertIn('Lampiran: chart asli 1H/15M.', text)
+            self.assertNotIn('CSV', text.upper())
             self.assertTrue(text.endswith(FINAL_JSON_REQUEST_ENDING))
             self.assertTrue(analysis_prompt_bound(original, text))
             self.assertTrue(archived_analysis_prompt(text, operation=original['operation']))
@@ -92,6 +94,18 @@ class PublicRankedPromptTests(unittest.TestCase):
             self.assertTrue(DailyRoom.matches([dict(role='user', text=text)], [], binding, 'BOUND'))
             self.assertFalse(DailyRoom.matches([dict(role='user', text=other_text)], [], binding, 'BOUND'))
 
+    def test_prior_public_template_stays_bound_only_to_its_original_payload(self):
+        value = request()
+        original = dict(value, prompt=ADVISORY_CSV_PROMPT.replace('[COIN]', 'OUSDT'))
+        archived = public_analysis_prompt(original)
+        current = public_analysis_prompt(value)
+        self.assertIn('CSV masing-masing 200 candle tertutup', archived)
+        self.assertTrue(archived_analysis_prompt(archived, operation=value['operation']))
+        self.assertTrue(analysis_prompt_bound(original, archived))
+        self.assertFalse(analysis_prompt_bound(value, archived))
+        self.assertFalse(analysis_prompt_bound(original, current))
+        self.assertFalse(archived_analysis_prompt(current.replace('15M.', '5M.')))
+
     def test_clarification_has_no_reference_or_ratio_and_retains_json_contract(self):
         with TemporaryDirectory() as directory:
             native = cache(Path(directory)).native
@@ -102,11 +116,40 @@ class PublicRankedPromptTests(unittest.TestCase):
             followup = final(value)
             self.assertTrue(followup.startswith(value['prompt']))
             self.assertTrue(followup.endswith(FINAL_JSON_REQUEST_ENDING))
+            self.assertIn('Lampiran: chart asli 1H/15M.', followup)
+            self.assertNotIn('CSV', followup.upper())
             self.assertIn('"COIN":"OUSDT","ARAH":"LONG/SHORT","ENTRY":"harga","SL":"harga"', followup)
             self.assertNotRegex(followup, r'(?i)Acuan|HARUN_|1:2|Risk Manager|RISK REWARD')
             for extra in ('Acuan percakapan: 123', 'HARUN_123', 'RR 1:2'):
                 with self.assertRaises(ValueError):
                     final(dict(value, prompt=value['prompt'] + ' ' + extra))
+
+    def test_prior_csv_request_cannot_authorize_new_send_or_pending_draft(self):
+        with TemporaryDirectory() as directory:
+            value = request()
+            old = dict(value, prompt=ADVISORY_CSV_PROMPT.replace('[COIN]', 'OUSDT'))
+            saved = cache(Path(directory))
+            archived = _store_new_composed_prompt(saved, old, old['prompt'], 'e' * 64)
+            self.assertTrue(analysis_prompt_bound(old, archived))
+            self.assertEqual(saved.native.user_prompt(old), archived)
+            with self.assertRaisesRegex(ValueError, 'NATIVE_WEB_PROMPT_POLICY_REFUSED'):
+                _render_web_prompt(saved.native, old)
+            pending_body = request(review=True)
+            new = _store_new_composed_prompt(saved, pending_body, 'Apakah csv sudah ada?', 'd' * 64)
+            self.assertNotIn('CSV', new.upper())
+            self.assertIn('Gunakan hanya chart 1H dan 15M', new)
+            self.assertTrue(dated_pending_prompt(new, pending_body))
+            self.assertEqual(_render_web_prompt(saved.native, pending_body), new)
+
+    def test_new_terra_instructions_and_sealed_advisory_recovery(self):
+        from agent.llm import OpenAIDialogue
+        existing = ADVISORY_CSV_PROMPT.replace('[COIN]', 'OUSDT')
+        self.assertEqual(sha(OpenAIDialogue.instructions('COMPOSE_ANALYSIS', existing)),
+            '80afb115dd880b64a51125af6e0df9f97ac84d2423b2c8c299f040050603ea10')
+        for phase in ('COMPOSE_ANALYSIS', 'ANALYSIS'):
+            instructions = OpenAIDialogue.instructions(phase, prompt('OUSDT'))
+            self.assertNotIn('CSV', instructions.upper())
+            self.assertIn('dua chart Binance Futures USDT 1H dan 15M', instructions)
 
     def test_one_letter_base_has_exact_closed_candle_files_and_advisory_tp(self):
         body = request()
@@ -135,6 +178,10 @@ class PublicRankedPromptTests(unittest.TestCase):
             first = cache(root)
             public = _store_new_composed_prompt(first, pending_body, pending_body['prompt'], 'e' * 64)
             self.assertTrue(dated_pending_prompt(public, pending_body))
+            self.assertIn('Lampiran: chart asli 1H/15M.', public)
+            self.assertNotIn('CSV', public.upper())
+            historical = public.replace('1H/15M.', '1H/15M dan CSV masing-masing 200 candle tertutup.')
+            self.assertTrue(dated_pending_prompt(historical, pending_body))
             self.assertFalse(dated_pending_prompt(public, request(review=True, now=NOW+1)))
             self.assertIn('"COIN":"OUSDT","KEPUTUSAN":"TAHAN/BATALKAN"', public)
             self.assertNotRegex(public, r'(?i)Acuan|HARUN_|1:2|Risk Manager')
@@ -146,4 +193,6 @@ class PublicRankedPromptTests(unittest.TestCase):
             self.assertTrue(dated_pending_prompt(followup, other))
             self.assertTrue(followup.startswith(other['prompt']))
             self.assertTrue(followup.endswith(FINAL_JSON_REQUEST_ENDING))
+            self.assertIn('Lampiran: chart asli 1H/15M.', followup)
+            self.assertNotIn('CSV', followup.upper())
             self.assertNotIn('HARUN_', followup)

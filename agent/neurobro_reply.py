@@ -148,6 +148,8 @@ _ENTRY_SL_PROMPT_SHA256 = '387fad56273816240bea91d875e869488cf11f54667f954a675bb
 
 
 _ADVISORY_PROMPT_SHA256 = '45234a741601d0f21aeefe0759620a28c996bfab2ecac15bad5fd487efb95555'
+_CHART_PROMPT_SHA256 = '6e87ec6afd90979bfbec22a371bf6340f831f0597bc0dcea33c5d3ba0cb8127d'
+_ADVISORY_TEMPLATES = (_ADVISORY_PROMPT_SHA256, _CHART_PROMPT_SHA256)
 
 
 def _analysis_template(payload):
@@ -163,15 +165,15 @@ def _analysis_template(payload):
 
 
 def _is_top50_analysis(payload):
-    return _analysis_template(payload) in (_TOP50_ANALYSIS_PROMPT_SHA256, _ENTRY_SL_PROMPT_SHA256, _ADVISORY_PROMPT_SHA256)
+    return _analysis_template(payload) in (_TOP50_ANALYSIS_PROMPT_SHA256, _ENTRY_SL_PROMPT_SHA256, *_ADVISORY_TEMPLATES)
 
 
 def entry_sl_analysis(payload):
-    return _analysis_template(payload) in (_ENTRY_SL_PROMPT_SHA256, _ADVISORY_PROMPT_SHA256)
+    return _analysis_template(payload) in (_ENTRY_SL_PROMPT_SHA256, *_ADVISORY_TEMPLATES)
 
 
 def advisory_analysis(payload):
-    return type(payload) is dict and _analysis_template(payload) == _ADVISORY_PROMPT_SHA256
+    return type(payload) is dict and _analysis_template(payload) in _ADVISORY_TEMPLATES
 
 
 def _analysis_marker(operation):
@@ -226,7 +228,7 @@ def archived_analysis_prompt(rendered, *, operation=None):
     except ValueError:
         return False
     template = (rendered[:stamp.start()] + rendered[stamp.end():]).replace(symbol[1], '[COIN]')
-    return hashlib.sha256(template.encode()).hexdigest() == _ADVISORY_PROMPT_SHA256
+    return hashlib.sha256(template.encode()).hexdigest() in _ADVISORY_TEMPLATES
 
 
 def generic_attachment_question(question):
@@ -572,6 +574,16 @@ def _future_reassessment_clause(text):
         and not re.search(r'\b(?:bersyarat|alternatif|skenario)\b', text, re.I))
 
 
+# A limit price alone may wait for a retrace. Reaching that price cannot
+# also prove a subsequent rejection, failed reclaim or candle confirmation.
+_ENTRY_CONFIRMATION = re.compile(
+    r'\bentry\s*[:=]\s*\$?\s*\d{1,32}(?:[.,]\d{1,24})?\s+'
+    r'(?:selepas|setelah|jika|apabila|bila|hanya\s+(?:jika|setelah))\b'
+    r'(?:[^.!?;]|(?<=\d)\.(?=\d)){0,180}?'
+    r'\b(?:gagal\s+(?:reclaim|menembus|menembusi)|failed\s+reclaim|'
+    r'konfirmasi|pengesahan|penolakan|rejection|reject|candle\s+(?:close|tutup))\b', re.I)
+
+
 def _conditional_json_intro(scope, allowed):
     """A condition on the decision differs from a separate future caveat."""
     intro = scope.strip().split('\n')[-1]
@@ -668,7 +680,8 @@ def _final_json_analysis(reply, *, readable_hold_caveats=False, entry_sl=False):
         else:
             if prior_direction != direction:
                 raise ReplyIncomplete('NEUROBRO_DECISION_CONFLICT')
-        if _conditional_json_intro(scope, ('LONG', 'SHORT', 'HOLD')):
+        if (entry_sl and direction != 'HOLD' and _ENTRY_CONFIRMATION.search(scope)
+                or _conditional_json_intro(scope, ('LONG', 'SHORT', 'HOLD'))):
             raise ReplyIncomplete('NEUROBRO_SETUP_CONDITIONAL')
     if direction == 'HOLD':
         if any(value[key] is not None for key in keys):

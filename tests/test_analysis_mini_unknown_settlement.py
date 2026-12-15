@@ -138,11 +138,16 @@ class MiniUnknownSettlementTests(_SettlementFixture, unittest.TestCase):
         coordinator.neuro = self.provider
         coordinator.store.entries = lambda _: 0
         coordinator.analyze = Mock(return_value={'bot_status': 'ANALYZING'})
-        self.assertEqual(ranking.step(coordinator, DAY, {}, 2)['wait_reason'], 'TOP50_RANK_COMPLETE')
+        self.assertEqual(ranking.step(coordinator, DAY, {}, 2)['wait_reason'], 'TOP50_FRESH_ANALYSIS_PENDING')
+        coordinator.analyze.assert_not_called()
         self.assertEqual(ranking.step(coordinator, DAY, {}, 2)['bot_status'], 'ANALYZING')
         coordinator.analyze.assert_called_once()
-        self.assertEqual(coordinator.analyze.call_args.args[2], 'TEST0USDT')
-        self.assertEqual(json.loads(self.f.row('robot_cycles')['data'])['top50_day']['outcomes'], {'1':OUTCOME})
+        cycle, selected, symbol = coordinator.analyze.call_args.args[:3]
+        self.assertEqual((cycle, symbol), (DAY + ':robot-v9:2', 'BTCUSDT'))
+        top = json.loads(self.f.row('robot_cycles')['data'])['top50_day']
+        self.assertEqual((top['next_idx'], top['outcomes']), (0, {}))
+        self.assertEqual(top['technical_retries'], {selected['top50_rank']['operation']: self.binding})
+        self.assertIsNone(technical_terminal_outcome(self.provider, self.binding))
 
     def test_runtime_holdoff_precedes_existing_retry_and_wrong_receipt_fails_closed(self):
         envelope = self.capture(NOW+500, 'a')
@@ -180,6 +185,85 @@ class MiniUnknownSettlementTests(_SettlementFixture, unittest.TestCase):
         journal = self.db.execute('SELECT preimage FROM analysis_response_recoveries').fetchone()
         self.assertEqual(json.loads(journal['preimage'])['robot_settings']['risk'], '9')
         self.assertEqual(technical_terminal_outcome(self.provider, self.binding), OUTCOME)
+
+
+class RetryGuards(_SettlementFixture, unittest.TestCase):
+    # The EVAA conditional wording on the fixture's bound symbol. Numeric
+    # JSON cannot turn a retrace and failed reclaim into a live entry.
+    reply = ('Entry perlu menunggu retrace. ENTRY: $0,5030 selepas harga naik semula '
+             'ke kawasan $0,5010-$0,5040 dan gagal reclaim. '
+             'SL: $0,5210 - di atas swing/wick sekitar $0,5172. TP: $0,4670, kemudian $0,4520.\n'
+             '{"COIN":"BTCUSDT","ARAH":"SHORT","ENTRY":"0.5030","SL":"0.5210"}')
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.observe(self.capture(NOW+905, 'c'), NOW+907), 'WAITING')
+        self.assertEqual(self.observe(self.capture(NOW+958, 'd'), NOW+960), 'SETTLED')
+        _, self.co = self.f.coordinator()
+        self.co.analyze = Mock(side_effect=self.f.forbid)
+
+    def state(self):
+        return json.loads(self.f.row('robot_cycles')['data'])['top50_day']
+
+    def step(self, available=1):
+        return ranking.step(self.co, DAY, {}, available)['wait_reason']
+
+    def test_proved_technical_stop_never_overrides_exposure_or_full_capacity(self):
+        before = self.state()
+        self.assertEqual(self.step(available=0), 'ROBOT_CAPACITY_FULL')
+        self.assertEqual(self.state(), before)
+        self.co.exposed_symbols = lambda account: {'BTCUSDT'}
+        self.assertEqual(self.step(), 'TOP50_SYMBOL_EXPOSED')
+        self.assertEqual(self.state()['outcomes'], {'1': OUTCOME})
+        self.assertEqual(self.state()['bindings']['1'], self.binding)
+
+    def test_new_entry_or_exposure_before_resume_stops_dispatch(self):
+        self.assertEqual(self.step(), 'TOP50_FRESH_ANALYSIS_PENDING')
+        current = self.state()
+        self.co.store.entries = lambda _: 2
+        self.assertEqual(self.step(), 'ROBOT_CAPACITY_FULL')
+        self.co.store.entries = lambda _: 1
+        self.co.exposed_symbols = lambda account: {'BTCUSDT'}
+        self.assertEqual(self.step(), 'TOP50_BOUND_SYMBOL_EXPOSED')
+        self.assertEqual(self.state(), current)
+        self.assertIsNone(self.db.execute('SELECT 1 FROM order_intents WHERE candidate_id=?',(OP,)).fetchone())
+
+    def test_restart_rechecks_original_proof_and_rejects_tampering(self):
+        self.assertEqual(self.step(), 'TOP50_FRESH_ANALYSIS_PENDING')
+        original = self.state()
+        self.db.execute("UPDATE analysis_response_recoveries SET proof_sha256='broken'")
+        with self.assertRaises(Review):
+            self.step()
+        self.assertEqual(self.state(), original)
+        self.assertEqual(len(list(self.db.execute('SELECT * FROM api_requests'))), 1)
+
+    def test_retry_identity_must_remain_linked_to_its_proved_original(self):
+        self.assertEqual(self.step(), 'TOP50_FRESH_ANALYSIS_PENDING')
+        data = json.loads(self.f.row('robot_cycles')['data'])
+        active = data['top50_day']
+        retry = active['bindings']['1']['operation']
+        active['technical_retries'][retry]['rank'] = 2
+        self.db.execute('UPDATE robot_cycles SET data=? WHERE id=?', (json.dumps(data), CYCLE))
+        with self.assertRaisesRegex(Review, 'TOP50_BINDING_UNVERIFIED'):
+            self.step()
+
+    def test_second_failure_defers_explicitly_without_another_attempt(self):
+        self.assertEqual(self.step(), 'TOP50_FRESH_ANALYSIS_PENDING')
+        retry = self.state()['bindings']['1']
+        with patch.object(ranking, '_terminal', return_value=OUTCOME) as validated:
+            self.assertEqual(self.step(), 'TOP50_TECHNICAL_RETRY_DEFERRED')
+            validated.assert_called_once_with(self.co, retry)
+        self.assertEqual(self.state()['outcomes'], {'1': OUTCOME})
+        self.assertEqual(self.state()['next_idx'], 1)
+        self.assertEqual(self.state()['technical_retries'], {retry['operation']: self.binding})
+
+    def test_day_change_before_reservation_rolls_back_both_bindings(self):
+        initial = self.state()
+        self.co.allowed = lambda today: not self.db.in_transaction
+        self.co.pause_reason = lambda: 'ROBOT_DAY_CHANGED'
+        self.assertEqual(self.step(), 'ROBOT_DAY_CHANGED')
+        self.assertEqual(self.state(), initial)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM robot_cycles").fetchone()[0], 1)
 
 
 class NoProgressTests(_SettlementFixture, unittest.TestCase):
@@ -272,6 +356,12 @@ class NoProgressTests(_SettlementFixture, unittest.TestCase):
         proof = json.loads(journal['proof'])
         self.assertEqual(proof['continuation_reason'], self.reason)
         self.assertNotIn('mini_outcome', proof)
+        # A provable market HOLD must not be debated again, even when
+        # the missing Mini review itself can only be retired as technical.
+        _, co = self.f.coordinator()
+        co.analyze = Mock(side_effect=self.f.forbid)
+        self.assertEqual(ranking.step(co, DAY, {}, 2)['wait_reason'], 'TOP50_RANK_COMPLETE')
+        self.assertEqual(json.loads(self.f.row('robot_cycles')['data'])['top50_day']['outcomes'], {'1': OUTCOME})
         with self.assertRaises(Review):
             record_return(self.provider, self.grant, dict(kind='late_result'), now=NOW+965)
 
@@ -298,7 +388,10 @@ class TechnicalNoProgressTests(_SettlementFixture, unittest.TestCase):
             self.assertEqual(self.observe(self.f.seal(envelope), at+2), expected)
         self.assertIsNone(self.db.execute('SELECT 1 FROM research_browser_responses').fetchone())
         self.assertEqual(technical_terminal_outcome(self.provider, self.binding), OUTCOME)
-
+        _, co = self.f.coordinator()
+        co.analyze = Mock(side_effect=self.f.forbid)
+        self.assertEqual(ranking.step(co, DAY, {}, 2)['wait_reason'], 'TOP50_FRESH_ANALYSIS_PENDING')
+        self.assertEqual(json.loads(self.f.row('robot_cycles')['data'])['top50_day']['next_idx'], 0)
 
 
 class ConfirmationOnlyHoldTests(_SettlementFixture, unittest.TestCase):

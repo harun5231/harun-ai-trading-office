@@ -3,6 +3,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_agent_closed_candles_200 import NOW, native_context_200
@@ -33,16 +34,19 @@ class NativeChartPromptTests(unittest.TestCase):
         return namespace, install(namespace, expected_prompt=original,
                                   context_key='context', wall_clock=lambda: NOW)
 
-    def test_exact_400_delivered_as_files_with_readable_summary_and_internal_schema_unchanged(self):
+    def test_chart_only_message_keeps_market_evidence_and_schema_internal(self):
         namespace, hook = self.hook()
         payload = self.payload(); before = copy.deepcopy(payload)
         files = deliver_market_data_files(payload['context'], now=NOW)
-        result = hook(payload)
+        with patch('agent.native_data_files.prepare_data_files', side_effect=AssertionError('no CSV on new render')):
+            result = hook(payload)
         self.assertEqual(payload, before)
         self.assertTrue(result.startswith(payload['prompt'] + '\n\n'))
         self.assertTrue(result.endswith('Acuan percakapan: ' + payload['marker']))
         self.assertNotIn('OUTPUT_JSON_SCHEMA', result)
         self.assertNotIn('CONTEXT_JSON:', result)
+        self.assertIn('Lampiran: chart asli 1H/15M.', result)
+        self.assertNotIn('CSV', result.upper())
         self.assertNotIn('private_user_setting', result)
         self.assertNotIn('risk_usdt', result)
         self.assertNotIn('private_fee_canary', result)

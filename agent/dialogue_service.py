@@ -415,7 +415,7 @@ def compose_recovery_payload(request,history,max_output_tokens):
     """Reconstruct only the source-pinned existing COMPOSE input; never dispatch."""
     from .llm import COMPOSE_TASK_HEADER,dialogue_schema,MAX_MODEL_INPUT_BYTES
     need(hashlib.sha256(Path(__file__).with_name('llm.py').read_bytes()).hexdigest()
-        =='246826cd5ba5b40fa4feacd15aa1ff8b97d9051ee0e773113e9839ae92f77610',
+        =='8c12e8310d9208873418edb9f55f8d297e76ecccf3be834c6e27da97c76da5dd',
         'DIALOGUE_OPERATION_UNKNOWN')
     need(request['phase'] in {'COMPOSE_ANALYSIS','COMPOSE_PENDING_REVIEW'}and type(history)is list
         and len(history)<=12 and all(type(row)is dict and set(row)=={'role','content'}

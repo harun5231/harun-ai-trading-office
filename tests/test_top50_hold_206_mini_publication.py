@@ -99,7 +99,7 @@ class PublicationScopeTests(unittest.TestCase):
         self.assertEqual(publisher.digest(standard.build_terra_v5_source()), advisory.before[publisher.SERVICE])
         self.assertEqual(advisory.after[publisher.SERVICE], "0d92372707953ac4782c623ec6430f4182ee93a3e3738e1b695ca1ad52f4831f")
         self.assertEqual(advisory.after[publisher.LLM], "2eeb1dbe73beacad96ba921145248fcd245e66e42912b18aa74a407915f6282c")
-        self.assertEqual(p.name, "TOP50_DIALOGUE_TERRA_V7")
+        self.assertEqual(p.name, "TOP50_DIALOGUE_TERRA_V8")
         self.assertEqual(p.parent_id, "sha256:07e04fdafe2958cb3b9bb08c7c8997355110b1dd6daf674049b3dcaa674b80d7")
         self.assertEqual(p.parent_revision, "74028922b7e1462573b792061d6153df960e2f9c")
         self.assertEqual(p.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49456946651))
@@ -142,6 +142,22 @@ class PublicationScopeTests(unittest.TestCase):
             self.assertIn(entry_sl.after[path], publisher.smoke_fixture(entry_sl))
             self.assertIn(advisory.after[path], publisher.smoke_fixture(advisory))
         self.assertIn("gpt-5-mini", publisher.smoke_fixture(publisher.DISCUSSION_STRUCTURE))
+
+    def test_published_client_describes_only_the_live_chart_pair(self):
+        from worker.top50_screening import ADVISORY_CSV_PROMPT, prompt
+
+        client = types.ModuleType("agent.published_client")
+        client.__package__ = "agent"
+        raw = publisher.terra_inputs()[publisher.LLM]
+        exec(compile(raw, publisher.LLM, "exec"), vars(client))
+        current = prompt("EVAAUSDT")
+        self.assertNotIn("CSV", current)
+        for phase, text in (("COMPOSE_ANALYSIS", current), ("ANALYSIS", "EVAAUSDT SHORT")):
+            instructions = client.OpenAIDialogue.instructions(phase, text)
+            self.assertNotIn("CSV", instructions)
+            self.assertIn("dua chart Binance Futures USDT 1H dan 15M", instructions)
+        archived = ADVISORY_CSV_PROMPT.replace("[COIN]", "EVAAUSDT")
+        self.assertIn("chart, CSV", client.OpenAIDialogue.instructions("COMPOSE_ANALYSIS", archived))
 
     def test_terra_requires_exact_advisory_parent_before_publication(self):
         service = standard.build_source()

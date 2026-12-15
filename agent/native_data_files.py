@@ -1,7 +1,7 @@
-"""Deliver the already validated public candle series as compact CSV files.
+"""Render chart-only WEB messages and verify internal legacy candle evidence.
 
-Only the WEB representation changes. Native request context, screenshots,
-provenance, schema, prices and risk calculations remain with their owners.
+Native request context, screenshots, provenance and risk calculations remain
+with their owners. CSV reconstruction is reserved for archived evidence.
 """
 from __future__ import annotations
 
@@ -54,12 +54,31 @@ def _pending_time(payload):
     return f'Waktu data: {stamp}.{server % 1000:03d} UTC.'
 
 
+def chart_footer(symbol, *, legacy=False):
+    """Use the old footer only to recognize an already recorded message."""
+    material = 'chart asli 1H/15M' + (' dan CSV masing-masing 200 candle tertutup' if legacy else '')
+    return (f'{symbol} — Binance Futures USDT Perpetual. Lampiran: {material}. '
+            'Jika bahan belum terbaca, sebutkan bagian yang perlu diperbaiki.')
+
+
+def chart_only_question(question):
+    """Project a stale file request only at the outbound boundary.
+
+    Keep the model receipt unchanged and ask about the available charts,
+    without claiming that an unavailable file or an answer was received.
+    """
+    if type(question) is str and re.search(r'\bcsv\b', question, re.I):
+        return ('Gunakan hanya chart 1H dan 15M untuk penilaian ini. '
+                'Jika salah satu chart belum terbaca, sebutkan bagian yang perlu diperbaiki.')
+    return question
+
+
 def dated_pending_prompt(text, payload=None):
     """Check the private digest separately when reading an archived room."""
     if type(text) is not str or not text.endswith(FINAL_JSON_REQUEST_ENDING):
         return False
     match = re.search(r'\n\n([A-Z0-9]{1,18}USDT) — Binance Futures USDT Perpetual\. '
-        r'Lampiran: chart asli 1H/15M dan CSV masing-masing 200 candle tertutup\. '
+        r'Lampiran: chart asli 1H/15M(?: dan CSV masing-masing 200 candle tertutup)?\. '
         r'Jika bahan belum terbaca, sebutkan bagian yang perlu diperbaiki\.\n\n'
         r'(Waktu data: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} UTC\.)\n\n', text)
     if not match or text[match.end():] != _pending_contract(match[1]) + '\n' + FINAL_JSON_REQUEST_ENDING:
@@ -167,8 +186,8 @@ def _canonical(value):
 def prepare_data_files(projected_context, *, now=None):
     """Return two buffers and receipts from the existing 400-candle validator.
 
-    ``buffer`` is ready for Playwright. Callers pass only name/mimeType/buffer
-    into its file API; the remaining fields attest those same bytes.
+    Historical receipts retain the hashes of the exact bytes previously sent.
+    New chart messages never hand these buffers to the browser.
     """
     context = validated_market_context(projected_context, now=now)
     files = []
@@ -209,8 +228,12 @@ def render_short_prompt(payload, formatted_original, files, *, now=None):
     """
     _need(type(payload) is dict and type(payload.get('prompt')) is str
           and type(formatted_original) is str and type(files) is list)
-    expected = deliver_market_data_files(payload.get('context'), now=now)
-    _need(files == expected)
+    context = convert_native_market_context(payload.get('context'), now=now)
+    if files:
+        # Compatibility for callers verifying a pre-migration file bundle.
+        _need(files == prepare_data_files(context, now=now))
+    else:
+        validated_market_context(context, now=now)
     prefix = payload['prompt'] + CONTEXT_SEPARATOR
     _need(formatted_original.startswith(prefix))
     inline_and_suffix = formatted_original[len(prefix):]
@@ -218,11 +241,7 @@ def render_short_prompt(payload, formatted_original, files, *, now=None):
     _, suffix = inline_and_suffix.split(SCHEMA_SEPARATOR, 1)
     _need(type(payload.get('marker')) is str and payload['marker']
           and suffix.count(payload['marker']) == 1)
-    symbol = expected[0]['symbol']
-    instructions = (
-        f"{symbol} — Binance Futures USDT Perpetual. "
-        'Lampiran: chart asli 1H/15M dan CSV masing-masing 200 candle tertutup. '
-        'Jika bahan belum terbaca, sebutkan bagian yang perlu diperbaiki.')
+    instructions = chart_footer(context['symbol'])
     rendered = payload['prompt'] + '\n\n' + instructions + '\n\n' + compact_summary(payload)
     _need(len(rendered.encode('utf-8')) <= MAX_PROMPT_BYTES and web_prompt_allowed(rendered))
     return rendered

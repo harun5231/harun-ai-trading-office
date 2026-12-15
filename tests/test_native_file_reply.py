@@ -1,4 +1,4 @@
-"""Native PNG arguments must still identify the submitted four-file user turn."""
+"""Native PNG arguments must still identify the submitted chart-only user turn."""
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
@@ -77,16 +77,16 @@ class FourFileNativeReplyTests(unittest.TestCase):
             'output_schema':{'required':['symbol','side']}}
         return bridge,client,hook,payload
 
-    def test_native_png_argument_matches_four_files_before_mini_review(self):
+    def test_native_png_argument_matches_both_charts_before_mini_review(self):
         bridge,client,hook,payload=self.setup()
         result=hook.ask(payload,lambda:True,deadline=80)
         self.assertEqual(result['assistant_text'],'NEUROBRO ACTUAL ANSWER')
         self.assertEqual(bridge.sent,1);client.request.assert_called_once()
         self.assertEqual(client.request.call_args.args[0]['reply'],result['assistant_text'])
-        self.assertEqual(len(bridge._turns()[0]['attachments']),4)
+        self.assertEqual(bridge._turns()[0]['attachments'],['15m.png','1h.png'])
         self.assertEqual(bridge._answer,bridge.native_answer)
 
-    def test_off_callback_consumes_once_and_verifies_csv_before_unchanged_native_receipt(self):
+    def test_off_callback_consumes_once_and_verifies_charts_before_unchanged_native_receipt(self):
         bridge,client,hook,payload=self.setup();callback=Mock();calls=[]
         witness_counts=[]
         bridge.before_callback=lambda b:witness_counts.append(len(b.witnesses))
@@ -102,7 +102,7 @@ class FourFileNativeReplyTests(unittest.TestCase):
         self.assertIs(receipt,bridge.last_native_receipt)
         self.assertEqual(receipt['attachment_names'],['15m.png','1h.png'])
         self.assertGreater(witness_counts[1],witness_counts[0])
-        self.assertEqual(len(bridge._turns()[0]['attachments']),4)
+        self.assertEqual(bridge._turns()[0]['attachments'],['15m.png','1h.png'])
         self.assertEqual(receipt['assistant_text'],result['assistant_text'])
         self.assertEqual(receipt['response_id'],result['response_id'])
         self.assertEqual(receipt['chart_evidence'],result['chart_evidence'])
@@ -114,9 +114,9 @@ class FourFileNativeReplyTests(unittest.TestCase):
         consume.assert_called_once();self.assertEqual(bridge.sent,0)
         callback.assert_not_called();client.request.assert_not_called()
 
-    def test_removed_csv_tiles_cannot_be_attested_in_native_receipt(self):
+    def test_extra_csv_tile_cannot_be_attested_in_native_receipt(self):
         bridge,client,hook,payload=self.setup();callback=Mock()
-        bridge.before_callback=lambda b:setattr(b,'file_tiles',False)
+        bridge.before_callback=lambda b:setattr(b,'file_tiles',True)
         with self.assertRaises(NotSubmitted):
             hook.ask(payload,lambda:True,deadline=80,receipt_callback=callback)
         self.assertEqual(bridge.sent,1);callback.assert_not_called()
@@ -131,7 +131,7 @@ class FourFileNativeReplyTests(unittest.TestCase):
         self.assertEqual(callback.call_args.args[0]['rendered_prompt'],payload['prompt'])
         self.assertIs(callback.call_args.args[0],bridge.last_native_receipt)
         self.assertEqual(callback.call_args.args[0]['attachment_names'],['15m.png','1h.png'])
-        self.assertEqual(len(bridge._turns()[0]['attachments']),4)
+        self.assertEqual(bridge._turns()[0]['attachments'],['15m.png','1h.png'])
 
     def test_expired_callback_budget_consumes_nothing(self):
         bridge,client,hook,payload=self.setup();consume=Mock(return_value=True)

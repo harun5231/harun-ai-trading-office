@@ -282,13 +282,15 @@ def question_was_answered(payload,turns,*,context,rendered_question,intents):
 
 
 def _posted_ranked_clarification(posted, question, symbol):
-    from .native_data_files import CONTEXT_SEPARATOR
-    attachment_footer = (
-        f'{symbol} — Binance Futures USDT Perpetual. '
-        'Lampiran: chart asli 1H/15M dan CSV masing-masing 200 candle tertutup. '
-        'Jika bahan belum terbaca, sebutkan bagian yang perlu diperbaiki.')
-    return type(posted) is str and (posted == question or posted.startswith((
-        question + CONTEXT_SEPARATOR, question + '\n\n' + attachment_footer + '\n\n')))
+    from .native_data_files import CONTEXT_SEPARATOR, chart_footer, chart_only_question
+    # A stored question may precede the chart-only release. Match only the
+    # complete, symbol-bound footer, never an arbitrary longer clarification.
+    def matches(text):
+        return posted == text or posted.startswith((
+            text + CONTEXT_SEPARATOR,
+            text + '\n\n' + chart_footer(symbol) + '\n\n',
+            text + '\n\n' + chart_footer(symbol, legacy=True) + '\n\n'))
+    return type(posted) is str and any(matches(text) for text in {question, chart_only_question(question)})
 
 
 def refuse_reviewed_no_progress(root,payload,turns,*,context,intents,render_question,conversation_id=None,

@@ -1,4 +1,4 @@
-"""Existing native image receipts plus real menu/file protocol admission."""
+"""Native image uploads, chart-only receipts and historical file evidence."""
 import base64
 import copy
 import hashlib
@@ -6,8 +6,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from agent.native_file_upload import NativeDataFileDelivery, enabled, recover_interrupted_png_upload
-from agent.native_data_files import deliver_market_data_files
+from agent.native_file_upload import (CHART_ONLY_WITNESS, NativeDataFileDelivery, enabled,
+    recover_interrupted_png_upload)
+from agent.native_market_context import NativeContextUnavailable
 from agent.native_human_gate_status import HumanGateObservationUnavailable
 from tests.test_agent_closed_candles_200 import NOW, native_context_200
 
@@ -36,7 +37,7 @@ class InterruptedInitialUploadTests(unittest.TestCase):
                 chart_sha = hashlib.sha256(raw).hexdigest()
                 name = f'request-marker-15m-{chart_sha[:12]}.png'
                 failure = HumanGateObservationUnavailable('HUMAN_GATE_UI_OBSERVATION_DEADLINE', {})
-                delivery.data_files = Mock(return_value=[{}, {}])
+                delivery.source_symbol = Mock(return_value='VANAUSDT')
                 delivery.original_upload.side_effect = failure
                 with self.assertRaises(HumanGateObservationUnavailable) as error:
                     delivery._upload(composer, payload, [(None, raw, {'timeframe':'15m','sha256':chart_sha})])
@@ -132,6 +133,8 @@ class Area:
         # Represents the actual independent attachment area: filenames quoted
         # in the message body do not create file tiles here.
         self.f.witnesses.append(copy.deepcopy(arg))
+        if script == CHART_ONLY_WITNESS:
+            return not self.f.file_tiles
         present=self.f.file_tiles and self.f.show_file_tiles
         return [{'name':name, 'ready':present and not self.f.files_busy and self.f.current >= .3,
                  'matches':1 if present else 0} for name in arg['names']]
@@ -222,32 +225,32 @@ class DataFileUploadTests(unittest.TestCase):
         self.assertFalse(enabled(SimpleNamespace(user_prompt=lambda _: ''),
             {'context': native_context_200()}))
 
-    def test_menu_upload_preserves_two_native_png_receipts_and_uploads_exact_csv_bytes(self):
+    def test_chart_upload_preserves_native_png_receipts_and_never_opens_file_menu(self):
         f,d,payload=self.setup();before=copy.deepcopy(payload)
         result=f._upload(f.composer,payload,[])
         self.assertEqual(payload,before)
         self.assertEqual(result,[{'attachment_id':'png-a'},{'attachment_id':'png-b'}])
-        self.assertEqual(f.actions,['native-png-upload','plus','File','choose-csv'])
-        expected=deliver_market_data_files(payload['context'],now=NOW)
-        self.assertEqual(f.files,[{k:r[k] for k in ('name','mimeType','buffer')} for r in expected])
-        self.assertEqual(f.uploaded_names,['15m.png','1h.png']+[r['name'] for r in expected])
-        self.assertGreaterEqual(f.current,.5)
+        self.assertEqual(f.actions,['native-png-upload'])
+        self.assertIsNone(f.files)
+        self.assertEqual(f.uploaded_names,['15m.png','1h.png'])
+        self.assertEqual(d.observations[0]['files'],[])
+        self.assertGreaterEqual(f.current,.2)
         self.assertTrue(d.observations[0]['preview_verified'])
         self.assertEqual(f.sent,0);self.assertEqual(set(f.listeners),{'response','requestfailed'})
         d.close();self.assertEqual(f._upload,f.native_upload);self.assertEqual(f.listeners,{})
         self.assertEqual(f._turns,d.reader.read)
 
-    def test_prompt_filenames_cannot_attest_missing_csv_attachment_tiles(self):
+    def test_extra_csv_attachment_cannot_be_attested_as_chart_only(self):
         f,d,payload=self.setup();f._upload(f.composer,payload,[])
         names=list(f.uploaded_names)
         f.rows=[{'role':'user','text':'Files: '+','.join(names)},
                 {'role':'assistant','text':'actual answer','complete':True}]
         self.assertEqual(f._turns()[0]['attachments'],names)
-        f.file_tiles=False
+        f.file_tiles=True
         self.assertEqual(f._turns()[0]['attachments'],['UNCONFIRMED'])
         self.assertEqual(f.uploaded_names,names)
         self.assertTrue(all(v['bodySelector']=='native-user-body' for v in f.witnesses if v['bodySelector']))
-        f.file_tiles=True;d.close()
+        f.file_tiles=False;d.close()
         self.assertEqual(f._turns()[0]['attachments'],names)  # Native receipt after ask.
 
     def test_assistant_arriving_between_snapshots_is_resampled_without_another_send(self):
@@ -266,9 +269,9 @@ class DataFileUploadTests(unittest.TestCase):
         self.assertEqual(f.uploaded_names,names)
         self.assertEqual(f.sent,0)
 
-    def test_resampling_never_confirms_missing_csv_witnesses(self):
+    def test_resampling_never_confirms_unexpected_csv_witnesses(self):
         f,d,payload=self.setup();f._upload(f.composer,payload,[])
-        names=list(f.uploaded_names);f.file_tiles=False
+        names=list(f.uploaded_names);f.file_tiles=True
         f.rows=[{'role':'user','text':'actual prompt'}]
         original=d.reader.original_turns;calls=[]
         def arriving():
@@ -281,7 +284,7 @@ class DataFileUploadTests(unittest.TestCase):
         self.assertEqual(f._turns()[0]['attachments'],['UNCONFIRMED'])
         self.assertEqual(f.sent,0)
 
-    def test_csv_upload_cannot_silently_replace_the_native_images(self):
+    def test_lost_native_image_previews_still_block_delivery(self):
         f,d,payload=self.setup();f.keep_images=False
         with self.assertRaises(NotSubmitted): f._upload(f.composer,payload,[])
         self.assertFalse(d.observations[0]['preview_verified']);self.assertEqual(f.sent,0)
@@ -297,22 +300,24 @@ class DataFileUploadTests(unittest.TestCase):
         self.assertTrue(preview['composer_empty']);self.assertFalse(preview['send_enabled'])
         self.assertEqual(preview['image_count'],2)
         self.assertEqual(preview['images'],[{'complete':True,'width':200,'height':100}]*2)
-        self.assertTrue(all(row['ready'] and row['matches']==1 for row in preview['file_witness']))
+        self.assertTrue(preview['charts_only'])
         self.assertEqual(f.input_text,'');self.assertEqual(f.sent,0)
         f.input_text='actual prompt'
         self.assertTrue(f._visible('send')[0].is_enabled());d.close()
 
-    def test_missing_or_busy_csv_still_refuses_and_retains_last_preview(self):
-        for state in ('missing','busy'):
-            with self.subTest(state=state):
-                f,d,payload=self.setup()
-                f.show_file_tiles=state!='missing';f.files_busy=state=='busy'
-                with self.assertRaises(NotSubmitted):f._upload(f.composer,payload,[])
-                record=d.observations[0];self.assertFalse(record['preview_verified'])
-                rows=record['last_preview']['file_witness']
-                self.assertTrue(all(not row['ready']for row in rows))
-                self.assertEqual([row['matches']for row in rows],[0,0]if state=='missing'else[1,1])
-                self.assertEqual(f.sent,0);d.close()
+    def test_stale_extra_tile_refuses_and_retains_last_preview(self):
+        f,d,payload=self.setup();f.file_tiles=True
+        with self.assertRaises(NotSubmitted):f._upload(f.composer,payload,[])
+        record=d.observations[0];self.assertFalse(record['preview_verified'])
+        self.assertFalse(record['last_preview']['charts_only'])
+        self.assertEqual(f.actions,['native-png-upload'])
+        self.assertEqual(f.sent,0);d.close()
+
+    def test_internal_market_source_is_still_validated_before_upload(self):
+        f,d,payload=self.setup()
+        payload['context']['timeframes']['1h']['symbol']='WRONGUSDT'
+        with self.assertRaises(NativeContextUnavailable):f._upload(f.composer,payload,[])
+        self.assertEqual(f.actions,[]);self.assertEqual(f.sent,0);d.close()
 
     def test_unloaded_images_or_missing_send_control_still_refuses(self):
         for state in ('unloaded','missing-send'):
@@ -389,11 +394,11 @@ class SubmittedImageLoadingTests(unittest.TestCase):
                 self.assertEqual(f._turns()[0]['attachments'],['UNCONFIRMED'])
                 self.assertEqual(f.scrolls,[]);self.assertEqual(f.sent,0)
 
-    def test_missing_file_witness_or_inactive_or_expired_gate_cannot_scroll(self):
+    def test_foreign_file_or_inactive_or_expired_gate_cannot_scroll(self):
         for state in ('files','closed','unavailable','deadline'):
             with self.subTest(state=state):
                 f,d,names=self.pending()
-                if state=='files':f.file_tiles=False
+                if state=='files':f.file_tiles=True
                 elif state=='closed':d.close()
                 elif state=='unavailable':f.status_value='UNAVAILABLE'
                 else:f._until=lambda _:f.current

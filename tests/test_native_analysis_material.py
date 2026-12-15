@@ -10,6 +10,7 @@ import unittest
 
 from agent.native_analysis_material import retain_prepared,read_prepared,validate_prepared,digest
 from agent.native_file_upload import NativeDataFileDelivery
+from agent.native_data_files import deliver_market_data_files
 from tests import test_native_file_upload as upload
 from tests.test_agent_closed_candles_200 import NOW,native_context_200
 
@@ -32,17 +33,19 @@ class PreparedAnalysisMaterialTests(unittest.TestCase):
         self.delivery=NativeDataFileDelivery(self.f,self.native,lambda:True,wall_clock=lambda:NOW,archive_root=self.root).install()
         self.addCleanup(self.delivery.close)
 
-    def test_actual_upload_preview_persists_two_real_csv_200_packets_without_send(self):
+    def test_chart_preview_persists_two_png_and_internal_candle_counts_without_send(self):
         before=copy.deepcopy(self.payload)
         self.f._upload(self.f.composer,self.payload,[])
         records=read_prepared(self.root,self.payload);self.assertEqual(len(records),1)
         value=records[0]['value'];validate_prepared(value,self.payload)
         self.assertEqual(value['state'],'PREPARED_NOT_SUBMITTED');self.assertFalse(value['send_attempted'])
         self.assertTrue(value['original_request_matches_material']);self.assertEqual(value['context_sha256'],digest(self.context))
-        self.assertEqual(value['chart_evidence'],self.charts);self.assertEqual(len(value['attachment_names']),4)
-        self.assertEqual([item['closed_count']for item in value['csv_receipts']],[200,200])
+        self.assertEqual(value['chart_evidence'],self.charts);self.assertEqual(value['attachment_names'],self.names)
+        self.assertEqual(value['schema_version'],2);self.assertEqual(value['kind'],'NATIVE_ANALYSIS_MATERIAL_PREPARED_V2')
+        self.assertEqual(value['csv_receipts'],[]);self.assertEqual(value['closed_candles_total'],400)
+        self.assertEqual(value['closed_candles_per_timeframe'],200)
         self.assertEqual(self.f.sent,0);self.assertEqual(self.payload,before)
-        self.assertEqual(self.f.actions,['native-png-upload','plus','File','choose-csv'])
+        self.assertEqual(self.f.actions,['native-png-upload']);self.assertIsNone(self.f.files)
         self.assertTrue((self.root/records[0]['name']).is_file())
 
     def test_prepared_receipt_does_not_make_posted_user_or_completion_evidence(self):
@@ -53,7 +56,7 @@ class PreparedAnalysisMaterialTests(unittest.TestCase):
 
     def test_a_false_csv_count_is_rejected_even_if_metadata_claims_200(self):
         self.f._upload(self.f.composer,self.payload,[])
-        files=self.delivery.data_files(self.payload)
+        files=deliver_market_data_files(self.context,now=NOW)
         files[0]['buffer']=b'open_time_utc_ms,open,high,low,close,volume,close_time_utc_ms\n'
         files[0]['sha256']=hashlib.sha256(files[0]['buffer']).hexdigest()
         with self.assertRaises(ValueError):retain_prepared(self.root,self.payload,self.charts,self.names,files,'prompt')

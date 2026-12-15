@@ -41,15 +41,14 @@ def _check_entry(entry, name):
 
 
 def _file_identity(tile):
-    # Compare least fields needed to bind positive, current four-file evidence.
+    from .native_analysis_material import attachment_shape
     witness = tile['file_tile_witnesses']
     images = tile['images']
     if len(images) != 2 or any(img['visible'] is not True
             or img['decoded']['complete'] is not True
             or min(img['decoded']['width'], img['decoded']['height']) <= 0 for img in images):
         return False
-    return any(len(group['names']) == len(group['witness']) == 4
-        and len(set(group['names'])) == 4
+    return any(attachment_shape(group['names']) and len(group['witness']) == len(group['names'])
         and {img['alt'] for img in images} == set(group['names'][:2])
         and all(item['name'] == name and item['ready'] is True and item['matches'] == 1
             for name, item in zip(group['names'], group['witness']))

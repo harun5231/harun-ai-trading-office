@@ -93,7 +93,7 @@ class TerraDialogueTests(unittest.TestCase):
             self.engine.process(req)
         self.assertEqual(len(self.calls), 2)
 
-    def test_missing_csv_is_clarified_before_accepting_market_hold(self):
+    def test_legacy_csv_question_uses_only_available_charts_before_market_hold(self):
         case = self.case
         case.bridge.initial = 'CSV 15M belum terbaca. ' + eden.btc(eden.FOOTER)
         case.bridge.final = eden.btc(eden.ANSWER)
@@ -103,7 +103,8 @@ class TerraDialogueTests(unittest.TestCase):
         self.assertEqual(result['assistant_text'], case.bridge.final)
         self.assertEqual(result['output']['side'], 'HOLD')
         self.assertEqual((case.bridge.clicks, len(self.calls)), (2, 2))
-        self.assertIn(question, case.bridge.messages[2]['text'])
+        self.assertIn('Gunakan hanya chart 1H dan 15M', case.bridge.messages[2]['text'])
+        self.assertNotIn('CSV', case.bridge.messages[2]['text'].upper())
         self.assertTrue(case.bridge.messages[2]['text'].endswith(FINAL_JSON_REQUEST_ENDING))
 
     def test_unsafe_stop_clarification_uses_only_neurobro_final_setup(self):

@@ -18,7 +18,7 @@ from worker.trade_evaluation_evidence import digest
 
 
 class HistoricalDeliveryTests(unittest.TestCase):
-    def test_real_existing_file_menu_delivers_recorded_csvs_with_once_before_upload(self):
+    def test_only_original_chart_pngs_delivered_with_once_before_upload(self):
         with tempfile.TemporaryDirectory() as directory:
             f,claim,args=prepared(directory);self.addCleanup(f.coordinator.db.close)
             args.update(marker='HARUN_EVALUATION',request_sha256='c'*64)
@@ -54,11 +54,17 @@ class HistoricalDeliveryTests(unittest.TestCase):
                 return copy.deepcopy(bound)
             ui._upload=native_upload
             delivery=HistoricalFileDelivery(evaluation,lambda:None).install();self.addCleanup(delivery.close)
-            with patch('agent.native_file_upload.deliver_market_data_files',side_effect=AssertionError('fresh candles requested')):
+            with patch('agent.native_data_files.deliver_market_data_files',side_effect=AssertionError('fresh candles requested')):
                 result=ui._upload(ui.composer,args,[(p['name'],p['buffer'],c) for p,c in zip(pngs,charts)])
             self.assertEqual(result,bound)
             self.assertEqual(ui.actions[:2],['intent-PREPARE_MATERIAL','native-png-upload'])
-            self.assertEqual(ui.files,[{k:r[k] for k in ('name','mimeType','buffer')} for r in csvs])
+            self.assertIsNone(ui.files)
+            self.assertNotIn('CSV',evaluation.material_description(0))
+            self.assertTrue(evaluation.intents[0]['charts_only'])
+            self.assertEqual([r['kind'] for r in evaluation.intents[0]['planned_files']], ['PNG','PNG'])
+            self.assertEqual(ui.uploaded_names,[args['marker']+'-'+r['timeframe']+'-'+r['sha256'][:12]+'.png' for r in charts])
+            with self.assertRaisesRegex(ValueError,'MATERIAL_UPLOAD_UNVERIFIED'):
+                evaluation.uploaded(bound,list(ui.uploaded_names)+[r['name'] for r in csvs])
             self.assertEqual(ui.sent,0);self.assertEqual(len(evaluation.intents),1)
             prompt='Materi HISTORIS transaksi asli, bukan pasar sekarang.'
             evaluation.before_send(prompt,transcript=[])
@@ -77,6 +83,16 @@ class HistoricalDeliveryTests(unittest.TestCase):
             self.assertEqual(actual[-1]['complete']['response_id'],'genuine-native-fixture')
             self.assertNotEqual(actual[0]['complete']['response_id'],actual[-1]['complete']['response_id'])
             self.assertEqual(actual[0]['complete']['final_reply_sha256'],hashlib.sha256(TEXT.encode()).hexdigest())
+            # The immutable PREPARE profile binds exactly two delivered names.
+            # Rehashing a SEND with extra CSVs cannot validate that transfer.
+            altered=copy.deepcopy(actual)
+            send=altered[1]['intent']
+            send['attachment_names'].extend(r['name'] for r in csvs)
+            altered[1]['complete']=dict(send,intent_sha256=sha(send),
+                response_id=actual[1]['complete']['response_id'],
+                final_reply_sha256=actual[1]['complete']['final_reply_sha256'])
+            with self.assertRaisesRegex(ValueError,'EVALUATION_MATERIAL_SEND_MISMATCH'):
+                validate_material_access_chain(claim['request'],altered,bound,final_response=final)
             # Source filenames do not become actual new attachment identities.
             self.assertNotEqual(pngs[0]['name'],evaluation.intents[-2]['attachment_names'][0])
 
@@ -95,9 +111,7 @@ class HistoricalDeliveryTests(unittest.TestCase):
             store=ReceiptStore(directory,monotonic=ui.clock)
             owner=SimpleNamespace(daily_room=room,bridge=ui,native=native,followup_receipt=store,wall_clock=lambda:NOW+100000)
             evaluation=HistoricalEvaluation(owner,args,100);evaluation.active=0
-            csvs=[dict(row,symbol='BTCUSDT',mimeType='text/csv',sha256=hashlib.sha256(row['buffer']).hexdigest())
-                for row in f.archive['files'] if row['kind']=='CSV']
-            evaluation.groups[0]={'csvs':csvs}
+            evaluation.groups[0]={'symbol':'BTCUSDT'}
             ui._upload=Mock(side_effect=RuntimeError('actual upload outcome unknown'))
             delivery=HistoricalFileDelivery(evaluation,lambda:None).install();self.addCleanup(delivery.close)
             with self.assertRaises(RuntimeError):ui._upload(ui.composer,args,[('old.png',b'x',{})])

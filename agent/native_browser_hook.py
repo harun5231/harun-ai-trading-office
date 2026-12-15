@@ -18,7 +18,7 @@ import time
 from datetime import datetime, timezone
 
 from .native_file_upload import NativeDataFileDelivery, enabled as data_file_mode
-from .native_data_files import final_json_prompt
+from .native_data_files import chart_only_question, final_json_prompt
 from .neurobro_reply import (ReplyIncomplete, parse_reply_for_payload,
                             screening_interpretation, author_market_hold, screening_excluded_followup,
                             screening_clarification_question, confirmed_readable_market_hold,
@@ -36,8 +36,8 @@ OWNER_DIALOGUE_TIMEOUT_SECONDS = 900
 # Request only after an observed author reply needs its final setup clarified.
 # No price examples: executable values must be supplied by Neurobro itself.
 _SNAPSHOT_UTC_CLARIFICATION = (
-    'Sebutkan timestamp UTC dan candle tertutup terakhir yang benar-benar cocok '
-    'antara chart dan CSV untuk masing-masing timeframe, serta bagian yang belum tervalidasi.')
+    'Sebutkan timestamp UTC dan candle tertutup terakhir yang terlihat pada '
+    'masing-masing chart, serta bagian yang belum tervalidasi.')
 
 FINAL_SETUP_JSON_REQUEST = (
     'Jika keputusanmu sudah final, balas JSON singkat: COIN, ARAH, ENTRY, TP, SL. '
@@ -81,7 +81,12 @@ def _require_web_prompt(text):
 
 def _render_web_prompt(native, payload):
     formatter = getattr(native, 'user_prompt', None)
-    return _require_web_prompt(formatter(payload) if callable(formatter) else payload.get('prompt'))
+    rendered = _require_web_prompt(formatter(payload) if callable(formatter) else payload.get('prompt'))
+    # Historical cached drafts stay readable but must not authorize a new
+    # chart upload under their old file contract.
+    if data_file_mode(native, payload) and chart_only_question(rendered) != rendered:
+        raise ValueError('NATIVE_WEB_PROMPT_POLICY_REFUSED')
+    return rendered
 
 
 def _compose_question(client, request):
@@ -132,6 +137,10 @@ def _store_new_composed_prompt(cache, payload, question, model_request_id):
     def render(projected):
         return final_json_prompt(payload, compact_protocol(original(projected), payload))
     view.original = render
+    if (payload.get('output_schema', {}).get('required') == ['symbol', 'order_ref', 'decision']
+            and chart_only_question(question) != question):
+        from .native_prompt_composition import outbound_question
+        question = chart_only_question(outbound_question(question))
     return view.store(payload, question, model_request_id)
 
 
@@ -522,9 +531,9 @@ class DelegatedDOMBridge:
                 _received['before_upload']()
             bound = self.bridge._upload(composers[0], followup_payload, artifacts)
             names = list(self.bridge.uploaded_names)
-            if (type(bound) is not list or len(bound) != 2 or len(names) != (4 if file_mode else 2)
+            if (type(bound) is not list or len(bound) != 2 or len(names) != 2
                     or any(type(name) is not str or not name or len(name) > 240 for name in names)
-                    or len(set(names)) != (4 if file_mode else 2)
+                    or len(set(names)) != 2
                     or transcript() != prefix):
                 unknown()
             identifiers = set()
@@ -655,7 +664,7 @@ class DelegatedDOMBridge:
             def refresh_for_setup():
                 reference = {'symbol': active_context['symbol'],
                     'observed_at': active_context['fetched_at'], 'server_time_ms': active_context['server_time']}
-                send_followup('Aku kirim chart 1H/15M dan CSV terbaru untuk coin yang sama. '
+                send_followup('Aku kirim chart 1H/15M terbaru untuk coin yang sama. '
                     'Perbarui keputusan berdasarkan kondisi terkini.', reference, observed_turns, answer, phase)
             if phase in ('ANALYSIS', 'PENDING_REVIEW'):
                 observed = active_context.get('fetched_at') if isinstance(active_context, dict) else None
@@ -681,10 +690,10 @@ class DelegatedDOMBridge:
                     # remain their real production values throughout.
                     reference = {'symbol': active_context.get('symbol'),
                         'observed_at': observed, 'server_time_ms': active_context.get('server_time')}
-                    question = ('Aku kirim chart 1H/15M dan CSV terbaru untuk '+str(active_context.get('symbol'))+'. '
+                    question = ('Aku kirim chart 1H/15M terbaru untuk '+str(active_context.get('symbol'))+'. '
                         'Lanjutkan analisis berdasarkan bahan ini dan pembahasan sebelumnya.'
                         if received_refresh else
-                        'Aku kirim chart 1H/15M dan CSV terbaru untuk coin yang sama. '
+                        'Aku kirim chart 1H/15M terbaru untuk coin yang sama. '
                         'Perbarui keputusan berdasarkan kondisi terkini.')
                     if received_refresh and _received.get('manual_contexts'):
                         question+=' '+FINAL_SETUP_JSON_REQUEST
@@ -736,6 +745,8 @@ class DelegatedDOMBridge:
                     from .native_analysis_receipt import refuse_reviewed_no_progress
                     def render_prior(question):
                         from .native_analysis_receipt import question_was_answered
+                        if phase in ('ANALYSIS', 'PENDING_REVIEW'):
+                            question = chart_only_question(question)
                         if entry_sl:
                             followup = dict(payload, prompt=_entry_sl_question(question), context=active_context)
                             return final_json_prompt(followup, self.native.user_prompt(followup),
@@ -924,6 +935,12 @@ class DelegatedDOMBridge:
                     if parse_error == 'NEUROBRO_INPUT_UNREADABLE' else
                     'Ringkas COIN dan keputusan TAHAN/BATALKAN untuk order ini.'
                     if phase == 'PENDING_REVIEW' else FINAL_SETUP_JSON_REQUEST)
+                if review_top50 and entry_sl and phase == 'ANALYSIS' and parse_error == 'NEUROBRO_SETUP_CONDITIONAL':
+                    # A valid JSON price does not establish whether a condition
+                    # has been met. Keep Neurobro in charge of the decision.
+                    required_question = (
+                        'Apakah syarat konfirmasi ENTRY yang kamu sebutkan sudah terpenuhi sehingga '
+                        'LIMIT ENTRY berlaku sekarang, atau keputusanmu saat ini HOLD?')
                 if (review_top50 and phase == 'ANALYSIS' and parse_error == 'NEUROBRO_INPUT_UNREADABLE'
                         and re.search(r'\b(?:tidak|belum)\s+ada\s+data\s+lampiran\s+yang\s+tervalidasi\b',
                                       answer, re.I)
@@ -987,6 +1004,8 @@ class DelegatedDOMBridge:
                             'dalam bentuk COIN: simbol USDT Perpetual.')
             if phase == 'SCREENING':
                 question = final_json_prompt(payload, question)
+            if phase in ('ANALYSIS', 'PENDING_REVIEW'):
+                question = chart_only_question(question)
             if entry_sl and phase == 'ANALYSIS':
                 question = _entry_sl_question(question)
             if (review_top50 and generic_attachment_question(question)
@@ -1099,15 +1118,14 @@ class DelegatedDOMBridge:
                 archive_root=self.daily_room.store.root if self.daily_room is not None else None,
                 retain_review_context=review_top50).install()
             if _received is not None:
-                # install() clears this operation's registry. Re-register the
-                # already observed turns so the native reader checks their two
-                # real PNGs and the live CSV tiles separately; four filenames
-                # must never be passed to its two-PNG parser as an unknown set.
+                # Legacy turns still require their actual CSV tiles. New
+                # turns and mixed continuations use their own bound PNG pair.
                 for names in state['turn_names']:
-                    if len(names) != 4 or len(set(names)) != 4:
+                    if (len(names) not in (2, 4) or len(set(names)) != len(names)
+                            or any(not name.endswith('.png') for name in names[:2])
+                            or any(not name.endswith('.csv') for name in names[2:])):
                         unknown()
-                    delivery.reader.turn_files[tuple(names)] = (
-                        tuple(names[:2]), tuple(names[2:]), delivery._witness)
+                    delivery.register_turn(names)
         self.bridge._answer = delegated_answer
         self.native.exact_json = operation_exact_json
         try:

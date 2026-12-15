@@ -67,7 +67,7 @@ class ReceivedHookTests(unittest.TestCase):
                 projected=case.hook.converter(case.bridge.uploads[0][0]['context'],now=case.now)
                 self.assertEqual({tf:len(rows)for tf,rows in projected['candles'].items()},{'15m':200,'1h':200})
                 self.assertEqual(set(projected['running_candles']),{'15m','1h'})
-                self.assertIn('chart 1H/15M dan CSV terbaru',case.bridge.messages[-2]['text'])
+                self.assertIn('chart 1H/15M terbaru',case.bridge.messages[-2]['text'])
                 self.assertNotIn('batas waktu candle tertutup UTC',case.bridge.messages[-2]['text'])
 
     def test_top50_after_restart_does_not_resend_answered_question(self):

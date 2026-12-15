@@ -57,7 +57,12 @@ class InitialEvaluationCustodyTests(unittest.TestCase):
             received_at=self.captured_at + 10, chart_max_age=180)
         f.index = archive.record_capture_lookup(f.root, f.capture, f.wire)
         self.rendered_prompt = 'Bahan asli untuk ' + symbol + '.\n' + f.payload['marker']
-        retain_prepared(f.root, f.wire, f.charts, f.names, f.csvs, self.rendered_prompt,
+        self.retain_turn(f.csvs)
+
+    def retain_turn(self, files):
+        f = self.f
+        symbol = f.context['symbol']
+        retain_prepared(f.root, f.wire, f.charts, f.names, files, self.rendered_prompt,
             observed_at=self.captured_at + 2)
         self.prepared = read_prepared(f.root, f.wire)[0]
         self.cache = dict(schema_version=1, operation=f.payload['operation'], payload_sha256=sha(f.wire),
@@ -99,6 +104,36 @@ class InitialEvaluationCustodyTests(unittest.TestCase):
     def snapshot(self):
         return {str(path.relative_to(self.f.root)): path.read_bytes()
             for path in Path(self.f.root).rglob('*') if path.is_file()}
+
+    def test_chart_only_initial_receipt_binds_two_tiles_but_four_internal_records(self):
+        from agent.native_evaluation_browser import HistoricalEvaluation
+        f = self.f
+        for record in (self.prepared, self.review):
+            (Path(f.root) / record['name']).unlink()
+        f.names = f.names[:2]
+        self.retain_turn([])
+        manifest = f.manifest()
+        self.assertEqual(manifest['delivery_custody']['chart_attachment_names'], f.names)
+        self.assertEqual(len(manifest['files']), 4)
+        group = archive.read_bound_material_files(f.root, manifest, charts=f.reader.charts)
+        self.assertEqual([row['name'] for row in group['pngs']], f.names)
+        self.assertEqual([row['buffer'] for row in group['csvs']], [row['buffer'] for row in f.csvs])
+        tile = Mock()
+        tile.evaluate.return_value = True
+        room = SimpleNamespace(store=SimpleNamespace(root=f.root), full_turns=lambda: self.rows,
+            original_visible=lambda _: [tile, Mock()])
+        historical = HistoricalEvaluation.__new__(HistoricalEvaluation)
+        historical.owner = SimpleNamespace(daily_room=room, bridge=SimpleNamespace(uploaded_names=[]),
+            native=SimpleNamespace(MESSAGE='native-message', USER_BODY='native-user-body'))
+        historical.request = dict(historical_materials=[manifest],
+            source_neurobro_replies=[dict(text=self.reply, sha256=text_sha(self.reply))])
+        self.assertEqual(historical._turn_witness(0)['attachment_names'], f.names)
+        tile.evaluate.return_value = False
+        with self.assertRaisesRegex(ValueError, 'HISTORICAL_FILES_NOT_READABLE'):
+            historical._turn_witness(0)
+        self.rows[0]['attachments'] = f.names[:1]
+        with self.assertRaisesRegex(ValueError, 'HISTORICAL_TURN_NOT_READABLE'):
+            historical._turn_witness(0)
 
     def test_initial_records_bind_four_original_files_with_honest_typed_custody(self):
         result = self.f.read()

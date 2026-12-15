@@ -38,6 +38,9 @@ class ResolvedAttachmentHoldTests(unittest.TestCase):
         suffix = '\n\n' + footer + '\n\n' + 'Akhiri jawaban dengan JSON.'
         self.assertTrue(_posted_ranked_clarification(question, question, symbol))
         self.assertTrue(_posted_ranked_clarification(question + suffix, question, symbol))
+        new_suffix = suffix.replace(' dan CSV masing-masing 200 candle tertutup', '')
+        self.assertTrue(_posted_ranked_clarification(question + new_suffix, question, symbol))
+        self.assertFalse(_posted_ranked_clarification(question + new_suffix, question, 'ETHUSDT'))
         self.assertTrue(_posted_ranked_clarification(question + CONTEXT_SEPARATOR + '{}', question, symbol))
         longer = question + '\n\n' + 'Jelaskan juga alasan level ENTRY.' + suffix
         self.assertFalse(_posted_ranked_clarification(longer, question, symbol))

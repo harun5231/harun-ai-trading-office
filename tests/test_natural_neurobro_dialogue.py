@@ -818,7 +818,7 @@ class CurrentMaterialConversationTests(unittest.TestCase):
         fixture.bridge.after_click = after_click
         result = fixture.ask()
         self.assertEqual(fixture.bridge.clicks, 2)
-        self.assertTrue(fixture.bridge.messages[2]['text'].startswith('Aku kirim chart 1H/15M dan CSV terbaru untuk coin yang sama.'))
+        self.assertTrue(fixture.bridge.messages[2]['text'].startswith('Aku kirim chart 1H/15M terbaru untuk coin yang sama.'))
         self.assertEqual(fixture.reasoner.request.call_count, 1)
         fixture.refresh.assert_called_once()
         self.assertEqual(result['assistant_text'], fixture.bridge.final)
