@@ -23,7 +23,10 @@ class NativeChartWitnessTests(unittest.TestCase):
         original = json.loads(fixture.read_text())['functions']['image_artifacts']
         self.assertEqual(original['sha256'], protocol._ARTIFACTS_SHA256)
         self.assertEqual(protocol._DOM_SHA256, NATIVE_DOM_SHA256)
-        self.source = ('\n' * (original['line'] - 1) + original['source']).encode()
+        # Imports in the real module change the compiler's global name resolution.
+        header = 'import hashlib, os, re\nfrom pathlib import Path\n'
+        self.source = (header + '\n' * (original['line'] - 1 - header.count('\n')) +
+                       original['source']).encode()
         self.native = dict(__name__='browser_runtime.dom', __file__=protocol._DOM_PATH,
             request_kind=lambda value, files: 'ANALYSIS', NotSubmitted=NotSubmitted,
             datetime=datetime, timezone=timezone, os=os, re=re, Path=Path, hashlib=hashlib,

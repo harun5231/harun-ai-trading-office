@@ -295,20 +295,17 @@ def _install_image_artifacts(namespace):
     if raw.count(old.encode()) != 1 or hashlib.sha256(trial).hexdigest() != _DOM_TRIAL_SHA256:
         raise ValueError(failure)
 
-    def isolated_code(parsed):
-        # Preserve the original feature flags and line numbers. Compile only
-        # this declaration with the interpreter's current optimization level.
-        body = [node for node in parsed.body if (isinstance(node, ast.ImportFrom)
-                and node.module == '__future__') or (isinstance(node, ast.FunctionDef)
-                and node.name == 'image_artifacts')]
-        module = compile(ast.Module(body=body, type_ignores=[]), _DOM_PATH, 'exec', dont_inherit=True)
+    def witness_code(parsed):
+        # Module imports affect CPython's bytecode for global lookups. Compile
+        # the entire pinned AST without executing it or re-running the installer.
+        module = compile(parsed, _DOM_PATH, 'exec', dont_inherit=True)
         codes = [code for code in module.co_consts if type(code) is CodeType and code.co_name == 'image_artifacts']
         if len(codes) != 1:
             raise ValueError(failure)
         return codes[0]
 
-    original = isolated_code(tree)
-    widened = isolated_code(ast.parse(trial, filename=_DOM_PATH))
+    original = witness_code(tree)
+    widened = witness_code(ast.parse(trial, filename=_DOM_PATH))
     if (original.co_consts.count(old) != 1 or widened.co_consts.count(new) != 1
             or original.co_code != widened.co_code):
         raise ValueError(failure)
