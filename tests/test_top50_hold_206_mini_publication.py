@@ -58,7 +58,7 @@ class PublicationScopeTests(unittest.TestCase):
                          candidate_path: publisher.digest(publisher.discussion_structure_inputs()[candidate_path])})
         self.assertEqual(publication.after[candidate_path], publisher.TERRA_V1.before[candidate_path])
 
-    def test_terra_overlays_client_on_deployed_advisory_with_same_provider(self):
+    def test_terra_overlays_client_on_deployed_two_chart_image_with_same_provider(self):
         original, deployed, p = publisher.TERRA_V1, publisher.TERRA_V2, publisher.TERRA
         self.assertEqual(original.parent_id, "sha256:36257872f68b81d92d4af116f5b4b266fbc413e5469a10f1053fd4465dc0f9d3")
         self.assertEqual(original.parent_revision, "06273d79cf03c93a82d49ee95d151a23a4eec9ef")
@@ -99,12 +99,21 @@ class PublicationScopeTests(unittest.TestCase):
         self.assertEqual(publisher.digest(standard.build_terra_v5_source()), advisory.before[publisher.SERVICE])
         self.assertEqual(advisory.after[publisher.SERVICE], "0d92372707953ac4782c623ec6430f4182ee93a3e3738e1b695ca1ad52f4831f")
         self.assertEqual(advisory.after[publisher.LLM], "2eeb1dbe73beacad96ba921145248fcd245e66e42912b18aa74a407915f6282c")
-        self.assertEqual(p.name, "TOP50_DIALOGUE_TERRA_V8")
-        self.assertEqual(p.parent_id, "sha256:07e04fdafe2958cb3b9bb08c7c8997355110b1dd6daf674049b3dcaa674b80d7")
-        self.assertEqual(p.parent_revision, "74028922b7e1462573b792061d6153df960e2f9c")
-        self.assertEqual(p.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49456946651))
-        self.assertEqual(p.before, advisory.after)
-        prior_service = standard.build_terra_v6_source()
+        charts = publisher.TERRA_V8
+        self.assertEqual(charts.name, "TOP50_DIALOGUE_TERRA_V8")
+        self.assertEqual(charts.parent_id, "sha256:07e04fdafe2958cb3b9bb08c7c8997355110b1dd6daf674049b3dcaa674b80d7")
+        self.assertEqual(charts.parent_revision, "74028922b7e1462573b792061d6153df960e2f9c")
+        self.assertEqual(charts.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49456946651))
+        self.assertEqual(charts.before, advisory.after)
+        self.assertEqual(publisher.digest(standard.build_terra_v6_source()), charts.before[publisher.SERVICE])
+        self.assertEqual(charts.after[publisher.SERVICE], "27fc0bed2405ea76227c1d46eeb2fa8cc2c0a0c9567a3f829d623bba75b9086f")
+        self.assertEqual(charts.after[publisher.LLM], "8c12e8310d9208873418edb9f55f8d297e76ecccf3be834c6e27da97c76da5dd")
+        self.assertEqual(p.name, "TOP50_DIALOGUE_TERRA_V9")
+        self.assertEqual(p.parent_id, "sha256:f3eb2c61953de0ff1609be69662ef27a53f75d3a4ead3be18849091d380fa6b4")
+        self.assertEqual(p.parent_revision, "0b4a395e9e61049fcfc9a01bd009d3cad72fdd4d")
+        self.assertEqual(p.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49518123255))
+        self.assertEqual(p.before, charts.after)
+        prior_service = standard.build_terra_v8_source()
         self.assertEqual(publisher.digest(prior_service), p.before[publisher.SERVICE])
         files = publisher.terra_inputs()
         self.assertEqual(files[publisher.SERVICE], prior_service.replace(
@@ -141,6 +150,7 @@ class PublicationScopeTests(unittest.TestCase):
             self.assertIn(quota.after[path], publisher.smoke_fixture(quota))
             self.assertIn(entry_sl.after[path], publisher.smoke_fixture(entry_sl))
             self.assertIn(advisory.after[path], publisher.smoke_fixture(advisory))
+            self.assertIn(charts.after[path], publisher.smoke_fixture(charts))
         self.assertIn("gpt-5-mini", publisher.smoke_fixture(publisher.DISCUSSION_STRUCTURE))
 
     def test_published_client_describes_only_the_live_chart_pair(self):
@@ -159,10 +169,10 @@ class PublicationScopeTests(unittest.TestCase):
         archived = ADVISORY_CSV_PROMPT.replace("[COIN]", "EVAAUSDT")
         self.assertIn("chart, CSV", client.OpenAIDialogue.instructions("COMPOSE_ANALYSIS", archived))
 
-    def test_terra_requires_exact_advisory_parent_before_publication(self):
+    def test_terra_requires_exact_chart_parent_before_publication(self):
         service = standard.build_source()
         with patch.object(standard, "build_source", return_value=service), \
-                patch.object(standard, "build_terra_v6_source", return_value=b"stale parent"):
+                patch.object(standard, "build_terra_v8_source", return_value=b"stale parent"):
             with self.assertRaisesRegex(RuntimeError, "TERRA_SERVICE_PIN_MISMATCH"):
                 publisher.terra_inputs()
 

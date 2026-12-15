@@ -159,12 +159,23 @@ TERRA_V6 = Publication(
 
 # V7 was published without activation. Bind the chart-only client to the
 # observed V6 release, preserving the provider, composer and bridge bytes.
-TERRA = Publication(
+TERRA_V8 = Publication(
     "TOP50_DIALOGUE_TERRA_V8", "dialogue-top50-terra",
     "sha256:07e04fdafe2958cb3b9bb08c7c8997355110b1dd6daf674049b3dcaa674b80d7",
     "74028922b7e1462573b792061d6153df960e2f9c",
-    TERRA_V6.after, {**TERRA_V6.after, SERVICE: runtime.SOURCE_SHA256, LLM: runtime.MODEL_SOURCE_SHA256},
+    TERRA_V6.after, {**TERRA_V6.after, SERVICE: runtime.TERRA_V8_SERVICE_SHA256, LLM: runtime.TERRA_V8_MODEL_SHA256},
     dict(model="gpt-6.1-terra", parent_activation_run=49456946651),
+    contract=TERRA_CONTRACT,
+)
+
+
+# Keep the active V8 chart-only base, including provider and native composer.
+TERRA = Publication(
+    "TOP50_DIALOGUE_TERRA_V9", "dialogue-top50-terra",
+    "sha256:f3eb2c61953de0ff1609be69662ef27a53f75d3a4ead3be18849091d380fa6b4",
+    "0b4a395e9e61049fcfc9a01bd009d3cad72fdd4d",
+    TERRA_V8.after, {**TERRA_V8.after, SERVICE: runtime.SOURCE_SHA256, LLM: runtime.MODEL_SOURCE_SHA256},
+    dict(model="gpt-6.1-terra", parent_activation_run=49518123255),
     contract=TERRA_CONTRACT,
 )
 
@@ -233,7 +244,7 @@ def terra_inputs():
         compile(raw, path, "exec")
     pin = TERRA.after[LLM].encode()
     need(result[SERVICE].count(pin) == 1 and TERRA.before[LLM].encode() not in result[SERVICE]
-         and digest(runtime.build_terra_v6_source()) == TERRA.before[SERVICE],
+         and digest(runtime.build_terra_v8_source()) == TERRA.before[SERVICE],
          "TERRA_SERVICE_PIN_MISMATCH")
     return result
 
@@ -319,7 +330,7 @@ def smoke_fixture(publication):
     for old, new in standard.items():
         need(fixture.count(old) == 1, "OFFLINE_SMOKE_HASH_PROFILE_MISMATCH")
         fixture = fixture.replace(old, new)
-    if publication in (TERRA_V1, TERRA_V2, TERRA_V3, TERRA_V4, TERRA_V5, TERRA_V6, TERRA):
+    if publication in (TERRA_V1, TERRA_V2, TERRA_V3, TERRA_V4, TERRA_V5, TERRA_V6, TERRA_V8, TERRA):
         need(fixture.count("gpt-5-mini") == 3, "OFFLINE_SMOKE_MODEL_PROFILE_MISMATCH")
         fixture = fixture.replace("gpt-5-mini", publication.evidence["model"])
     return fixture

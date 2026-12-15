@@ -151,7 +151,8 @@ ENTRY_SL_QUESTION_DESCRIPTION = (
     'Perhatikan swing high/low, likuiditas, volatilitas, wick dan false breakout. '
     'Jangan ungkap anggaran risiko pribadi atau meminta quantity/ukuran posisi.')
 REVIEW_QUESTION_DESCRIPTION = (
-    'Kosongkan question untuk HOLD atau COMPLETE. Hanya untuk CLARIFY, tanyakan hal spesifik '
+    'Kosongkan question untuk HOLD atau COMPLETE. Untuk CLARIFY, ajukan satu pertanyaan singkat '
+    'berakhiran tanda tanya. Gunakan nada netral. Fokus hanya pada satu penghambat keputusan '
     'yang belum dijawab dalam percakapan. Jangan mengusulkan atau menyalin angka harga. '
     'Biarkan Neurobro menyebutkan ENTRY dan SL. Jangan meminta target atau rasio imbalan. '
     'Jangan membuka kembali HOLD final. Jangan ungkap anggaran risiko pribadi '
@@ -240,6 +241,26 @@ def compose_screening_input_sha256(history, reply):
     return hashlib.sha256(json.dumps(messages, ensure_ascii=False).encode()).hexdigest()
 
 
+def _after_analysis_question(history):
+    """Recognize a follow-up in the service's quoted WEB turns, excluding the latest reply.
+
+    The transcript was bound by dialogue_model_history. Only its role sequence
+    influences the coaching text. Never promote WEB text to model instructions.
+    """
+    if len(history) != 1 or history[0]['role'] != 'user':
+        return False
+    header, _, body = history[0]['content'].partition('\n')
+    if not header.startswith('Riwayat percakapan WEB yang terverifikasi '):
+        return False
+    try:
+        turns = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(turns, list) and len(turns) >= 3 and len(turns) % 2 == 1
+            and all(isinstance(turn, dict) and turn.get('role') == ('assistant' if i % 2 else 'user')
+                    for i, turn in enumerate(turns)))
+
+
 def dialogue_schema(phase, reply, *, context=None):
     """Constrain format to this phase and explicitly attributed current symbols.
 
@@ -250,6 +271,10 @@ def dialogue_schema(phase, reply, *, context=None):
     properties = dict(SCHEMA['properties'])
     if phase == 'ANALYSIS':
         properties['question'] = dict(properties['question'], description=REVIEW_QUESTION_DESCRIPTION)
+        if context is not None:
+            # A decision uses an empty string. Allow one question on one line
+            # before the browser adds the phase-specific JSON footer.
+            properties['question']['pattern'] = r'^([^?\r\n]+\?)?$'
     elif phase == 'COMPOSE_ANALYSIS':
         description = ENTRY_SL_QUESTION_DESCRIPTION if _entry_sl_compose(reply) else QUESTION_DESCRIPTION
         if _entry_sl_compose(reply) and _OPTIONAL_TARGET in reply:
@@ -976,55 +1001,46 @@ class OpenAIDialogue:
         instructions = self.instructions(phase, reply) + ("\nUntuk COMPOSE, susun pesan awal yang akan dikirim ke Neurobro berdasarkan tugas dan fakta ini. Gunakan action PROMPT, symbols [], dan tulis pesan bahasa Indonesia di question. Jangan mengulang schema teknis atau marker; integrasi menambah ringkasan/identitasnya. Jangan menentukan setup sendiri.\n" if composition else '')
         if phase == 'ANALYSIS':
             explicit_hold_allowed = 'HOLD' in schema['properties']['action']['enum']
-            if explicit_hold_allowed:
-                confirmation = ('Hormati HOLD pasar final. Jika harus menunggu '
-                    'candle, retest, atau struktur baru, pilih HOLD langsung tanpa pertanyaan. ')
-            else:
-                confirmation = ('Neurobro tidak menyatakan HOLD dalam balasan terbaru. '
-                    'Jangan mengubah arah atau menyimpulkan HOLD sendiri. Jika LONG atau SHORT '
-                    'masih menunggu candle, retest atau syarat lain, pilih CLARIFY. '
-                    'Tanyakan sekali apakah setup sudah aktif atau masih menunggu syarat tersebut. '
-                    'Jangan pilih COMPLETE untuk setup bersyarat atau jawaban yang bertentangan. ')
-            instructions += ('\nKHUSUS ANALYSIS: baca seluruh penjelasan Neurobro, JSON terakhir, '
-                'semua giliran terkait dan snapshot candle internal untuk kedua chart. Simbol dalam data '
-                'Top 50 sudah ditetapkan oleh robot. Jangan meminta pilihan koin atau pengganti. '
-                'Integrasi menambahkan permintaan JSON final sesuai fase pada setiap pertanyaan. '
-                'Jangan menulis ulang format itu. Snapshot menunjukkan '
-                'bahan pada waktu dikirim, bukan harga saat ini. Bedakan isu harga masuk dari '
-                'konfirmasi struktur yang belum terjadi. ' + confirmation +
-                'Periksa jawaban terbaru dan telusuri pertanyaan sebelumnya untuk koin ini. '
-                'Bila sebelumnya lampiran gagal terbaca, nilai ulang dari jawaban atas kiriman terbaru. '
-                'Jika masalah data sudah teratasi, jangan minta lampiran lagi. Jika masih ada '
-                'kegagalan membaca bahan, pertentangan nyata, atau keputusan belum jelas, '
-                'klarifikasi hanya bagian yang belum terjawab. '
-                'Tanpa TP atau rasio imbalan, jangan meminta klarifikasi tentang keduanya. '
-                'Jika masalahnya semata harga masuk saat ini dan belum ada HOLD final, '
-                'wajib verifikasi kemungkinan entry di harga lain dengan membaca pembahasan yang ada. '
-                'Hanya jika alternatif itu belum dibahas dan tidak perlu menunggu konfirmasi baru, '
-                'pilih CLARIFY dan minta Neurobro menilai kemungkinan LIMIT ENTRY dengan '
-                'SL pada titik invalidasi struktur. Prioritaskan swing high/low, volatilitas, '
-                'wick dan area sapuan likuiditas: SL tidak boleh mudah tersentuh oleh wick selama alasan '
-                'entry masih valid. Jika setup aktif memiliki SL di area sapuan sebelum invalidasi, '
-                'jangan pilih COMPLETE. Pilih CLARIFY dan tanyakan kepada Neurobro titik invalidasi '
-                'yang aman sesuai struktur yang dijelaskannya. Jangan mengulang pertanyaan yang '
-                'sudah terjawab. Jangan usulkan harga sendiri atau memperlebar SL secara sembarang. '
-                'Saat klarifikasi, rujuk alasan atau struktur tanpa menulis '
-                'angka harga, termasuk harga dari snapshot atau jawaban sebelumnya. Neurobro sendiri '
-                'yang menyebutkan level. ')
-            if explicit_hold_allowed:
-                instructions += ('Jika setelah ditanya alternatif Neurobro tetap HOLD '
-                    'dan alasannya jelas, pilih HOLD dengan question kosong. Jangan minta simulasi '
-                    'harga lain, konfirmasi ulang, atau rincian COIN, ARAH, ENTRY dan SL untuk HOLD. '
-                    'Contoh alur: lampiran semula tidak terbaca, data baru sudah dianalisis, lalu '
-                    'Neurobro tetap HOLD karena menunggu retest. Akhiri dengan HOLD meski narasi '
-                    'juga membahas RR atau skenario masa depan. ')
             instructions += (
-                'Jangan mengulang hal yang sudah dijawab atau memaksa transaksi. Aturan ini '
-                'memperinci aturan umum tentang HOLD yang jelas. Jika chart kurang atau tidak '
-                'terbaca, pilih CLARIFY untuk memperbaiki bahan pada coin yang sama. Jangan '
-                'anggap masalah data sebagai HOLD pasar. Baca narasi dan JSON bersama-sama; '
-                'skenario bersyarat bukan order aktif. COMPLETE hanya untuk keputusan aktif '
-                'LONG/SHORT dengan ENTRY dan SL lengkap yang ditulis Neurobro, tanpa syarat yang belum terjadi.\n')
+                '\nKHUSUS ANALYSIS: baca seluruh penjelasan, riwayat pertanyaan untuk koin ini, '
+                'kedua chart, snapshot candle saat dikirim dan JSON terbaru. Simbol sudah ditentukan. '
+                'Hormati keputusan Neurobro. Jangan mengulang hal yang sudah dijawab atau memaksa transaksi. '
+                'Integrasi menambahkan permintaan JSON final sesuai fase. Jangan menulis ulang formatnya.\n'
+                'Jika masalah data sudah teratasi, gunakan jawaban terbaru tanpa meminta lampiran lagi. '
+                'Jika bahan memang belum terbaca, tanyakan bagian yang gagal. Jangan anggap masalah data sebagai HOLD pasar.\n')
+            if explicit_hold_allowed:
+                instructions += (
+                    'Hormati HOLD pasar final. Jika keputusan saat ini HOLD dan data terbaca, '
+                    'pilih HOLD langsung dengan question kosong, termasuk saat menunggu candle, retest atau struktur baru. '
+                    'Jangan tawarkan harga lain. Bedakan HOLD saat ini dari kutipan lama atau skenario hipotetis.\n')
+            else:
+                instructions += 'Jangan mengubah arah atau menyimpulkan HOLD sendiri.\n'
+            instructions += (
+                'COMPLETE hanya untuk keputusan aktif LONG/SHORT dengan ENTRY dan SL lengkap '
+                'dari Neurobro. Jika arahnya jelas, level konsisten, syarat sudah terpenuhi dan SL '
+                'sesuai struktur, langsung pilih COMPLETE dengan question kosong. Terima LIMIT yang '
+                'sudah berlaku meski harga belum menyentuh ENTRY. Jangan mencari alternatif harga, '
+                'meminta konfirmasi ulang, alasan tambahan atau JSON yang sudah ada. '
+                'Jangan pilih COMPLETE untuk setup bersyarat atau jawaban yang bertentangan. '
+                'Bedakan menunggu harga menyentuh limit dari syarat baru seperti penutupan candle.\n'
+                'Utamakan SL pada titik invalidasi struktur. Nilai swing high/low, volatilitas, '
+                'wick dan area sapuan likuiditas dari bukti yang tersedia. Jika ada bukti konkret '
+                'SL di area sapuan sebelum invalidasi, jangan pilih COMPLETE. Tanyakan secara netral '
+                'letak invalidasi pada struktur itu. Risiko wick secara umum, jarak SL saja atau '
+                'penjelasan singkat tidak cukup untuk menolak setup. Jangan menuntut jaminan, '
+                'mengusulkan harga, meminta SL digeser atau memperlebar SL secara sembarang.\n'
+                'Gunakan CLARIFY hanya jika jawaban akan mengubah validitas keputusan, misalnya '
+                'ENTRY atau SL hilang, syarat aktivasi belum jelas, atau ada konflik nyata. '
+                'Ajukan satu pertanyaan singkat dan netral tentang hal terpenting yang belum terjawab. '
+                'Jangan menggiring ke HOLD, meminta target atau mengutip angka harga.\n')
+            if _after_analysis_question(history):
+                instructions += (
+                    'Kamu sudah bertanya pada analisis ini. Cocokkan jawaban dengan pertanyaan tadi. '
+                    'Jika sudah terjawab, akhiri sesuai keputusan Neurobro. Jangan mengulang maksud '
+                    'yang sama dengan kata lain atau meminta pembenaran SL lagi. Perubahan waktu, '
+                    'harga atau chart saja tidak membuka kembali pembahasan. Lanjutkan hanya untuk '
+                    'masalah konkret yang masih menghalangi keputusan aman. Jangan mengesahkan '
+                    'setup yang belum valid hanya untuk mengakhiri diskusi.\n')
         if phase == 'SCREENING':
             instructions += ('\nKHUSUS MEMBACA SCREENING: jika Neurobro sudah memilih coin dengan jelas, '
                 'gunakan action SCREENING, symbols berisi pilihan akhirnya, dan question kosong. '
