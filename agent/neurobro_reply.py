@@ -107,6 +107,10 @@ _READABLE_ANALYSIS_INPUT = re.compile(
     re.I)
 _ANALYSIS_INPUT_NONCOMPLAINTS = tuple(re.compile(p, re.I) for p in (
     _NO_UNREADABLE_PART,
+    # In a readable, authored HOLD, "bukan entry saat ini" describes
+    # the signal. Keep CSV and any separate file complaints in scope.
+    r'\b(?:arah|konfirmasi|setup|entry|sinyal|struktur)[ \t]*[,;:][ \t]+bukan[ \t]+'
+    r'(?:entry|sinyal|setup|konfirmasi|arah)[ \t]+saat[ \t]+ini(?=[ \t]*(?:[.!;]|$))',
     r'\bharga\s+(?:pada\s+)?(?:(?:dua|kedua)\s+)?screenshot\s+(?:juga\s+)?'
     r'(?:berbeda\s+sedikit|sedikit\s+berbeda)\s+karena\s+diambil\s+pada\s+'
     r'(?:momen|waktu)\s+(?:yang\s+)?berbeda(?=[ \t]*(?:[.!]|$))',

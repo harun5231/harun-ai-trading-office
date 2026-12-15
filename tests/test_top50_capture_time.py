@@ -129,6 +129,31 @@ class CaptureTimeTests(unittest.TestCase):
             with self.subTest(note=note):
                 self.assertTrue(parser.analysis_input_unreadable(note+hold('RIVERUSDT'), readable_hold_caveats=True))
 
+    def test_no_entry_disclaimer_is_not_a_csv_defect(self):
+        for intro in ('Chart dan CSV terbaca, level ini untuk konfirmasi, bukan entry saat ini.',
+                      'Kedua screenshot dan CSV terbaca; zona ini untuk setup, bukan sinyal saat ini.'):
+            reply = intro + ' Keputusan tetap HOLD.' + hold('LINKUSDT')
+            self.assertTrue(parser.analysis_input_unreadable(reply))
+            self.assertEqual(parser.parse_reply_for_payload(reply, payload('LINKUSDT'))['side'], 'HOLD')
+            self.check_reviewed_hold(intro + ' Keputusan tetap HOLD.')
+
+    def test_readable_note_still_blocks_bad_materials_or_trade(self):
+        text = 'Chart dan CSV terbaca, level ini untuk konfirmasi, bukan entry saat ini.'
+        for note in (text.replace('terbaca', 'dikirim'), text.replace('entry saat ini', 'candle tertutup'),
+                     text.replace('entry saat ini', 'data LINKUSDT'), text + ' CSV 15m bukan candle tertutup.',
+                     text + ' CSV 1h belum diterima.', text + ' Chart tidak sesuai.',
+                     text + ' Screenshot 15m salah.', text + ' Lampiran tidak lengkap.',
+                     text + ' Kecuali CSV 15m.', text + ' CSV tidak bisa dibaca.'):
+            with self.subTest(note=note):
+                with self.assertRaisesRegex(parser.ReplyIncomplete, 'NEUROBRO_INPUT_UNREADABLE'):
+                    parser.parse_reply_for_payload(note + hold('LINKUSDT'), payload('LINKUSDT'))
+        for suffix in ('', hold('BTCUSDT'), hold('LINKUSDT').replace('"SL": null', '"SL": "1"'),
+                       json.dumps(dict(COIN='LINKUSDT', ARAH='LONG', ENTRY=10, TP=12, SL=9)),
+                       json.dumps(dict(COIN='LINKUSDT', ARAH='SHORT', ENTRY=10, TP=8, SL=11))):
+            with self.subTest(suffix=suffix):
+                with self.assertRaises(parser.ReplyIncomplete):
+                    parser.parse_reply_for_payload(text + '\n' + suffix, payload('LINKUSDT'))
+
     def test_real_hook_stops_after_reviewed_hold(self):
         for explanation in (MARKET + QUOTES, FORMAT, CORRECTION, INTRABAR):
             with self.subTest(explanation=explanation):
