@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from agent.dialogue_service import DialogueEngine, DialogueError
-from agent.llm import OpenAIDialogue
+from agent.llm import OpenAIDialogue, dialogue_schema
 from agent.memory import Memory
 from agent.models import AgentError
 from agent.native_data_files import FINAL_JSON_REQUEST_ENDING, final_json_prompt
@@ -16,7 +16,7 @@ from tests import test_top50_answered_limit as eden
 from tests.test_mini_http_cooldown import CompletedBody
 from tests.test_top50_release import OP
 from worker.neuroapi import SETUP_SCHEMA_V4, setup
-from worker.top50_screening import prompt
+from worker.top50_screening import LEGACY_PROMPT, prompt
 
 
 class TerraDialogueTests(unittest.TestCase):
@@ -54,6 +54,7 @@ class TerraDialogueTests(unittest.TestCase):
 
     def test_ranked_hold_review_has_full_room_and_does_not_repeat_limit_after_restart(self):
         case = self.case
+        case.value['prompt'] = LEGACY_PROMPT.replace('[COIN]', 'BTCUSDT')
         case.bridge.initial = 'HOLD karena RR pada harga saat ini belum sesuai. BTCUSDT'
         case.bridge.final = eden.btc(eden.ANSWER)
         self.outputs = [('CLARIFY', eden.btc(eden.PRIOR)), ('HOLD', '')]
@@ -121,10 +122,43 @@ class TerraDialogueTests(unittest.TestCase):
         signal = setup(result['output'], 'BTCUSDT')
         self.assertEqual((signal.side, signal.entry, signal.sl, signal.tp), ('LONG', 65000, 64700, 65600))
 
+    def test_ranked_structural_stop_clarification_and_completion_without_target(self):
+        case = self.case
+        case.bridge.initial = 'BTCUSDT LONG, letak SL belum jelas karena masih dalam zona sapuan.'
+        case.bridge.final = ('SL di bawah swing low setelah sapuan likuiditas.\n'
+            '{"COIN":"BTCUSDT","ARAH":"LONG","ENTRY":"65000","SL":"64700"}')
+        question = 'Di mana SL BTCUSDT di luar sapuan wick sesuai invalidasi swing low?'
+        self.outputs = [('CLARIFY', question), ('COMPLETE', '')]
+        result = case.ask()
+        followup = case.bridge.messages[2]['text']
+        self.assertIn(question, followup)
+        self.assertNotRegex(followup, r'(?i)\b(?:TP|RR)\b|1:2|risk reward')
+        self.assertEqual(followup.count(FINAL_JSON_REQUEST_ENDING), 1)
+        self.assertTrue(followup.endswith(FINAL_JSON_REQUEST_ENDING))
+        self.assertEqual((case.bridge.clicks, len(self.calls)), (2, 2))
+        signal = setup(result['output'], 'BTCUSDT', require_declared_rr=False, require_gross_rr=False)
+        self.assertEqual((signal.side, signal.entry, signal.sl, signal.tp), ('LONG', 65000, 64700, None))
+        self.assertIsNone(result['output']['risk_reward'])
+
+    def test_four_field_final_hold_does_not_trigger_another_send(self):
+        case = self.case
+        case.bridge.initial = ('BTCUSDT HOLD. Tunggu penutupan candle dan retest.\n'
+            '{"COIN":"BTCUSDT","ARAH":"HOLD","ENTRY":null,"SL":null}')
+        self.outputs = [('HOLD', '')]
+        self.assertEqual(case.ask()['output']['side'], 'HOLD')
+        self.assertEqual((case.bridge.clicks, len(self.calls)), (1, 1))
+
     def test_owner_prompt_and_pending_review_have_distinct_final_json(self):
         value = self.case.value
         initial = final_json_prompt(value, value['marker'])
         self.assertIn(value['prompt'], initial)
+        # Check the real worker template, not only isolated compose examples.
+        task = value['prompt']
+        instructions = OpenAIDialogue.instructions('COMPOSE_ANALYSIS', task)
+        description = dialogue_schema('COMPOSE_ANALYSIS', task)['properties']['question']['description']
+        self.assertIn('COIN, ARAH, ENTRY, SL', instructions)
+        self.assertNotRegex(initial + description, r'(?i)\b(?:TP|RR)\b|1:2|risk reward')
+        self.assertNotIn('1:2', instructions)
         self.assertTrue(initial.endswith(FINAL_JSON_REQUEST_ENDING))
         pending = dict(value, output_schema={'required': ['symbol', 'order_ref', 'decision']})
         text = final_json_prompt(pending, 'Apakah order BTCUSDT masih valid?')

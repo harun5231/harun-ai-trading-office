@@ -413,9 +413,9 @@ def dialogue_model_history(memory,request):
 
 def compose_recovery_payload(request,history,max_output_tokens):
     """Reconstruct only the source-pinned existing COMPOSE input; never dispatch."""
-    from .llm import INSTRUCTIONS,COMPOSE_TASK_HEADER,dialogue_schema,MAX_MODEL_INPUT_BYTES
+    from .llm import COMPOSE_TASK_HEADER,dialogue_schema,MAX_MODEL_INPUT_BYTES
     need(hashlib.sha256(Path(__file__).with_name('llm.py').read_bytes()).hexdigest()
-        =='078c133ab8c52d2895df394ded87ad85049b882bdf85c77eabf8b620e3272d7b',
+        =='8341efe15150bfe3bfcb3874998adcacb38711f5fa1632b75e204e17c64d83af',
         'DIALOGUE_OPERATION_UNKNOWN')
     need(request['phase'] in {'COMPOSE_ANALYSIS','COMPOSE_PENDING_REVIEW'}and type(history)is list
         and len(history)<=12 and all(type(row)is dict and set(row)=={'role','content'}
@@ -430,7 +430,7 @@ def compose_recovery_payload(request,history,max_output_tokens):
     messages=[dict(row)for row in history]+[{'role':'user','content':content}]
     encoded=json.dumps(messages,ensure_ascii=False).encode()
     need(len(encoded)<=MAX_MODEL_INPUT_BYTES,'DIALOGUE_OPERATION_UNKNOWN')
-    instructions=INSTRUCTIONS+'\nUntuk COMPOSE, susun pesan awal yang akan dikirim ke Neurobro berdasarkan tugas dan fakta ini. Gunakan action PROMPT, symbols [], dan tulis pesan bahasa Indonesia di question. Jangan mengulang schema teknis atau marker; integrasi menambah ringkasan/identitasnya. Jangan menentukan setup sendiri.\n'
+    instructions=OpenAIDialogue.instructions(request['phase'],request['reply'])+'\nUntuk COMPOSE, susun pesan awal yang akan dikirim ke Neurobro berdasarkan tugas dan fakta ini. Gunakan action PROMPT, symbols [], dan tulis pesan bahasa Indonesia di question. Jangan mengulang schema teknis atau marker; integrasi menambah ringkasan/identitasnya. Jangan menentukan setup sendiri.\n'
     return encoded,{'model':OpenAIDialogue.model,'store':False,'instructions':instructions,'input':messages,
         'max_output_tokens':max_output_tokens,'reasoning':{'effort':'low'},'text':{'format':{
             'type':'json_schema','name':'neurobro_dialogue','strict':True,

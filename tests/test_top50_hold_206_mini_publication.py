@@ -58,7 +58,7 @@ class PublicationScopeTests(unittest.TestCase):
                          candidate_path: publisher.digest(publisher.discussion_structure_inputs()[candidate_path])})
         self.assertEqual(publication.after[candidate_path], publisher.TERRA_V1.before[candidate_path])
 
-    def test_terra_inherits_deployed_model_and_contract_and_overlays_quota_recovery(self):
+    def test_terra_overlays_entry_sl_on_deployed_quota_recovery_with_same_provider(self):
         original, deployed, p = publisher.TERRA_V1, publisher.TERRA_V2, publisher.TERRA
         self.assertEqual(original.parent_id, "sha256:36257872f68b81d92d4af116f5b4b266fbc413e5469a10f1053fd4465dc0f9d3")
         self.assertEqual(original.parent_revision, "06273d79cf03c93a82d49ee95d151a23a4eec9ef")
@@ -75,11 +75,20 @@ class PublicationScopeTests(unittest.TestCase):
         self.assertEqual(tp.before, deployed.after)
         self.assertEqual(tp.after[publisher.SERVICE], "472714228ad9382311bd1e746a65c7ff6c4c3f5e6d3459d74a006a45d0113df7")
         self.assertEqual(tp.after[publisher.LLM], "3ee5526790acc13a8ebf6129bf4476921a48b9b27a1a4727ba938148948135ab")
-        self.assertEqual(p.name, "TOP50_DIALOGUE_TERRA_V4")
-        self.assertEqual(p.parent_id, "sha256:d7d00355315b12ef441671f83634c62c06e61891d897450a21cac8145622078d")
-        self.assertEqual(p.parent_revision, "6868f2aefb3d0278016bcd81b74f75452e3999bf")
-        self.assertEqual(p.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49057728323))
-        self.assertEqual(p.before, tp.after)
+        quota = publisher.TERRA_V4
+        self.assertEqual(quota.name, "TOP50_DIALOGUE_TERRA_V4")
+        self.assertEqual(quota.parent_id, "sha256:d7d00355315b12ef441671f83634c62c06e61891d897450a21cac8145622078d")
+        self.assertEqual(quota.parent_revision, "6868f2aefb3d0278016bcd81b74f75452e3999bf")
+        self.assertEqual(quota.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49057728323))
+        self.assertEqual(quota.before, tp.after)
+        self.assertEqual(quota.after[publisher.SERVICE], "066700c28e2943bb638dfc57f4697c7ec444b65ebd45fdce716ded501d58b041")
+        self.assertEqual(quota.after[publisher.LLM], "078c133ab8c52d2895df394ded87ad85049b882bdf85c77eabf8b620e3272d7b")
+        self.assertEqual(p.name, "TOP50_DIALOGUE_TERRA_V5")
+        self.assertEqual(p.parent_id, "sha256:0c84dfc84c4a84198867b73e367b7ca4bfe7155ed83be19e0552a2b5ffc5509f")
+        self.assertEqual(p.parent_revision, "31fd33ad07b9c41fbbd7c7ee9b641cec5080e741")
+        self.assertEqual(p.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49215230816))
+        self.assertEqual(p.before, quota.after)
+        self.assertEqual(publisher.digest(standard.build_terra_v4_source()), p.before[publisher.SERVICE])
         files = publisher.terra_inputs()
         self.assertEqual(set(files), {publisher.SERVICE, publisher.LLM})
         self.assertEqual(p.after, {**p.before, **{path: publisher.digest(raw) for path, raw in files.items()}})
@@ -110,7 +119,15 @@ class PublicationScopeTests(unittest.TestCase):
             self.assertIn(original.after[path], publisher.smoke_fixture(original))
             self.assertIn(deployed.after[path], publisher.smoke_fixture(deployed))
             self.assertIn(tp.after[path], publisher.smoke_fixture(tp))
+            self.assertIn(quota.after[path], publisher.smoke_fixture(quota))
         self.assertIn("gpt-5-mini", publisher.smoke_fixture(publisher.DISCUSSION_STRUCTURE))
+
+    def test_terra_requires_exact_quota_parent_before_publication(self):
+        service = standard.build_source()
+        with patch.object(standard, "build_source", return_value=service), \
+                patch.object(standard, "build_terra_v4_source", return_value=b"stale parent"):
+            with self.assertRaisesRegex(RuntimeError, "TERRA_SERVICE_PIN_MISMATCH"):
+                publisher.terra_inputs()
 
     def test_terra_refuses_legacy_oci_contract_label(self):
         p = publisher.TERRA
@@ -276,6 +293,8 @@ class PublicationScopeTests(unittest.TestCase):
                        "github.actor_id == '325709525'", "github.triggering_actor == 'harun5231'",
                        "github.ref == 'refs/heads/main'", "needs: check-top50-hold-206"):
             self.assertIn(needle, text)
+        self.assertIn("tests.test_terra_entrysl", text)
+        self.assertIn("tests.test_terra_quota_recovery", text)
         self.assertEqual(text.count("packages: write"), 1)
         self.assertIn("default: terra", text)
         self.assertIn("--terra --publish", text)

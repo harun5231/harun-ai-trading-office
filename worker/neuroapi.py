@@ -87,6 +87,13 @@ def setup(output,expected,*,require_declared_rr=True,require_gross_rr=True):
     if output['side']=='HOLD':
         if any(output[k] is not None for k in NUMERIC_FIELDS):raise Review('INVALID_SETUP_SCHEMA')
         return Hold(expected)
+    # Native V4 keeps the wire shape but a ranked ENTRY/SL-only decision
+    # has neither a proposed TP nor a proposed ratio. Never invent either.
+    if (not require_declared_rr and not require_gross_rr
+            and output['take_profit'] is None and output['risk_reward'] is None):
+        e,sl=setup_number(output['limit_entry']),setup_number(output['stop_loss'])
+        if not (sl<e if output['side']=='LONG' else e<sl):raise Review('INVALID_ENTRY_TP_SL')
+        return Signal(expected,output['side'],e,None,sl)
     e,tp,sl,rr=[setup_number(output[k]) for k in NUMERIC_FIELDS]
     if not (sl<e<tp if output['side']=='LONG' else tp<e<sl):raise Review('INVALID_ENTRY_TP_SL')
     if require_declared_rr and rr<2:raise Review('RISK_REWARD_BELOW_2')
@@ -102,6 +109,8 @@ def canonical_output(value,schema,catalog=None):
         return json.dumps({'symbols':list(symbols)})
     if schema in (SETUP_SCHEMA,SETUP_SCHEMA_V4):
         signal=setup(value,value.get('symbol'),require_declared_rr=False,require_gross_rr=False)
+        if signal.side!='HOLD' and signal.tp is None and schema!=SETUP_SCHEMA_V4:
+            raise Review('INVALID_SETUP_SCHEMA')
         fields={'symbol':signal.symbol,'side':signal.side,**{k:setup_number(value[k]) if value[k] is not None else None for k in NUMERIC_FIELDS}}
         return '{'+','.join(json.dumps(k)+':'+(format(v,'f') if isinstance(v,D) else json.dumps(v)) for k,v in fields.items())+'}'
     raise Review('INVALID_OUTPUT_SCHEMA')

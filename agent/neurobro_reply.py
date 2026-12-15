@@ -139,15 +139,27 @@ _TOP50_ANALYSIS_PROMPT_SHA256 = 'c56acdf2816e9aced208b7d29ab636b95389db7be00a1bf
 _ATTACHMENT_FALLBACK_QUESTION = 'Bagian mana dari lampiran yang belum terbaca atau tidak konsisten?'
 
 
-def _is_top50_analysis(payload):
+_ENTRY_SL_PROMPT_SHA256 = '387fad56273816240bea91d875e869488cf11f54667f954a675bbd4e9f0ddca0'
+
+
+def _analysis_template(payload):
     context = payload.get('context')
     if not isinstance(context, dict):
-        return False
+        return None
     symbol, operation, prompt = context.get('symbol'), payload.get('operation'), payload.get('prompt')
-    return (type(symbol) is type(operation) is type(prompt) is str
-        and re.fullmatch(r'[A-Z0-9]{2,24}USDT', symbol) is not None
-        and operation.endswith(':analysis-v9:' + symbol)
-        and hashlib.sha256(prompt.replace(symbol, '[COIN]').encode()).hexdigest() == _TOP50_ANALYSIS_PROMPT_SHA256)
+    if (type(symbol) is type(operation) is type(prompt) is str
+            and re.fullmatch(r'[A-Z0-9]{2,24}USDT', symbol)
+            and operation.endswith(':analysis-v9:' + symbol)):
+        return hashlib.sha256(prompt.replace(symbol, '[COIN]').encode()).hexdigest()
+    return None
+
+
+def _is_top50_analysis(payload):
+    return _analysis_template(payload) in (_TOP50_ANALYSIS_PROMPT_SHA256, _ENTRY_SL_PROMPT_SHA256)
+
+
+def entry_sl_analysis(payload):
+    return _analysis_template(payload) == _ENTRY_SL_PROMPT_SHA256
 
 
 def generic_attachment_question(question):
@@ -158,10 +170,11 @@ def generic_attachment_question(question):
 
 
 def _analysis_hold_summary(value):
-    return (type(value) is dict and set(value) == {'COIN', 'ARAH', 'ENTRY', 'TP', 'SL'}
+    return (type(value) is dict and set(value) in (
+            {'COIN', 'ARAH', 'ENTRY', 'TP', 'SL'}, {'COIN', 'ARAH', 'ENTRY', 'SL'})
         and type(value['COIN']) is str and re.fullmatch(PAIR, value['COIN'], re.I) is not None
         and type(value['ARAH']) is str and value['ARAH'].upper() == 'HOLD'
-        and all(value[key] is None for key in ('ENTRY', 'TP', 'SL')))
+        and all(value.get(key) is None for key in ('ENTRY', 'TP', 'SL')))
 
 
 def _technical_analysis_text(text, *, hold=False):
@@ -479,7 +492,7 @@ def _same_analysis_json(left, right):
         return all(left[key] is None and right[key] is None or
             left[key] is not None and right[key] is not None and
             Decimal(str(left[key]).replace(',', '.')) == Decimal(str(right[key]).replace(',', '.'))
-            for key in ('ENTRY', 'TP', 'SL'))
+            for key in ('ENTRY', 'TP', 'SL') if key in left)
     except (InvalidOperation, KeyError):
         return False
 
@@ -547,13 +560,17 @@ def _screening_description_scope(scope, selected):
     return prefix + separator + re.sub(r'\balternatif\b', '', line, flags=re.I)
 
 
-def _final_json_analysis(reply, *, readable_hold_caveats=False):
+def _final_json_analysis(reply, *, readable_hold_caveats=False, entry_sl=False):
     """Project an authored final public summary into the established ABI."""
     tail = _public_json_tail(reply, 'ANALYSIS', readable_hold_caveats=readable_hold_caveats)
     if tail is None:
         return None
     value, prefix = tail
-    if (type(value) is not dict or set(value) != {'COIN', 'ARAH', 'ENTRY', 'TP', 'SL'}
+    fields = {'COIN', 'ARAH', 'ENTRY', 'SL'}
+    no_target = (entry_sl and value.get('TP') is None or
+                 readable_hold_caveats and _analysis_hold_summary(value) and 'TP' not in value)
+    keys = ('ENTRY', 'SL') if no_target else ('ENTRY', 'TP', 'SL')
+    if (set(value) != fields | {'TP'} and not (no_target and set(value) == fields)
             or type(value['COIN']) is not str or type(value['ARAH']) is not str
             or re.fullmatch(PAIR, value['COIN'], re.I) is None
             or value['ARAH'].upper() not in {'LONG', 'SHORT', 'HOLD'}):
@@ -587,11 +604,11 @@ def _final_json_analysis(reply, *, readable_hold_caveats=False):
         if _conditional_json_intro(scope, ('LONG', 'SHORT', 'HOLD')):
             raise ReplyIncomplete('NEUROBRO_SETUP_CONDITIONAL')
     if direction == 'HOLD':
-        if any(value[key] is not None for key in ('ENTRY', 'TP', 'SL')):
+        if any(value[key] is not None for key in keys):
             raise ReplyIncomplete('NEUROBRO_DECISION_CONFLICT')
         return 'COIN: ' + value['COIN'] + '\nARAH: HOLD'
     levels = {}
-    for key in ('ENTRY', 'TP', 'SL'):
+    for key in keys:
         price = value[key]
         if type(price) not in (str, Decimal):
             raise ReplyIncomplete('NEUROBRO_LEVEL_INCOMPLETE')
@@ -606,7 +623,7 @@ def _final_json_analysis(reply, *, readable_hold_caveats=False):
                 if Decimal(_level(prose, names)) != Decimal(levels[key].replace(',', '.')):
                     raise ReplyIncomplete('NEUROBRO_DECISION_CONFLICT')
     return ('COIN: ' + value['COIN'] + '\nARAH: ' + direction + '\n'
-        + '\n'.join(key + ': ' + levels[key] for key in ('ENTRY', 'TP', 'SL')))
+        + '\n'.join(key + ': ' + levels[key] for key in keys))
 
 
 def analysis_coin_block(reply, requested, *, readable_hold_caveats=False):
@@ -614,8 +631,9 @@ def analysis_coin_block(reply, requested, *, readable_hold_caveats=False):
     return coin_block(reply if summary is None else summary, requested)
 
 
-def parse_analysis_reply(reply, requested, *, readable_hold_caveats=False):
-    block = analysis_coin_block(reply, requested, readable_hold_caveats=readable_hold_caveats)
+def parse_analysis_reply(reply, requested, *, readable_hold_caveats=False, entry_sl=False):
+    summary = _final_json_analysis(reply, readable_hold_caveats=readable_hold_caveats, entry_sl=entry_sl)
+    block = coin_block(reply if summary is None else summary, requested)
     if _TECHNICAL.search(block):
         raise ReplyIncomplete('NEUROBRO_INPUT_UNREADABLE')
     block = _inline_summary_fields(block)
@@ -629,6 +647,14 @@ def parse_analysis_reply(reply, requested, *, readable_hold_caveats=False):
         raise ReplyIncomplete('NEUROBRO_SETUP_CONDITIONAL')
     entry = _level(block, ('ENTRY', 'LIMIT ENTRY', 'ENTRY LIMIT', 'ENTRY_PRICE'))
     stop = _level(block, ('SL', 'STOP LOSS', 'STOP_LOSS'))
+    # The four-key contract is allowed only for a source-bound ranked request
+    # and an explicit final JSON. Preserve the nullable wire fields as absent.
+    if entry_sl and summary is not None and '\nTP: ' not in summary:
+        e, sl = map(Decimal, (entry, stop))
+        if not (sl < e if decision == 'LONG' else e < sl):
+            raise ReplyIncomplete('NEUROBRO_LEVEL_ORDER_INVALID')
+        fields.update(entry_price=entry, limit_entry=entry, stop_loss=stop)
+        return fields
     target = _level(block, ('TP', 'TAKE PROFIT', 'TAKE_PROFIT'))
     e, sl, tp = map(Decimal, (entry, stop, target))
     if not (sl < e < tp if decision == 'LONG' else tp < e < sl):
@@ -1310,7 +1336,7 @@ def parse_reply_for_payload(reply, payload):
         if not {'symbol', 'side', 'stop_loss', 'take_profit', 'risk_reward'} <= fields <= allowed:
             raise ReplyIncomplete('NEUROBRO_SCHEMA_UNVERIFIED')
         parsed = parse_analysis_reply(reply, (payload.get('context') or {}).get('symbol'),
-            readable_hold_caveats=_is_top50_analysis(payload))
+            readable_hold_caveats=_is_top50_analysis(payload), entry_sl=entry_sl_analysis(payload))
     output = {key: parsed[key] for key in required}
     # The real native HTTP encoder emits JSON numbers, and the worker restores
     # decimal values from their JSON lexemes. Never let a float silently shift

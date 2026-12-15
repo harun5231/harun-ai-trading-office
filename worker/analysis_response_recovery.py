@@ -177,11 +177,11 @@ def _material(proof,payload,provider,created):
 def _top50_mini_review(payload):
     # The installed worker and browser have separate layers; use the worker's
     # already installed exact owner prompt, not a browser-only helper.
-    from .top50_screening import prompt
+    from .top50_screening import LEGACY_PROMPT, prompt
     symbol = (payload.get('context') or {}).get('symbol')
     return (isinstance(symbol, str) and re.fullmatch(r'[A-Z0-9]{2,24}USDT', symbol)
         and (payload.get('operation') or '').endswith(':analysis-v9:' + symbol)
-        and payload.get('prompt') == prompt(symbol))
+        and payload.get('prompt') in (prompt(symbol), LEGACY_PROMPT.replace('[COIN]', symbol)))
 
 
 def _retained_hold_rows(proof, payload):

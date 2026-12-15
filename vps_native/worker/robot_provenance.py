@@ -19,9 +19,20 @@ def sizing_rules(plan):
 def source_signal(db,operation,symbol,*,normalized,risk_model=None):
     source=db.execute("SELECT output FROM api_requests WHERE operation=? AND state='COMPLETE'",(operation,)).fetchone()
     if not source or not source[0]:raise ValueError
-    return setup(json.loads(source[0],parse_float=D),symbol,
+    signal=setup(json.loads(source[0],parse_float=D),symbol,
         require_declared_rr=normalized and risk_model!=DYNAMIC_RISK_MODEL,
         require_gross_rr=risk_model!=DYNAMIC_RISK_MODEL)
+    if signal.side!='HOLD' and signal.tp is None:
+        # source_evidence rechecks the entire signed request, response and
+        # attachments. Only the new ranked prompt may omit a target.
+        from .top50_screening import prompt
+        from .neuroapi import SETUP_SCHEMA_V4
+        row=db.execute('SELECT request_body FROM research_browser_requests WHERE operation=?',(operation,)).fetchone()
+        if not row or not normalized or risk_model!=DYNAMIC_RISK_MODEL:raise ValueError
+        body=json.loads(row[0])
+        if (body['operation']!=operation or body['context']['symbol']!=symbol
+                or body['prompt']!=prompt(symbol) or body['output_schema']!=SETUP_SCHEMA_V4):raise ValueError
+    return signal
 
 def normalized_source(plan,signal):
     """Keep the original provider TP separate from the worker's execution TP."""
@@ -29,7 +40,10 @@ def normalized_source(plan,signal):
     original=plan['tp_normalization']
     for field,value in [('entry',signal.entry),('sl',signal.sl)]:
         if number(plan[field])!=value or number(original['model_'+field])!=value:raise ValueError
-    if number(original['model_tp'])!=signal.tp:raise ValueError
+    if signal.tp is None:
+        if (plan.get('risk_model')!=DYNAMIC_RISK_MODEL or original['model_tp'] is not None
+                or original['model_gross_rr'] is not None or plan['neurobro_tp'] is not None):raise ValueError
+    elif number(original['model_tp'])!=signal.tp:raise ValueError
 
 def stamp(db,plan,operation):
     try:
