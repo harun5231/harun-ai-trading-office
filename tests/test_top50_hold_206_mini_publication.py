@@ -83,12 +83,19 @@ class PublicationScopeTests(unittest.TestCase):
         self.assertEqual(quota.before, tp.after)
         self.assertEqual(quota.after[publisher.SERVICE], "066700c28e2943bb638dfc57f4697c7ec444b65ebd45fdce716ded501d58b041")
         self.assertEqual(quota.after[publisher.LLM], "078c133ab8c52d2895df394ded87ad85049b882bdf85c77eabf8b620e3272d7b")
-        self.assertEqual(p.name, "TOP50_DIALOGUE_TERRA_V5")
-        self.assertEqual(p.parent_id, "sha256:0c84dfc84c4a84198867b73e367b7ca4bfe7155ed83be19e0552a2b5ffc5509f")
-        self.assertEqual(p.parent_revision, "31fd33ad07b9c41fbbd7c7ee9b641cec5080e741")
-        self.assertEqual(p.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49215230816))
-        self.assertEqual(p.before, quota.after)
-        self.assertEqual(publisher.digest(standard.build_terra_v4_source()), p.before[publisher.SERVICE])
+        entry_sl = publisher.TERRA_V5
+        self.assertEqual(entry_sl.name, "TOP50_DIALOGUE_TERRA_V5")
+        self.assertEqual(entry_sl.parent_id, "sha256:0c84dfc84c4a84198867b73e367b7ca4bfe7155ed83be19e0552a2b5ffc5509f")
+        self.assertEqual(entry_sl.parent_revision, "31fd33ad07b9c41fbbd7c7ee9b641cec5080e741")
+        self.assertEqual(entry_sl.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49215230816))
+        self.assertEqual(entry_sl.before, quota.after)
+        self.assertEqual(publisher.digest(standard.build_terra_v4_source()), entry_sl.before[publisher.SERVICE])
+        self.assertEqual(p.name, "TOP50_DIALOGUE_TERRA_V6")
+        self.assertEqual(p.parent_id, "sha256:e4e87f77094f0ca5e82d042aa6defa54282728d6703be413c833f2d81bee8192")
+        self.assertEqual(p.parent_revision, "25f23441416c288016e813e82ec62f3d9deccc9f")
+        self.assertEqual(p.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49438206745))
+        self.assertEqual(p.before, entry_sl.after)
+        self.assertEqual(publisher.digest(standard.build_terra_v5_source()), p.before[publisher.SERVICE])
         files = publisher.terra_inputs()
         self.assertEqual(set(files), {publisher.SERVICE, publisher.LLM})
         self.assertEqual(p.after, {**p.before, **{path: publisher.digest(raw) for path, raw in files.items()}})
@@ -120,12 +127,13 @@ class PublicationScopeTests(unittest.TestCase):
             self.assertIn(deployed.after[path], publisher.smoke_fixture(deployed))
             self.assertIn(tp.after[path], publisher.smoke_fixture(tp))
             self.assertIn(quota.after[path], publisher.smoke_fixture(quota))
+            self.assertIn(entry_sl.after[path], publisher.smoke_fixture(entry_sl))
         self.assertIn("gpt-5-mini", publisher.smoke_fixture(publisher.DISCUSSION_STRUCTURE))
 
-    def test_terra_requires_exact_quota_parent_before_publication(self):
+    def test_terra_requires_exact_entry_sl_parent_before_publication(self):
         service = standard.build_source()
         with patch.object(standard, "build_source", return_value=service), \
-                patch.object(standard, "build_terra_v4_source", return_value=b"stale parent"):
+                patch.object(standard, "build_terra_v5_source", return_value=b"stale parent"):
             with self.assertRaisesRegex(RuntimeError, "TERRA_SERVICE_PIN_MISMATCH"):
                 publisher.terra_inputs()
 

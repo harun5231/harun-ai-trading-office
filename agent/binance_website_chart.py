@@ -27,7 +27,7 @@ PERIODS = {'15m': 900000, '1h': 3600000}
 PUBLIC_VOLUME_ROWS = r"""
  const publicVolumeRows=chart=>{
   const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return e.isConnected&&s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0;};
-  const pair=location.pathname.match(/^\/en\/futures\/([A-Z0-9]{2,24}USDT)$/);
+  const pair=location.pathname.match(/^\/en\/futures\/([A-Z0-9]{1,24}USDT)$/);
   if(!pair)return [];
   const base=pair[1].slice(0,-4),number=/^[0-9][0-9,]*(?:\.[0-9]+)?[KMBT]?$/;
   return Array.from(chart.querySelectorAll('.chart-title-row')).filter(visible).flatMap(element=>{
@@ -197,7 +197,7 @@ def need(value, reason='BINANCE_WEBSITE_CHART_UNVERIFIED'):
 
 
 def url_for(symbol):
-    need(type(symbol) is str and re.fullmatch(r'[A-Z0-9]{2,24}USDT', symbol) is not None)
+    need(type(symbol) is str and re.fullmatch(r'[A-Z0-9]{1,24}USDT', symbol) is not None)
     return 'https://www.binance.com/en/futures/' + symbol
 
 

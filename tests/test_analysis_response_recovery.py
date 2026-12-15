@@ -264,7 +264,12 @@ class AnalysisResponseRecoveryTests(unittest.TestCase):
         names=[self.body['marker']+'-'+row['timeframe']+'-'+row['sha256'][:12]+'.png' for row in charts]
         names+=[symbol+'_'+tf+'_200_closed_'+char*8+'.csv' for tf,char in (('15m','c'),('1h','d'))]
         first='COIN: '+symbol+'\nScreenshot belum terbaca.\nARAH: HOLD'
-        prompt='Prompt asli\n'+self.body['marker'];question='Berikut lampiran terbaru, mohon nilai ulang.\n'+self.body['marker']
+        from agent.neurobro_reply import advisory_analysis, public_analysis_prompt
+        if advisory_analysis(self.payload):
+            prompt=public_analysis_prompt(self.payload)
+            question='Berikut lampiran terbaru, mohon nilai ulang. Akhiri dengan satu JSON final.'
+        else:
+            prompt='Prompt asli\n'+self.body['marker'];question='Berikut lampiran terbaru, mohon nilai ulang.\n'+self.body['marker']
         rows=[dict(role='user',text=prompt,attachments=names),
             dict(role='assistant',text=first,complete=True,id='first'),
             dict(role='user',text=question,attachments=names),

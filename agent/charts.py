@@ -50,7 +50,7 @@ _INTERVALS = {"1h": 3_600_000, "15m": 900_000}
 _CANDLE_FIELDS = {"open_time", "open", "high", "low", "close", "volume", "close_time"}
 _CLOSED_COUNT = 200
 _SOURCE_ORIGIN = "https://fapi.binance.com"
-_SYMBOL = re.compile(r"[A-Z0-9]{2,24}USDT\Z", re.ASCII)
+_SYMBOL = re.compile(r"[A-Z0-9]{1,24}USDT\Z", re.ASCII)
 
 
 def _digest(value):

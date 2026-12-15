@@ -153,7 +153,7 @@ def _query_options(path,symbol,options,timestamp):
     if path not in PRIVATE_PATHS:raise ValueError()
     if path in SYMBOL_PATHS:
         if symbol is None and path not in OPTIONAL_SYMBOL_PATHS:raise ValueError()
-        if symbol is not None and (not isinstance(symbol,str) or not re.fullmatch(r'[A-Z0-9]{2,18}USDT',symbol)):raise ValueError()
+        if symbol is not None and (not isinstance(symbol,str) or not re.fullmatch(r'[A-Z0-9]{1,18}USDT',symbol)):raise ValueError()
     elif path=='/fapi/v1/userTrades':
         if not isinstance(symbol,str) or not re.fullmatch(r'[A-Z0-9_]{3,30}',symbol):raise ValueError()
     elif symbol is not None:raise ValueError()

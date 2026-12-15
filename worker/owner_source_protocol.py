@@ -274,7 +274,7 @@ def completed_decision_fresh(db, operation, market, symbol=None, *, now=None,
     context = body.get('context')
     selected = symbol if symbol is not None else (context or {}).get('symbol')
     if (type(context) is not dict or context.get('symbol') != selected
-            or type(selected) is not str or re.fullmatch(r'[A-Z0-9]{2,18}USDT', selected) is None):
+            or type(selected) is not str or re.fullmatch(r'[A-Z0-9]{1,18}USDT', selected) is None):
         raise Review('MARKET_CONTEXT_MISMATCH')
     # Reconstruct and recheck every original native marker, response/output
     # hash and chart binding. This helper does not replace that authority.

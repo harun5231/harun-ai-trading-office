@@ -145,7 +145,7 @@ def validated_fee_rate(rules,symbol=None,*,check_fresh=True):
         raise Review('FEE_EVIDENCE_UNAVAILABLE')
     rate=rules.taker_fee_rate;observed=rules.fee_observed_at
     if (rules.fee_source!=FEE_SOURCE or not isinstance(rules.fee_symbol,str)
-            or not re.fullmatch(r'[A-Z0-9]{2,18}USDT',rules.fee_symbol)
+            or not re.fullmatch(r'[A-Z0-9]{1,18}USDT',rules.fee_symbol)
             or symbol is not None and rules.fee_symbol!=symbol
             or not isinstance(rate,D) or not rate.is_finite() or not 0<=rate<1
             or abs(rate.as_tuple().exponent)>64 or len(format(rate,'f'))>64
@@ -301,7 +301,7 @@ def _validate_normalized_signal(signal,rules,*,check_fresh=True,require_original
     if not isinstance(rules.min_notional,D) or not rules.min_notional.is_finite() or rules.min_notional<0:raise Review('INVALID_RULES')
     if any(not isinstance(value,D) or not value.is_finite() or value<0 for value in (rules.min_price,rules.max_price)) or rules.min_price>rules.max_price:
         raise Review('INVALID_RULES')
-    if signal.side not in ('LONG','SHORT') or not re.fullmatch(r'[A-Z0-9]{2,18}USDT',signal.symbol):raise Review('INVALID_SIDE')
+    if signal.side not in ('LONG','SHORT') or not re.fullmatch(r'[A-Z0-9]{1,18}USDT',signal.symbol):raise Review('INVALID_SIDE')
     for value in (signal.entry,signal.sl):number(value)
     if not (signal.sl<signal.entry if signal.side=='LONG' else signal.entry<signal.sl):raise Review('INVALID_ENTRY_TP_SL')
     if signal.tp is not None or require_original_rr or not allow_entry_sl:
@@ -439,7 +439,7 @@ def preflight(plan, rules, risk_target=RISK):
     if plan.get('margin_mode')!='CROSS' or plan.get('leverage')!=75 or plan.get('order_type')!='LIMIT':
         raise Review('NEEDS_REVIEW: konfigurasi order salah')
     sig=Signal(plan['symbol'],plan['side'],number(plan['entry']),number(plan['tp']),number(plan['sl']),number(plan['quantity']))
-    if sig.side not in ('LONG','SHORT') or not re.fullmatch(r'[A-Z0-9]{2,18}USDT',sig.symbol):
+    if sig.side not in ('LONG','SHORT') or not re.fullmatch(r'[A-Z0-9]{1,18}USDT',sig.symbol):
         raise Review('NEEDS_REVIEW: symbol/side tidak valid')
     if 'execution_quantity' in plan and D(plan['execution_quantity'])!=D(plan['quantity']):raise Review('INVALID_EXECUTION_QUANTITY')
     verified=risk_check(sig,rules,risk_target)

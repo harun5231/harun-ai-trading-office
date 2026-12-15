@@ -83,7 +83,7 @@ class Hold:
 
 def setup(output,expected,*,require_declared_rr=True,require_gross_rr=True):
     if not isinstance(output,dict) or set(output)!=set(SETUP_SCHEMA['required']):raise Review('INVALID_SETUP_SCHEMA')
-    if output['symbol']!=expected or not isinstance(expected,str) or not re.fullmatch(r'[A-Z0-9]{2,18}USDT',expected) or output['side'] not in ('LONG','SHORT','HOLD'):raise Review('INVALID_SETUP_SYMBOL_SIDE')
+    if output['symbol']!=expected or not isinstance(expected,str) or not re.fullmatch(r'[A-Z0-9]{1,18}USDT',expected) or output['side'] not in ('LONG','SHORT','HOLD'):raise Review('INVALID_SETUP_SYMBOL_SIDE')
     if output['side']=='HOLD':
         if any(output[k] is not None for k in NUMERIC_FIELDS):raise Review('INVALID_SETUP_SCHEMA')
         return Hold(expected)

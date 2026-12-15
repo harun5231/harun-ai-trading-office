@@ -85,6 +85,14 @@ def compact_protocol(rendered, payload):
     marker = payload.get('marker')
     if not web_prompt_allowed(rendered):
         raise ValueError('NATIVE_COMPOSE_RENDER_UNVERIFIED')
+    # A new ranked request is rendered twice at the durable cache boundary.
+    # Keep the exact dated public text without appending the private marker.
+    from .neurobro_reply import advisory_analysis, analysis_prompt_bound
+    if advisory_analysis(payload) and analysis_prompt_bound(payload, rendered):
+        return rendered
+    from .native_data_files import dated_pending_prompt
+    if dated_pending_prompt(rendered, payload):
+        return rendered
     if separator not in rendered and isinstance(marker, str) and rendered.count(marker) == 1:
         return rendered  # The installed chart formatter already emits compact prose.
     rendered = rendered.split(separator, 1)[0].rstrip()

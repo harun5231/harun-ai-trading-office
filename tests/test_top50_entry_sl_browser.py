@@ -10,7 +10,12 @@ from tests import test_native_browser_hook as browser
 from tests.test_agent_closed_candles_200 import NOW, native_context_200
 from tests.test_top50_release import OP
 from worker.neuroapi import SETUP_SCHEMA_V4
-from worker.top50_screening import LEGACY_PROMPT, prompt
+from worker.top50_screening import ENTRY_SL_PROMPT, LEGACY_PROMPT
+
+
+def prompt(symbol):
+    # Already-sealed entry/SL requests retain their original public framing.
+    return ENTRY_SL_PROMPT.replace('[COIN]', symbol)
 
 
 class EntrySLBrowserTests(unittest.TestCase):

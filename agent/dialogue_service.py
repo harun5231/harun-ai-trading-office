@@ -415,7 +415,7 @@ def compose_recovery_payload(request,history,max_output_tokens):
     """Reconstruct only the source-pinned existing COMPOSE input; never dispatch."""
     from .llm import COMPOSE_TASK_HEADER,dialogue_schema,MAX_MODEL_INPUT_BYTES
     need(hashlib.sha256(Path(__file__).with_name('llm.py').read_bytes()).hexdigest()
-        =='8341efe15150bfe3bfcb3874998adcacb38711f5fa1632b75e204e17c64d83af',
+        =='2eeb1dbe73beacad96ba921145248fcd245e66e42912b18aa74a407915f6282c',
         'DIALOGUE_OPERATION_UNKNOWN')
     need(request['phase'] in {'COMPOSE_ANALYSIS','COMPOSE_PENDING_REVIEW'}and type(history)is list
         and len(history)<=12 and all(type(row)is dict and set(row)=={'role','content'}
@@ -484,7 +484,7 @@ def validate_decision(value, request):
          'DIALOGUE_MODEL_RESULT_INVALID')
     action, symbols, question = value['action'], value['symbols'], value['question']
     need(type(action) is str and action in ACTIONS and type(symbols) is list and len(symbols) <= 2
-         and all(type(symbol) is str and re.fullmatch(r'[A-Z0-9]{2,20}USDT', symbol, re.ASCII)
+         and all(type(symbol) is str and re.fullmatch(r'[A-Z0-9]{1,20}USDT', symbol, re.ASCII)
                  for symbol in symbols) and len(symbols) == len(set(symbols))
          and text_safe(question, 1600, empty=True), 'DIALOGUE_MODEL_RESULT_INVALID')
     if action in {'PROMPT','CLARIFY'}:
@@ -497,8 +497,8 @@ def validate_decision(value, request):
         if request['phase'] == 'COMPOSE_SCREENING':
             need(question == request['reply'], 'DIALOGUE_MODEL_RESULT_INVALID')
         validate_question_sources(question, request)
-        mentioned = set(re.findall(r'(?<![A-Z0-9])([A-Z0-9]{2,20}USDT)(?![A-Z0-9])', question.upper()))
-        source_symbols = set(re.findall(r'(?<![A-Z0-9])([A-Z0-9]{2,20}USDT)(?![A-Z0-9])', request['reply'].upper()))
+        mentioned = set(re.findall(r'(?<![A-Z0-9])([A-Z0-9]{1,20}USDT)(?![A-Z0-9])', question.upper()))
+        source_symbols = set(re.findall(r'(?<![A-Z0-9])([A-Z0-9]{1,20}USDT)(?![A-Z0-9])', request['reply'].upper()))
         current = (request.get('market_context') or {}).get('symbol')
         if current: source_symbols.add(current)
         need(mentioned <= source_symbols, 'DIALOGUE_FOREIGN_SYMBOL')
@@ -507,7 +507,7 @@ def validate_decision(value, request):
     need(action != 'PROMPT', 'DIALOGUE_MODEL_RESULT_INVALID')
     if request['phase'] == 'POST_TRADE_EVALUATION':
         need(action in {'COMPLETE', 'CLARIFY'} and not symbols, 'DIALOGUE_MODEL_RESULT_INVALID')
-    question_symbols = re.findall(r'(?<![A-Z0-9])([A-Z0-9]{2,20}USDT)(?![A-Z0-9])', question.upper())
+    question_symbols = re.findall(r'(?<![A-Z0-9])([A-Z0-9]{1,20}USDT)(?![A-Z0-9])', question.upper())
     for symbol in [*symbols, *question_symbols]:
         base = re.escape(symbol[:-4])
         reply = request['reply'].upper()

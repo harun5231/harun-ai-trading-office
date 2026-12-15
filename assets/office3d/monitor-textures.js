@@ -192,7 +192,7 @@ export function createMonitorTextures(THREE, { mobile = false, reducedMotion = f
     ctx.fillStyle = palette.bg; ctx.fillRect(0, 0, 1024, 272);
     text(ctx, 'BINANCE FUTURES', 22, 30, palette.gold, 20, '600');
     const symbol = decision(data)?.symbol;
-    text(ctx, typeof symbol === 'string' && /^[A-Z0-9]{2,18}USDT$/.test(symbol)
+    text(ctx, typeof symbol === 'string' && /^[A-Z0-9]{1,18}USDT$/.test(symbol)
       ? symbol : 'SIMBOL BELUM TERSEDIA', 730, 29, palette.text, 16, '600');
     line(ctx, 22, 43, 1002, 43);
     for (const [x, timeframe] of [[22, '1H'], [520, '15M']]) {

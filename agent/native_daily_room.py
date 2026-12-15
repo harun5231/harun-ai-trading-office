@@ -511,7 +511,8 @@ class DailyRoom:
         if not rows:
             return not anchors and state == 'PREPARED'
         # Reload can prepend older history or replace temporary message IDs.
-        # The exact authored prompt and its one marker VALUE identify the room;
+        # The exact authored prompt hash plus a legacy marker or a dated
+        # ranked template identify the room. The marker stays in the journal;
         # later assistant text/IDs are not a durable conversation identifier.
         # This fallback does not relax verify_prefix within an active request.
         marker = binding.get('marker')
@@ -525,6 +526,11 @@ class DailyRoom:
             values = set(re.findall(r'(?<![A-Za-z0-9_])HARUN_[a-f0-9]{32}(?![A-Za-z0-9_])', text))
             if type(marker) is str and values == {marker}:
                 return True
+            if type(marker) is str and not values and re.fullmatch('HARUN_[a-f0-9]{32}', marker):
+                from .neurobro_reply import archived_analysis_prompt
+                from .native_data_files import dated_pending_prompt
+                if archived_analysis_prompt(text) or dated_pending_prompt(text):
+                    return True
         if archive_root is not None and type(prefix_identity)is tuple and len(prefix_identity)==2:
             return prefix_snapshot_matches(archive_root,*prefix_identity,anchors,rows,
                 binding=binding if state=='BOUND'else None)

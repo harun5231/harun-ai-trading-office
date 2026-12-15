@@ -111,7 +111,8 @@ monitors.update(1,{...data,recent_fills:[{symbol:'ETHUSDT',side:'BUY',quantity:'
 assert.match(text('wall'),/ETHUSDT/);assert.match(text('wall'),/EXECUTION_BLOCKED/);assert.match(text('wall'),/Pembaruan status · 12:00:00 UTC/);
 assert.doesNotMatch(text('wall'),/2500|116\.93|Actual worker event|AKTIVITAS|WALLET|HASIL PIPELINE/);
 assert.match(text('market'),/Actual worker event/);assert.ok(words('position').includes('116.93'));
-clock+=120001;monitors.update(2,data);assert.doesNotMatch(text('wall'),/ETHUSDT|EXECUTION_BLOCKED|12:00:00/);
+monitors.update(2,{...data,last_decision:{...data.last_decision,symbol:'OUSDT'}});assert.match(text('wall'),/OUSDT/);
+clock+=120001;monitors.update(3,data);assert.doesNotMatch(text('wall'),/ETHUSDT|OUSDT|EXECUTION_BLOCKED|12:00:00/);
 assert.equal(monitors.diagnostics().wall.candleData,'UNAVAILABLE');
 const texture=monitors.get('wall');monitors.dispose();assert.equal(texture.disposed,true);assert.equal(texture.image.width,1);
 """)

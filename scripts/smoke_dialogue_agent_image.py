@@ -72,9 +72,9 @@ def main():
     assert not Path('/app/worker/order_gateway.py').exists()
     assert not Path('/app/worker/robot.py').exists()
     assert not Path('/app/worker/api_service.py').exists()
-    assert hashlib.sha256(Path('/app/agent/dialogue_service.py').read_bytes()).hexdigest()=='360a4b56f66e35b4a209248ff1de1e7d20a60e8c3b5567bd499a23a4c294d2ec'
-    assert hashlib.sha256(Path('/app/agent/llm.py').read_bytes()).hexdigest()=='8341efe15150bfe3bfcb3874998adcacb38711f5fa1632b75e204e17c64d83af'
-    assert hashlib.sha256(Path('/app/agent/native_prompt_composition.py').read_bytes()).hexdigest()=='419ce2902b2c10bece30182a4347ce749e2f386bcd13f273de110baa603186aa'
+    assert hashlib.sha256(Path('/app/agent/dialogue_service.py').read_bytes()).hexdigest()=='0d92372707953ac4782c623ec6430f4182ee93a3e3738e1b695ca1ad52f4831f'
+    assert hashlib.sha256(Path('/app/agent/llm.py').read_bytes()).hexdigest()=='2eeb1dbe73beacad96ba921145248fcd245e66e42912b18aa74a407915f6282c'
+    assert hashlib.sha256(Path('/app/agent/native_prompt_composition.py').read_bytes()).hexdigest()=='530b47fcead2e77211634be7bad28b54fb1d1e384decdd3171d5cf345e940bd3'
     assert hashlib.sha256(Path('/app/agent/native_status_bridge.py').read_bytes()).hexdigest()=='4d4fccf23fede2d0b5f6bc8f42fb20056eb87ca7858e32c078af5a85f84e94b0'
     assert not list(Path('/app/agent').glob('hermes*.py')), 'MINI_IMAGE_MUST_NOT_INCLUDE_HERMES_BRIDGES'
     assert importlib.util.find_spec('hermes_cli') is None

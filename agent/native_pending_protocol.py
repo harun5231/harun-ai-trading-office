@@ -22,13 +22,13 @@ import re
 import time
 
 
-SYMBOL_PATTERN = r'^[A-Z0-9]{2,18}USDT$'
+SYMBOL_PATTERN = r'^[A-Z0-9]{1,18}USDT$'
 SHA_PATTERN = r'^[a-f0-9]{64}$'
 OPERATION_PATTERN = r'pending-review-v1:([a-f0-9]{32}):([1-9][0-9]*)\Z'
 REVIEW_SCHEMA = {
     'type': 'object',
     'properties': {
-        'symbol': {'type': 'string', 'pattern': SYMBOL_PATTERN},
+        'symbol': {'type': 'string', 'pattern': r'^[A-Z0-9]{2,18}USDT$'},
         'order_ref': {'type': 'string', 'pattern': SHA_PATTERN},
         'decision': {'type': 'string', 'enum': ['TAHAN', 'BATALKAN']},
     },
@@ -44,9 +44,17 @@ _UTC_ISO = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+
 _INSTALLED = '_harun_pending_review_protocol'
 
 
+# Keep existing review envelopes byte-identical for every historical base.
+_SINGLE_BASE_SCHEMA = dict(REVIEW_SCHEMA, properties=dict(REVIEW_SCHEMA['properties'],
+    symbol={'type': 'string', 'pattern': r'^[A-Z0-9]USDT$'}))
+
+
+def review_schema(symbol):
+    return _SINGLE_BASE_SCHEMA if type(symbol) is str and re.fullmatch(r'[A-Z0-9]USDT', symbol) else REVIEW_SCHEMA
+
+
 def is_pending_schema(schema):
-    """Equality with one closed schema; a matching required-list is insufficient."""
-    return type(schema) is dict and schema == REVIEW_SCHEMA
+    return type(schema) is dict and schema in (REVIEW_SCHEMA, _SINGLE_BASE_SCHEMA)
 
 
 def _positive_instant(value):
@@ -166,7 +174,8 @@ def is_pending_browser_request(value):
     return (type(value) is dict and is_pending_schema(value.get('output_schema'))
             and type(value.get('operation')) is str
             and re.fullmatch(OPERATION_PATTERN, value['operation'], re.ASCII) is not None
-            and _context_valid(value.get('context'), operation=value.get('operation')))
+            and _context_valid(value.get('context'), operation=value.get('operation'))
+            and value['output_schema'] == review_schema(value['context']['symbol']))
 
 
 def dialogue_phase_for_payload(payload, required):
@@ -195,6 +204,7 @@ def dialogue_phase_for_payload(payload, required):
                     and match.group(1) == pending['intent_ref'][:32]
                     and pending['symbol'] == context.get('symbol')
                     and re.fullmatch(SYMBOL_PATTERN, pending['symbol'], re.ASCII)
+                    and payload['output_schema'] == review_schema(pending['symbol'])
                     and _utc_instant(pending['entry_created_at']) > 0):
                 return 'PENDING_REVIEW'
     except (KeyError, TypeError, ValueError):
@@ -231,7 +241,10 @@ def _install_canonical(namespace):
         @functools.wraps(original)
         def canonical(value, schema, catalog=None):
             if is_pending_schema(schema):
-                return _canonical_pending(value, exception_type)
+                result = _canonical_pending(value, exception_type)
+                if schema != review_schema(value['symbol']):
+                    raise exception_type('INVALID_PENDING_REVIEW_OUTPUT')
+                return result
             return original(value, schema, catalog)
 
         setattr(canonical, _INSTALLED, True)
@@ -311,6 +324,7 @@ def install_source_protocol(namespace):
             if (not _positive_instant(created) or not _positive_instant(received_at)
                     or received_at < created or type(max_age) is not int or not 30 <= max_age <= 300
                     or not _context_valid(context, now=validation_at, max_age=max_age, created=created)
+                    or schema != review_schema(context['symbol'])
                     or type(value) is not list or len(value) != 2):
                 raise ValueError
             timeframes, attachments, digests = set(), set(), set()

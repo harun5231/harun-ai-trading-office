@@ -30,7 +30,7 @@ from worker.core import Review
 from worker.owner_source_protocol import (MATERIAL_CONTRACT, NEW_OPERATION_SECONDS,
     owner_material_request, completed_decision_fresh)
 
-from .native_pending_protocol import (OPERATION_PATTERN, REVIEW_SCHEMA,
+from .native_pending_protocol import (OPERATION_PATTERN, review_schema,
     _context_valid, _utc_instant, _number, closed_review_materials)
 
 
@@ -311,7 +311,7 @@ def verify_pending_dispatch(db, operation, request_marker, request_sha256, today
                     ('stop_loss', intent['protection']['stop_loss']),
                     ('take_profit', intent['protection']['take_profit']))):
                 return False
-            if (body.get('output_schema') != REVIEW_SCHEMA or body.get('operation') != operation
+            if (body.get('output_schema') != review_schema(intent['symbol']) or body.get('operation') != operation
                     or body.get('context', {}).get('symbol') != intent['symbol']
                     or body['context'].get('pending_review') != {
                         'intent_ref': claim['intent_ref'], 'symbol': intent['symbol'],
@@ -321,7 +321,7 @@ def verify_pending_dispatch(db, operation, request_marker, request_sha256, today
                     or not closed_review_materials(body['context'])):
                 return False
             rebuilt, serialized, digest = native['research_provider'].request_body(
-                operation, body['prompt'], REVIEW_SCHEMA, body['context'])
+                operation, body['prompt'], review_schema(intent['symbol']), body['context'])
             if (body != rebuilt or serialized != claim['request_body']
                     or digest != request_sha256 or body.get('marker') != request_marker):
                 return False
@@ -530,13 +530,13 @@ def _confirmed_cancel_receipt(coordinator, candidate, journal, native, *, zero_f
             return None
         body = json.loads(claim['request_body'])
         context = body.get('context', {})
-        if (body.get('operation') != claim['operation'] or body.get('output_schema') != REVIEW_SCHEMA
+        if (body.get('operation') != claim['operation'] or body.get('output_schema') != review_schema(intent['symbol'])
                 or context.get('symbol') != intent['symbol']
                 or context.get('pending_review') != {'intent_ref': intent_ref,
                     'symbol': intent['symbol'], 'entry_created_at': row['created']}):
             return None
         rebuilt, serialized, request_hash = native['research_provider'].request_body(
-            claim['operation'], body['prompt'], REVIEW_SCHEMA, context)
+            claim['operation'], body['prompt'], review_schema(intent['symbol']), context)
         source = db.execute('SELECT * FROM research_browser_requests WHERE operation=?', (claim['operation'],)).fetchone()
         api = db.execute('SELECT * FROM api_requests WHERE operation=?', (claim['operation'],)).fetchone()
         if (rebuilt != body or serialized != claim['request_body'] or _sha(serialized) != request_hash
@@ -548,7 +548,7 @@ def _confirmed_cancel_receipt(coordinator, candidate, journal, native, *, zero_f
                 or api['created'] < claim['created']):
             return None
         value = json.loads(api['output'])
-        if (native['neuroapi'].canonical_output(value, REVIEW_SCHEMA) != api['output']
+        if (native['neuroapi'].canonical_output(value, review_schema(intent['symbol'])) != api['output']
                 or value != {'symbol': intent['symbol'], 'order_ref': intent_ref, 'decision': 'BATALKAN'}):
             return None
         evidence = native['research_provider'].source_evidence(db, claim['operation'])
@@ -737,7 +737,7 @@ def _recover_completed_decisions(coordinator, journal, native, now):
             if api is None:
                 continue
         value = json.loads(api['output'])
-        if (json.loads(native['neuroapi'].canonical_output(value, REVIEW_SCHEMA)) != value
+        if (json.loads(native['neuroapi'].canonical_output(value, review_schema(intent['symbol']))) != value
                 or value.get('decision') not in ('TAHAN', 'BATALKAN')
                 or value.get('order_ref') != claim['intent_ref']):
             continue
@@ -855,13 +855,13 @@ def _terminal_review_api(db, claim, intent, native):
     body = json.loads(claim['request_body'])
     context = body.get('context', {})
     if (claim['operation'] != 'pending-review-v1:' + claim['intent_ref'][:32] + ':' + str(claim['sequence'])
-            or body.get('operation') != claim['operation'] or body.get('output_schema') != REVIEW_SCHEMA
+            or body.get('operation') != claim['operation'] or body.get('output_schema') != review_schema(intent['symbol'])
             or context.get('symbol') != intent['symbol']
             or context.get('pending_review') != {'intent_ref': claim['intent_ref'],
                 'symbol': intent['symbol'], 'entry_created_at': claim['entry_created_at']}):
         raise PendingReviewUnavailable('PENDING_REVIEW_TERMINAL_REQUEST_UNVERIFIED')
     rebuilt, serialized, request_hash = native['research_provider'].request_body(
-        claim['operation'], body['prompt'], REVIEW_SCHEMA, context)
+        claim['operation'], body['prompt'], review_schema(intent['symbol']), context)
     if (rebuilt != body or serialized != claim['request_body']
             or request_hash != claim['request_sha256'] or _sha(serialized) != request_hash):
         raise PendingReviewUnavailable('PENDING_REVIEW_TERMINAL_REQUEST_UNVERIFIED')
@@ -1154,7 +1154,7 @@ def review_then_advance(coordinator, account, today):
                         ' tetapi belum diterapkan karena proses terputus. Tolong nilai kembali '
                         'order yang sama memakai kondisi dan lampiran terbaru ini; bukan membuat order baru.')
             phase = 'REQUEST_PREPARE'
-            body, serialized, digest = native['research_provider'].request_body(operation, prompt, REVIEW_SCHEMA, context)
+            body, serialized, digest = native['research_provider'].request_body(operation, prompt, review_schema(intent['symbol']), context)
             created = time.time()
             if not _context_valid(context, operation=operation, now=created, created=created):
                 raise PendingReviewUnavailable('PENDING_REVIEW_CONTEXT_UNVERIFIED')
@@ -1171,7 +1171,7 @@ def review_then_advance(coordinator, account, today):
                     and current['payload'] == row['payload'] and current['created'] == row['created'])
 
             def validate(value):
-                canonical = native['neuroapi'].canonical_output(value, REVIEW_SCHEMA)
+                canonical = native['neuroapi'].canonical_output(value, review_schema(intent['symbol']))
                 if (json.loads(canonical) != value or value['symbol'] != intent['symbol']
                         or value['order_ref'] != intent_ref):
                     raise PendingReviewUnavailable('PENDING_REVIEW_DECISION_UNVERIFIED')
@@ -1180,7 +1180,7 @@ def review_then_advance(coordinator, account, today):
             try:
                 phase = 'BROWSER_DISCUSSION'
                 with _maintenance_reads(coordinator, native):
-                    value = coordinator.neuro.ask(operation, prompt, REVIEW_SCHEMA, validate,
+                    value = coordinator.neuro.ask(operation, prompt, review_schema(intent['symbol']), validate,
                         context=context, continue_if=permitted)
                 phase = 'DECISION_VALIDATE'
                 validate(value)
@@ -1207,7 +1207,7 @@ def review_then_advance(coordinator, account, today):
                             'PENDING_REVIEW_WAITING_FOR_PROTECTION')
                     return _report(coordinator, account)
                 phase = 'DECISION_FRESHNESS'
-                if owner_material_request({'output_schema': REVIEW_SCHEMA, 'context': context}):
+                if owner_material_request({'output_schema': review_schema(intent['symbol']), 'context': context}):
                     with _maintenance_reads(coordinator, native):
                         context = completed_decision_fresh(coordinator.db, operation, coordinator.market,
                             intent['symbol'], max_age=getattr(coordinator.market, 'max_age', 180), refresh=True,

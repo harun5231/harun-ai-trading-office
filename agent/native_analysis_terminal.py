@@ -132,12 +132,14 @@ def seal_terminal(capture, payload, ui):
 
 
 def _validate_seal(seal, payload, row, rendered):
+    from .neurobro_reply import analysis_prompt_bound, archived_analysis_prompt
     _need(type(seal) is dict and set(seal) == {'kind', 'operation', 'request_sha256', 'room',
           'observed_at', 'row_identities', 'rendered_prompt_sha256', 'terminal_ui'}
           and seal['kind'] == KIND and seal['operation'] == payload['operation']
           and seal['request_sha256'] == payload['request_sha256']
           and seal['rendered_prompt_sha256'] == _text_sha(rendered)
-          and rendered.count(payload['marker']) == 1
+          and (analysis_prompt_bound(payload, rendered) or
+               (payload == _old_payload(seal) and archived_analysis_prompt(rendered, operation=payload['operation'])))
           and type(seal['observed_at']) in (int, float) and math.isfinite(seal['observed_at'])
           and seal['observed_at'] > 0 and type(seal['row_identities']) is list
           and seal['row_identities'] and all(re.fullmatch('[a-f0-9]{64}', item) for item in seal['row_identities'])
@@ -248,7 +250,7 @@ def _old_payload(seal):
 
 
 def _analysis_cycle(operation):
-    match = re.fullmatch(r'(\d{4}-\d{2}-\d{2}:robot-v9:(?:0|[1-9]\d{0,11})):analysis-v9:[A-Z0-9]{2,18}USDT', operation)
+    match = re.fullmatch(r'(\d{4}-\d{2}-\d{2}:robot-v9:(?:0|[1-9]\d{0,11})):analysis-v9:[A-Z0-9]{1,18}USDT', operation)
     return match[1] if match else None
 
 

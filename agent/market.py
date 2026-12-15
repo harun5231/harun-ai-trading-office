@@ -24,7 +24,7 @@ class MarketUnavailable(RuntimeError):
     """No complete, current and internally consistent market observation exists."""
 
 
-SYMBOL = re.compile(r"[A-Z0-9]{2,24}USDT\Z", re.ASCII)
+SYMBOL = re.compile(r"[A-Z0-9]{1,24}USDT\Z", re.ASCII)
 INTERVAL_MS = {"1h": 3_600_000, "15m": 900_000}
 PATHS = frozenset({"/fapi/v1/time", "/fapi/v1/exchangeInfo", "/fapi/v1/klines", "/fapi/v1/premiumIndex"})
 

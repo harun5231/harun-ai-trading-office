@@ -285,8 +285,9 @@ class DelegatedDOMBridge:
         payload_digest = _digest(payload)
         from .native_data_files import _owner_top50
         review_top50 = _owner_top50(payload)
-        from .neurobro_reply import entry_sl_analysis
+        from .neurobro_reply import advisory_analysis, entry_sl_analysis
         entry_sl = entry_sl_analysis(payload)
+        advisory = advisory_analysis(payload)
         from .native_evaluation_protocol import is_evaluation_schema
         historical = is_evaluation_schema(payload.get('output_schema'))
         evaluation = None
@@ -501,7 +502,7 @@ class DelegatedDOMBridge:
             followup_payload = copy.deepcopy(payload)
             followup_payload['context'], followup_payload['prompt'] = fresh['context'], question
             rendered = self.native.user_prompt(followup_payload)
-            rendered = (final_json_prompt(followup_payload, rendered, entry_sl_followup=True)
+            rendered = (final_json_prompt(followup_payload, rendered, entry_sl_followup=True, advisory_followup=advisory)
                 if entry_sl else final_json_prompt(followup_payload, rendered))
             _require_web_prompt(rendered)
             if (type(rendered) is not str or not rendered.startswith(question)
@@ -738,7 +739,7 @@ class DelegatedDOMBridge:
                         if entry_sl:
                             followup = dict(payload, prompt=_entry_sl_question(question), context=active_context)
                             return final_json_prompt(followup, self.native.user_prompt(followup),
-                                entry_sl_followup=True)
+                                entry_sl_followup=True, advisory_followup=advisory)
                         rendered=(question if phase=='SCREENING' else
                             self.native.user_prompt(dict(payload,prompt=question,context=active_context)))
                         # Old already-sent questions keep their exact text. A

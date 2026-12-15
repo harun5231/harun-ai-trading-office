@@ -189,7 +189,7 @@ def validate_chart_evidence(value, schema, context, created, received_at, max_ag
             raise ValueError
         if (not isinstance(context, dict) or context.get('source') != 'Binance Futures'
                 or not isinstance(context.get('symbol'), str)
-                or not re.fullmatch(r'[A-Z0-9]{2,18}USDT', context['symbol'])
+                or not re.fullmatch(r'[A-Z0-9]{1,18}USDT', context['symbol'])
                 or not isinstance(context.get('timeframes'), dict)
                 or set(context['timeframes']) != {'15m', '1h'}):
             raise ValueError
@@ -296,6 +296,6 @@ def create_provider(ledger, *, kind=None, api_factory=None, **kwargs):
 __import__('agent.native_pending_protocol', fromlist=('install_source_protocol',)).install_source_protocol(globals())
 
 
-__import__('agent.native_chart_history', fromlist=('install_website_chart_history',)).install_website_chart_history(globals(), legacy_source='BINANCE_USDM_FUTURES_WEB', release_cutoff_utc='2026-10-22T16:46:25Z', data_render_release_cutoff_utc=load_owner_release_cutoff(), source_evidence_sha256='49b35691c07ae05effe3077550031df9894cac3ac0c6b3fda8dfc21f2db64709', validator_sha256='03f8bb641720136904a3903e3528056578c22652694de2eaa0b8ad1748d1b185')
+__import__('agent.native_chart_history', fromlist=('install_website_chart_history',)).install_website_chart_history(globals(), legacy_source='BINANCE_USDM_FUTURES_WEB', release_cutoff_utc='2026-10-22T16:46:25Z', data_render_release_cutoff_utc=load_owner_release_cutoff(), source_evidence_sha256='49b35691c07ae05effe3077550031df9894cac3ac0c6b3fda8dfc21f2db64709', validator_sha256='db9fe013e23b87bf95bf77a13acffc8fcbc5485764d7d06080b7a9078c0f4210')
 
 __import__('agent.native_evaluation_protocol', fromlist=('install_source_protocol',)).install_source_protocol(globals())

@@ -205,10 +205,10 @@ def make_website_rpc(*, expected_playwright_version, monotonic=time.monotonic):
                 return await impl.set_viewport_size(viewportSize=dict(website_viewport))
             if method == 'goto':
                 _need(len(args) == 1 and type(args[0]) is str
-                      and re.fullmatch(r'[A-Z0-9]{2,24}USDT', args[0]) is not None)
+                      and re.fullmatch(r'[A-Z0-9]{1,24}USDT', args[0]) is not None)
                 return await navigate_website(impl, url_for(args[0]),
                                               timeout_ms=max(1, int(remaining*1000)))
-            _need(re.fullmatch(r'https://www\.binance\.com/en/futures/[A-Z0-9]{2,24}USDT', impl.url) is not None)
+            _need(re.fullmatch(r'https://www\.binance\.com/en/futures/[A-Z0-9]{1,24}USDT', impl.url) is not None)
             if method == 'configure_volume_only':
                 _need(not args)
                 def verified_point(point):

@@ -203,13 +203,13 @@ document.getElementById('apiDisconnect').click();assert.equal(bridge.getTelemetr
 
     def test_office_projection_uses_existing_pending_fill_and_protection_records(self):
         self.run_dom(r"""
-data.account.open_entry_symbols=['ETHUSDT'];
-data.robot.protection_observations={entry:{source:'BINANCE_FUTURES',state:'PROTECTION_INCOMPLETE',symbol:'ETHUSDT',sl_confirmed:false,tp_confirmed:false,observed_at:now()}};
-data.robot.risk_estimates={entry:{source:'RISK_MANAGER',kind:'MONITORING_ESTIMATE_ONLY',symbol:'ETHUSDT',status:'WITHIN_BUDGET',observed_at:now()}};
+data.account.open_entry_symbols=['OUSDT'];
+data.robot.protection_observations={entry:{source:'BINANCE_FUTURES',state:'PROTECTION_INCOMPLETE',symbol:'OUSDT',sl_confirmed:false,tp_confirmed:false,observed_at:now()}};
+data.robot.risk_estimates={entry:{source:'RISK_MANAGER',kind:'MONITORING_ESTIMATE_ONLY',symbol:'OUSDT',status:'WITHIN_BUDGET',observed_at:now()}};
 await connect();const projected=snapshots.at(-1);
-assert.equal(JSON.stringify(projected.pending_entry_symbols),JSON.stringify(['ETHUSDT']));assert.equal(projected.pending_orders,undefined);
+assert.equal(JSON.stringify(projected.pending_entry_symbols),JSON.stringify(['OUSDT']));assert.equal(projected.pending_orders,undefined);
 assert.equal(projected.recent_fills[0].symbol,'BTCUSDT');assert.equal(projected.recent_fills[0].side,'SELL');assert.equal(projected.fills_checked_at,data.position_history.checked_at);
-assert.equal(projected.protection_observations[0].state,'PROTECTION_INCOMPLETE');assert.match(projected.protection_observations[0].label,/SL BELUM TERKONFIRMASI/);
+assert.equal(projected.protection_observations[0].symbol,'OUSDT');assert.equal(projected.protection_observations[0].state,'PROTECTION_INCOMPLETE');assert.match(projected.protection_observations[0].label,/SL BELUM TERKONFIRMASI/);
 assert.equal(projected.risk_observations[0].source,'RISK_MANAGER');assert.equal(calls.some(call=>call.method==='POST'),false);
 document.getElementById('apiDisconnect').click();const lost=snapshots.at(-1);assert.equal(lost.pending_entry_symbols,null);assert.equal(lost.recent_fills.length,0);assert.equal(lost.protection_observations.length,0);assert.equal(lost.risk_observations.length,0);
 """)

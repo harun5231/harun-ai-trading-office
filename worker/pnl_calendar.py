@@ -34,7 +34,7 @@ MAX_SECONDS = 15
 MAX_SYMBOLS = 100
 MAX_ROWS = 100_000
 MAX_CACHE_BYTES = 32_000_000
-SYMBOL = re.compile(r'[A-Z0-9_]{2,26}USDT')
+SYMBOL = re.compile(r'(?:[A-Z0-9]|[A-Z0-9_]{2,26})USDT')
 NUMBER = re.compile(r'-?\d+(?:\.\d+)?')
 
 
