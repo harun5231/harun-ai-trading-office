@@ -90,6 +90,28 @@ class HistoricalArchiveCustodyTests(unittest.TestCase):
             self.request, self.response), self.capture['paths'])
         self.assertEqual(archive.record_capture_lookup(self.root, self.capture, self.wire), self.index)
 
+    def test_later_chart_only_followup_keeps_internal_csv_without_claiming_delivery(self):
+        latest = self.intent(number=2, previous=sha(self.first))
+        latest['followup_attachment_names'] = self.names[:2]
+        self.record(latest)
+        manifest = self.manifest()
+        self.assertEqual(len(manifest['files']), 4)
+        self.assertEqual(manifest['delivery_custody']['chart_attachment_names'], self.names[:2])
+        group = archive.read_bound_material_files(self.root, manifest, charts=self.reader.charts)
+        self.assertEqual([row['name'] for row in group['pngs']], self.names[:2])
+        self.assertEqual([row['buffer'] for row in group['csvs']], [row['buffer'] for row in self.csvs])
+        forged = copy.deepcopy(manifest)
+        forged['delivery_custody']['chart_attachment_names'].reverse()
+        with self.assertRaisesRegex(ValueError, 'BOUND_MATERIAL_MISMATCH'):
+            archive.read_bound_material_turn(self.root, forged)
+
+    def test_incomplete_legacy_delivery_is_not_a_chart_only_followup(self):
+        latest = self.intent(number=2, previous=sha(self.first))
+        latest['followup_attachment_names'] = self.names[:3]
+        self.record(latest)
+        with self.assertRaisesRegex(ValueError, 'RECEIPT_MISMATCH'):
+            self.read()
+
     def test_refreshed_actor_context_drops_only_original_nonpreserved_metadata(self):
         from tests.test_native_chart_followup import market_snapshot
         from tests.test_agent_closed_candles_200 import NOW

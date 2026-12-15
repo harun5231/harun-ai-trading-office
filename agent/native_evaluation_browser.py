@@ -1,8 +1,8 @@
 """Historical material delivery inside the existing native DailyRoom operation.
 
-Reuse genuinely readable original turns. Across days, upload exact archived
-bytes through the existing attachment menu; never substitute a fresh chart or
-change any live clock. Once intents precede uploads and each possible Send.
+Reuse genuinely readable original turns. Across days, upload only the two
+original archived PNGs. Never substitute a fresh chart or change any live clock.
+Durable intents precede uploads and each possible Send.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 from .native_evaluation_protocol import envelope, PHASE, native_sha, validate_material_access_chain
-from .native_file_upload import NativeDataFileDelivery, FILE_WITNESS
+from .native_file_upload import NativeDataFileDelivery, FILE_WITNESS, CHART_ONLY_WITNESS
 from .llm import web_display_text, web_prompt_allowed
 from worker.trade_evaluation_evidence import digest, need, INITIAL_CUSTODY
 
@@ -23,14 +23,14 @@ def _text_sha(value):
 
 
 class HistoricalFileDelivery(NativeDataFileDelivery):
-    """Only data selection changes; the existing PNG/CSV upload owns the UI."""
+    """Use the archived chart symbol with the existing two-image upload."""
     def __init__(self, evaluation, gate):
         self.evaluation=evaluation
         owner=evaluation.owner
         super().__init__(owner.bridge,owner.native,gate,wall_clock=owner.wall_clock)
 
-    def data_files(self,payload):
-        return copy.deepcopy(self.evaluation.active_group()['csvs'])
+    def source_symbol(self,payload):
+        return self.evaluation.active_group()['symbol']
 
     def _upload(self,composer,payload,artifacts):
         if not artifacts:
@@ -61,7 +61,7 @@ class HistoricalEvaluation:
         self._installed=False
 
     def _turn_witness(self,index):
-        """Actual old user turn, decoded PNGs, CSV tiles and original reply."""
+        """Check the exact original tiles, including CSVs on legacy turns."""
         from worker.trade_evaluation_archive import read_bound_material_turn, material_view
         material=self.request['historical_materials'][index]
         reply=self.request['source_neurobro_replies'][index]
@@ -77,9 +77,13 @@ class HistoricalEvaluation:
                 and row.get('attachments')==pngs and rows[i+1].get('role')=='assistant'
                 and rows[i+1].get('complete') is True and rows[i+1].get('text')==reply['text']]
             need(len(matches)==1,'EVALUATION_HISTORICAL_TURN_NOT_READABLE_IN_ROOM')
-            values=turns[matches[0]].evaluate(FILE_WITNESS,{'names':csvs,'bodySelector':native.USER_BODY})
-            need(NativeDataFileDelivery._witness_ready(values,csvs),
-                'EVALUATION_HISTORICAL_FILES_NOT_READABLE_IN_ROOM')
+            tile=turns[matches[0]]
+            if csvs:
+                values=tile.evaluate(FILE_WITNESS,{'names':csvs,'bodySelector':native.USER_BODY})
+                verified=NativeDataFileDelivery._witness_ready(values,csvs)
+            else:
+                verified=tile.evaluate(CHART_ONLY_WITNESS,{'bodySelector':native.USER_BODY}) is True
+            need(verified,'EVALUATION_HISTORICAL_FILES_NOT_READABLE_IN_ROOM')
             witness=dict(material_sha256=digest(material),
                 user_prompt_sha256=leaf['prompt_sha256'],assistant_sha256=reply['sha256'],
                 attachment_names=names,bound_charts=copy.deepcopy(leaf['chart_evidence']))
@@ -145,11 +149,11 @@ class HistoricalEvaluation:
 
     def material_description(self,index):
         if index is None:return ''
-        material=self.request['historical_materials'][index];group=self.groups[index]
+        group=self.groups[index]
         source=self.request['source_neurobro_replies'][index]
         return ('\n\nMateri HISTORIS transaksi '+source['trade_id']+' untuk '+group['symbol']+'. '
             'Ini rekaman bahan analisis semula, BUKAN kondisi pasar saat ini. '
-            'Dua CSV masing-masing memuat 200 candle tertutup; dua PNG adalah screenshot asli saat itu. '
+            'Dua PNG adalah screenshot asli Binance Futures 15M dan 1H saat itu. '
             'Waktu rekaman 15M: '+group['captured_at']['15m']+'; 1H: '+group['captured_at']['1h']+'. '
             'Jangan memakai bahan ini untuk entry baru.\nKutipan tampilan jawaban Neurobro semula '
             '(hash SHA-256 rekaman asli '+source['sha256']+'):\n'
@@ -175,20 +179,20 @@ class HistoricalEvaluation:
         return value
 
     def before_upload(self):
-        group=self.active_group();material=self.request['historical_materials'][self.active]
+        self.active_group()
+        material=self.request['historical_materials'][self.active]
         need(self.active not in self.covered and self.bound is None,'EVALUATION_DUPLICATE_MATERIAL_UPLOAD')
-        self._persist('PREPARE_MATERIAL',material_sha256=digest(material),
-            planned_files=[{k:r[k] for k in ('kind','timeframe','sha256','bytes')} for r in material['files']])
+        self._persist('PREPARE_MATERIAL',material_sha256=digest(material),charts_only=True,
+            planned_files=[{k:r[k] for k in ('kind','timeframe','sha256','bytes')} for r in material['files'] if r['kind']=='PNG'])
 
     def uploaded(self,bound,names):
         group=self.active_group()
-        need(type(bound) is list and len(bound)==2 and type(names) is list and len(names)==4,
+        need(type(bound) is list and len(bound)==2 and type(names) is list and len(names)==2,
             'EVALUATION_MATERIAL_UPLOAD_UNVERIFIED')
         for actual,expected in zip(bound,group['chart_evidence']):
             need({k:v for k,v in actual.items() if k!='attachment_id'}==expected
                 and type(actual.get('attachment_id')) is str,'EVALUATION_MATERIAL_UPLOAD_UNVERIFIED')
         expected_names=[self.payload['marker']+'-'+r['timeframe']+'-'+r['sha256'][:12]+'.png' for r in bound]
-        expected_names.extend(r['name'] for r in group['csvs'])
         need(names==expected_names,'EVALUATION_MATERIAL_NAMES_MISMATCH')
         self.bound=dict(charts=copy.deepcopy(bound),names=list(names))
 

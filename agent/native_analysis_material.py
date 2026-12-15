@@ -13,6 +13,20 @@ import re
 import time
 
 KIND = 'NATIVE_ANALYSIS_MATERIAL_PREPARED_V1'
+CHART_KIND = 'NATIVE_ANALYSIS_MATERIAL_PREPARED_V2'
+
+
+def attachment_shape(names):
+    # Legacy turns retain both CSV witnesses. A chart-only turn must be
+    # exactly the two PNGs from one marker, never a partial four-file list.
+    if (type(names) is not list or len(names) not in (2, 4)
+            or any(type(n) is not str or not n for n in names)
+            or len(set(names)) != len(names)):
+        return False
+    if len(names) == 4:
+        return True
+    match = re.fullmatch(r'(.+)-15m-[0-9a-f]{12}\.png', names[0])
+    return bool(match and re.fullmatch(re.escape(match[1]) + r'-1h-[0-9a-f]{12}\.png', names[1]))
 
 
 def canonical(value):
@@ -37,8 +51,10 @@ def prefix(payload):
 
 
 def validate_prepared(value, payload):
-    need(is_analysis(payload) and type(value) is dict and value['schema_version'] == 1
-         and value['kind'] == KIND and value['state'] == 'PREPARED_NOT_SUBMITTED'
+    need(is_analysis(payload) and type(value) is dict and type(value['schema_version']) is int
+         and (value['schema_version'], value['kind']) in ((1, KIND), (2, CHART_KIND)))
+    legacy = value['kind'] == KIND
+    need(value['state'] == 'PREPARED_NOT_SUBMITTED'
          and value['send_attempted'] is False and type(value['original_request_matches_material']) is bool
          and all(re.fullmatch('[a-f0-9]{64}',value[key])for key in('context_sha256','material_payload_sha256'))
          and value['operation'] == payload['operation']
@@ -47,8 +63,8 @@ def validate_prepared(value, payload):
          and type(value['observed_at']) in (int,float) and math.isfinite(value['observed_at']) and value['observed_at'] > 0
          and value['closed_candles_per_timeframe'] == 200 and value['closed_candles_total'] == 400
          and value['running_candles_separate'] is True and value['preview_verified'] is True
-         and type(value['attachment_names']) is list and len(value['attachment_names']) == 4
-         and len(set(value['attachment_names'])) == 4)
+         and attachment_shape(value['attachment_names'])
+         and len(value['attachment_names']) == (4 if legacy else 2))
     if 'review_native_context' in value:
         context = value['review_native_context']
         need(type(context) is dict and context.get('symbol') == value['symbol']
@@ -57,15 +73,20 @@ def validate_prepared(value, payload):
         need(value['material_payload_sha256'] == digest(payload)
              and value['context_sha256'] == digest(payload['context']))
     charts, files = value['chart_evidence'], value['csv_receipts']
-    need(len(charts) == len(files) == 2)
+    need(type(charts) is list and len(charts) == 2
+         and type(files) is list and len(files) == (2 if legacy else 0))
     for index, tf in enumerate(('15m','1h')):
-        chart, file = charts[index], files[index]
-        need(chart['symbol'] == file['symbol'] == value['symbol']
-             and chart['timeframe'] == file['timeframe'] == tf
+        chart = charts[index]
+        need(chart['symbol'] == value['symbol']
+             and chart['timeframe'] == tf
              and chart['source'] == 'BINANCE_USDM_FUTURES_WEBSITE_SCREENSHOT'
              and re.fullmatch('[a-f0-9]{64}',chart['sha256'])
              and type(chart['attachment_id']) is str and chart['attachment_id']
-             and value['attachment_names'][index] == value['marker']+'-'+tf+'-'+chart['sha256'][:12]+'.png'
+             and value['attachment_names'][index] == value['marker']+'-'+tf+'-'+chart['sha256'][:12]+'.png')
+        if not legacy:
+            continue
+        file = files[index]
+        need(file['symbol'] == value['symbol'] and file['timeframe'] == tf
              and value['attachment_names'][index+2] == file['name']
              and file['mimeType'] == 'text/csv' and file['closed_count'] == 200 and file['timestamp_unit'] == 'UNIX_MILLISECONDS_UTC'
              and file['name'] == value['symbol']+'_'+tf+'_200_closed_'+file['sha256'][:8]+'.csv'
@@ -78,7 +99,9 @@ def validate_prepared(value, payload):
 
 def retain_prepared(root, payload, charts, names, files, rendered_prompt, *, observed_at=None, retain_context=False):
     from .native_chart_followup import _directory, _private_file
-    # CSV bytes are those actually passed to the native file chooser.
+    # Empty files denotes the new chart-only protocol. Never label a
+    # partial legacy upload as a valid chart pair or create dummy CSV proof.
+    need(type(files) is list and len(files) in (0, 2))
     receipts=[]
     for item in files:
         raw=item['buffer']; need(type(raw) is bytes and hashlib.sha256(raw).hexdigest() == item['sha256'])
@@ -89,7 +112,7 @@ def retain_prepared(root, payload, charts, names, files, rendered_prompt, *, obs
     body={k:v for k,v in payload.items() if k != 'request_sha256'}
     request_hash=hashlib.sha256(json.dumps(body,sort_keys=True,separators=(',',':'),
         ensure_ascii=False,allow_nan=False).encode()).hexdigest()
-    value=dict(schema_version=1,kind=KIND,state='PREPARED_NOT_SUBMITTED',send_attempted=False,
+    value=dict(schema_version=1 if files else 2,kind=KIND if files else CHART_KIND,state='PREPARED_NOT_SUBMITTED',send_attempted=False,
         operation=payload['operation'],request_sha256=payload['request_sha256'],marker=payload['marker'],
         symbol=payload['context']['symbol'],material_payload_sha256=digest(payload),
         context_sha256=digest(payload['context']),original_request_matches_material=request_hash==payload['request_sha256'],

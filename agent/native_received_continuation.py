@@ -410,12 +410,13 @@ def _seed(capture,payload,grant):
         previous=observer.native_digest(intent)
     # Names become turn projections only after current positive native UI file
     # witnesses, including actual decoded images, establish those attachments.
+    from .native_analysis_material import attachment_shape
     for index,expected in enumerate(names):
-        need(type(expected)is list and len(expected)==4 and len(set(expected))==4)
+        need(attachment_shape(expected))
         tiles=[item for item in capture['file_tiles']if remap.get(item['row'])==start+2*index]
         need(len(tiles)==1);tile=tiles[0]
         groups=[item['witness']for item in tile['file_tile_witnesses']if item['names']==expected]
-        need(len(groups)==1 and len(groups[0])==4 and all(witness.get('name')==name
+        need(len(groups)==1 and len(groups[0])==len(expected) and all(witness.get('name')==name
             and witness.get('ready')is True and witness.get('matches')==1 for witness,name in zip(groups[0],expected)))
         images=tile['images'];need(len(images)==2)
         for name in expected[:2]:

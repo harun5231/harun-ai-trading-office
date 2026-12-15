@@ -5,6 +5,7 @@ validation, and the existing cached coordinator path remain authoritative.
 """
 from __future__ import annotations
 from agent.neurobro_reply import analysis_prompt_bound
+from agent.native_analysis_material import attachment_shape
 import copy
 from datetime import datetime
 import hashlib
@@ -67,7 +68,7 @@ def _tiles(proof,index,names,charts):
     tile=rows[0]
     need(tile.get('prompt_sha256')==sha(proof['rows'][index]['text']))
     witnesses=[group for group in tile['file_tile_witnesses'] if group.get('names')==names]
-    need(len(witnesses)==1 and len(witnesses[0]['witness'])==4)
+    need(attachment_shape(names) and len(witnesses)==1 and len(witnesses[0]['witness'])==len(names))
     need(all(w.get('name')==name and w.get('ready') is True and w.get('matches')==1
         for w,name in zip(witnesses[0]['witness'],names)))
     images=tile.get('images'); need(type(images) is list and len(images)==2)
@@ -83,14 +84,16 @@ def _tiles(proof,index,names,charts):
 
 def _names(names,charts,payload):
     symbol=payload['context']['symbol']
-    need(type(names) is list and len(names)==4 and len(set(names))==4
+    need(attachment_shape(names)
         and type(charts) is list and len(charts)==2)
     for index,tf in enumerate(('15m','1h')):
         chart=charts[index]
         need(chart['source']=='BINANCE_USDM_FUTURES_WEBSITE_SCREENSHOT'
             and chart['symbol']==symbol and chart['timeframe']==tf
             and names[index]==payload['marker']+'-'+tf+'-'+chart['sha256'][:12]+'.png'
-            and re.fullmatch(re.escape(symbol+'_'+tf+'_200_closed_')+'[a-f0-9]{8}\\.csv',names[index+2]) is not None)
+            and re.fullmatch('[a-f0-9]{64}',chart['sha256']))
+        if len(names) == 4:
+            need(re.fullmatch(re.escape(symbol+'_'+tf+'_200_closed_')+r'[a-f0-9]{8}\.csv',names[index+2]) is not None)
 
 
 def _material(proof,payload,provider,created):
@@ -178,11 +181,12 @@ def _material(proof,payload,provider,created):
 def _top50_mini_review(payload):
     # The installed worker and browser have separate layers; use the worker's
     # already installed exact owner prompt, not a browser-only helper.
-    from .top50_screening import ENTRY_SL_PROMPT, LEGACY_PROMPT, prompt
+    from .top50_screening import ADVISORY_CSV_PROMPT, ENTRY_SL_PROMPT, LEGACY_PROMPT, prompt
     symbol = (payload.get('context') or {}).get('symbol')
     return (isinstance(symbol, str) and re.fullmatch(r'[A-Z0-9]{1,24}USDT', symbol)
         and (payload.get('operation') or '').endswith(':analysis-v9:' + symbol)
-        and payload.get('prompt') in (prompt(symbol), ENTRY_SL_PROMPT.replace('[COIN]', symbol),
+        and payload.get('prompt') in (prompt(symbol), ADVISORY_CSV_PROMPT.replace('[COIN]', symbol),
+                                      ENTRY_SL_PROMPT.replace('[COIN]', symbol),
                                       LEGACY_PROMPT.replace('[COIN]', symbol)))
 
 
@@ -371,7 +375,7 @@ def validate_observation(provider,envelope,payload,created,*,now,retained=False,
     for item in reviewed['file_tiles']:
         index=item['row']
         namesets=[group['names'] for group in item['file_tile_witnesses']
-            if len(group.get('names',[]))==4 and len(group.get('witness',[]))==4
+            if attachment_shape(group.get('names')) and len(group.get('witness',[]))==len(group['names'])
             and all(w.get('name')==name and w.get('ready') is True and w.get('matches')==1
                 for w,name in zip(group['witness'],group['names']))
             and {image.get('alt') for image in item['images']}==set(group['names'][:2])

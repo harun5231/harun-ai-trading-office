@@ -481,7 +481,6 @@ class SemanticScreeningHookTests(unittest.TestCase):
   self.assertNotIn('bentuk COIN:',case.bridge.messages[2]['text'])
 
  def test_screening_choices_continue_through_existing_four_file_analysis_gate(self):
-  from agent.native_data_files import deliver_market_data_files
   from agent.native_market_context import convert_native_market_context
   from agent.neurobro_reply import parse_reply_for_payload
   from tests.test_native_file_reply import FourFileNativeReplyTests
@@ -496,19 +495,18 @@ class SemanticScreeningHookTests(unittest.TestCase):
    for symbol,side in zip(screened['output']['symbols'],sides):
     with self.subTest(symbol=symbol,side=side):
      fixture=FourFileNativeReplyTests();bridge,client,hook,payload=fixture.setup()
-     payload.update(operation='offline-analysis:'+symbol,prompt='Analisis '+symbol+' memakai empat lampiran Futures.',
+     payload.update(operation='offline-analysis:'+symbol,prompt='Analisis '+symbol+' memakai dua chart Futures.',
                     output_schema=copy.deepcopy(SETUP_SCHEMA_V4))
      payload['context']['symbol']=symbol
      for frame in payload['context']['timeframes'].values():frame['symbol']=symbol
      levels=(None,None,None)if side=='HOLD'else('65000','65200','64900')if side=='LONG'else('65000','64800','65100')
      bridge.answer=json.dumps(dict(COIN=symbol,ARAH=side,ENTRY=levels[0],TP=levels[1],SL=levels[2]))
      hook.native.exact_json=lambda answer,marker:parse_reply_for_payload(answer,payload)
-     expected=deliver_market_data_files(payload['context'],now=NOW)
      def understand(request):
       self.assertEqual(request['phase'],'ANALYSIS');self.assertEqual(request['market_context']['symbol'],symbol)
       self.assertEqual(bridge.sent,1)
-      self.assertEqual(bridge._turns()[0]['attachments'],['15m.png','1h.png']+[r['name']for r in expected])
-      self.assertEqual(bridge.files,[{k:r[k]for k in('name','mimeType','buffer')}for r in expected])
+      self.assertEqual(bridge._turns()[0]['attachments'],['15m.png','1h.png'])
+      self.assertIsNone(bridge.files)
       self.assertEqual({tf:len(rows)for tf,rows in request['market_context']['candles'].items()},{'1h':200,'15m':200})
       return receipt(request,[],action='HOLD'if side=='HOLD'else'COMPLETE')
      client.request.side_effect=understand
@@ -520,12 +518,12 @@ class SemanticScreeningHookTests(unittest.TestCase):
       self.assertEqual(str(result['output']['stop_loss']),levels[2])
      self.assertEqual(bridge.sent,1)
      # Source-authored market HOLD is terminal without a paid interpretation;
-     # it still passes the same real four-file witness checks below.
+     # it still passes the same real image witness checks below.
      if side=='HOLD':client.request.assert_not_called()
      else:client.request.assert_called_once()
-     self.assertEqual(bridge._turns()[0]['attachments'],['15m.png','1h.png']+[r['name']for r in expected])
-     self.assertEqual(bridge.files,[{k:r[k]for k in('name','mimeType','buffer')}for r in expected])
-     self.assertEqual(bridge.actions,['native-png-upload','plus','File','choose-csv'])
+     self.assertEqual(bridge._turns()[0]['attachments'],['15m.png','1h.png'])
+     self.assertIsNone(bridge.files)
+     self.assertEqual(bridge.actions,['native-png-upload'])
      self.assertEqual(len(bridge.data_file_deliveries),1)
      self.assertTrue(bridge.data_file_deliveries[0]['preview_verified'])
      projected=convert_native_market_context(payload['context'],now=NOW)

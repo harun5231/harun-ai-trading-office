@@ -241,8 +241,37 @@ class RepeatReceiptTests(TestCase):
         _, co = case.f.coordinator()
         co.neuro = case.provider
         co.store.entries = lambda _: 0
+        co.analyze = Mock(side_effect=AssertionError('must commit a fresh binding before dispatch'))
+        self.assertEqual(ranking.step(co, recovery.DAY, {}, 2)['wait_reason'], 'TOP50_FRESH_ANALYSIS_PENDING')
+        self.assertIsNone(technical_terminal_outcome(case.provider, case.binding))
+        # Restart, with a first fill in the meantime. Normal quota logic now
+        # allows only one slot. The reanalysis still uses the reserved ID.
+        from types import SimpleNamespace
+        self.case = SimpleNamespace(fixture=case.f)
+        self.db = case.db
+        self.at = release.AT + timedelta(seconds=1020)
+        self.calls = []
+        self.stop_after_reply = False
+        module, co = case.f.coordinator()
+        co.store.entries = lambda _: 1
+        co.neuro.analysis_presend_retry = lambda op: None
+        co.neuro.ask = RepeatRoundsTests.offline_hold.__get__(self)
+        co.execution_slots = lambda account, today: 1
+        with patch.object(module, 'day', return_value=recovery.DAY), \
+                patch.object(module, 'account_state', return_value={}), \
+                patch('agent.native_pending_review.review_then_advance', return_value=None), \
+                patch.object(module, 'analysis_context', RepeatRoundsTests.context.__get__(self)), \
+                patch.object(module, 'completed_decision_fresh'), \
+                patch.object(module.time, 'time', return_value=self.at.timestamp()):
+            self.assertEqual(co._tick()['bot_status'], 'HOLD')
+            self.assertEqual(co._tick()['wait_reason'], 'TOP50_RANK_COMPLETE')
+        self.assertEqual(len(self.calls), 1)
+        operation, marker, fetched = self.calls[0]
+        self.assertEqual(operation, recovery.DAY + ':robot-v9:2:analysis-v9:BTCUSDT')
+        self.assertNotEqual(marker, case.f.body['marker'])
+        self.assertNotEqual(fetched, case.f.context['fetched_at'])
+        self.assertEqual(json.loads(case.f.row('robot_cycles')['data'])['top50_day']['outcomes'], {'1': 'HOLD'})
         co.analyze = Mock(return_value={'bot_status': 'ANALYZING'})
-        self.assertEqual(ranking.step(co, recovery.DAY, {}, 2)['wait_reason'], 'TOP50_RANK_COMPLETE')
         anchor = case.f.row('robot_cycles')
         data = json.loads(anchor['data'])
         top = data['top50_day']
@@ -252,10 +281,10 @@ class RepeatReceiptTests(TestCase):
         self.assertEqual(ranking.step(co, recovery.DAY, {}, 2)['bot_status'], 'ANALYZING')
         co.analyze.assert_called_once()
         new_cycle, selected, symbol = co.analyze.call_args.args[:3]
-        self.assertEqual((new_cycle, symbol), (recovery.DAY + ':robot-v9:3', 'BTCUSDT'))
+        self.assertEqual((new_cycle, symbol), (recovery.DAY + ':robot-v9:4', 'BTCUSDT'))
         self.assertNotEqual(selected['top50_rank']['operation'], recovery.OP)
         original = dict(case.db.execute('SELECT * FROM robot_cycles WHERE id=?', (anchor['id'],)).fetchone())
-        self.assertEqual(_rank(case.db, original, recovery.OP, pending=False)[2], 50)
+        self.assertEqual(_rank(case.db, original, recovery.OP, pending=False)[::2], (case.binding, None))
         with self.assertRaises(Review):
             _rank(case.db, original, recovery.OP, pending=True)
         self.assertIsNone(technical_terminal_outcome(case.provider, case.binding))

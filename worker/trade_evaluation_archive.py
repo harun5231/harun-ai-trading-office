@@ -3,7 +3,7 @@
 This module never captures charts, contacts a provider, or creates receipts.
 It accepts only the actor's owned capture lookup and verifies historical
 bytes with the existing website-capture validator. There is intentionally no scan of Chromium/profile roots
-and no fallback from a missing four-file receipt to a claim of upload success.
+and no fallback from a missing delivery receipt to a claim of upload success.
 Initial turns join actual prepared files, native transcript/Mini review and the
 authenticated worker completion; none is relabelled as a follow-up Send receipt.
 """
@@ -261,12 +261,12 @@ def _initial_material(prepared, review, prompt, *, context_sha, public, observed
 
 
 def read_initial_custody(root, operation, request, response, *, context, sidecar, csv_files, png_names):
-    """Initial transport completion + actual four-tile native review, all read-only.
+    """Initial transport completion and actual native review, all read-only.
 
     BrowserActor returns bridge.ask directly; the authenticated worker's genuine
     response is the completion authority. PREPARED_NOT_SUBMITTED alone is never
     treated as Send. The persisted review attests the native transcript checked
-    before and after Mini, through the decoded-PNG/CSV user-tile reader.
+    before and after Mini. The original receipt determines which tiles were sent.
     """
     from agent.native_analysis_material import read_prepared, prefix as prepared_prefix
     from agent.native_analysis_receipt import read_reviews
@@ -286,8 +286,9 @@ def read_initial_custody(root, operation, request, response, *, context, sidecar
     expected_names=png_names+[row['name']for row in csv_files]
     receipts=[{**{key:value for key,value in row.items()if key!='buffer'},'bytes':len(row['buffer'])}for row in csv_files]
     prepared=[row for row in read_prepared(root,material_payload)
-        if row['value']['chart_evidence']==charts and row['value']['attachment_names']==expected_names
-        and row['value']['csv_receipts']==receipts and row['value']['context_sha256']==sha(context)]
+        if row['value']['chart_evidence']==charts and row['value']['context_sha256']==sha(context)
+        and ((row['value']['attachment_names'],row['value']['csv_receipts'])==
+             ((png_names,[]) if row['value']['schema_version']==2 else (expected_names,receipts)))]
     need(len(prepared)==1,'EVALUATION_INITIAL_PREPARED_NOT_UNIQUELY_LINKED');prepared=prepared[0]
     need(prepared['name']==prepared_prefix(material_payload)+prepared['sha256']+'.json',
         'EVALUATION_INITIAL_PREPARED_NOT_UNIQUELY_LINKED')
@@ -325,7 +326,8 @@ def read_initial_custody(root, operation, request, response, *, context, sidecar
             initial_request_record_sha256=digest(request),initial_response_record_sha256=digest(response),
             prepared_material_sha256=prepared['sha256'],native_review_sha256=review['sha256'],
             prompt_cache_sha256=hashlib.sha256(raw_prompt).hexdigest(),context_sha256=digest(context),
-            png_evidence_sha256=digest(charts),csv_sha256={r['timeframe']:r['sha256']for r in csv_files})
+            png_evidence_sha256=digest(charts),csv_sha256={r['timeframe']:r['sha256']for r in csv_files},
+            **({'chart_attachment_names':png_names} if prepared['value']['schema_version']==2 else {}))
     finally:os.close(directory)
 
 
@@ -342,7 +344,7 @@ def material_view(turn):
 
 def _read_initial_bound_turn(root, manifest):
     from agent.native_chart_followup import _directory, _private_file, pairs, canonical, sha, MAX_BYTES
-    from agent.native_analysis_material import KIND
+    from agent.native_analysis_material import KIND, CHART_KIND
     from agent.native_chart_capture import WEBSITE_SIDECAR
     custody=manifest['delivery_custody'];operation=custody['operation'];wire_sha=custody['request_sha256']
     need(not _has_followup(root,operation,wire_sha),'EVALUATION_NATIVE_RECEIPT_CHAIN_INCOMPLETE')
@@ -355,8 +357,10 @@ def _read_initial_bound_turn(root, manifest):
     try:
         prepared_name='analysis-prepared-'+key+'-'+custody['prepared_material_sha256']+'.json'
         raw=_private_file(parent,prepared_name,262144);prepared=json.loads(raw,object_pairs_hook=pairs)
+        charts_only='chart_attachment_names' in custody
         need(raw==canonical(prepared)and hashlib.sha256(raw).hexdigest()==custody['prepared_material_sha256']
-            and prepared.get('schema_version')==1 and prepared.get('kind')==KIND
+            and type(prepared.get('schema_version')) is int
+            and (prepared['schema_version'],prepared.get('kind'))==((2,CHART_KIND) if charts_only else (1,KIND))
             and prepared.get('state')=='PREPARED_NOT_SUBMITTED'and prepared.get('send_attempted')is False
             and prepared.get('operation')==operation and prepared.get('request_sha256')==wire_sha
             and type(prepared.get('material_payload_sha256'))is str
@@ -408,12 +412,14 @@ def _read_initial_bound_turn(root, manifest):
             public=public,observed_at=public['observed_at'])
         files=manifest['files'];csvs=sorted((row for row in files if row['kind']=='CSV'),key=lambda row:row['timeframe'])
         pngs={row['timeframe']:row for row in files if row['kind']=='PNG'}
+        names=material['attachment_names']
         need(len(files)==4 and len(csvs)==len(pngs)==2 and set(pngs)=={'15m','1h'}
-            and len(material['attachment_names'])==len(set(material['attachment_names']))==4
-            and material['attachment_names'][2:]==[row['name']for row in csvs]
+            and len(names)==len(set(names))==(2 if charts_only else 4)
             and custody['csv_sha256']=={row['timeframe']:row['sha256']for row in csvs}
-            and all(prepared['csv_receipts'][i]['sha256']==row['sha256']
-                and prepared['csv_receipts'][i]['bytes']==row['bytes']for i,row in enumerate(csvs))
+            and (names==custody['chart_attachment_names'] and prepared['csv_receipts']==[] if charts_only else
+                names[2:]==[row['name']for row in csvs] and len(prepared['csv_receipts'])==2
+                and all(prepared['csv_receipts'][i]['sha256']==row['sha256']
+                    and prepared['csv_receipts'][i]['bytes']==row['bytes']for i,row in enumerate(csvs)))
             and digest(charts)==custody['png_evidence_sha256']
             and all(all(row[field]==pngs[row['timeframe']][field]for field in
                 ('source','captured_at','sha256','bytes'))for row in charts)
@@ -525,7 +531,7 @@ def read_followup_custody(archive_root, operation, request, response, *, context
             and final_intent['projected_context_sha256'] == sha(public)
             and final_intent['observed_at'] == context['fetched_at']
             and final_intent['followup_chart_evidence'] == charts
-            and final_intent['followup_attachment_names'] == expected_names,
+            and final_intent['followup_attachment_names'] in (png_names, expected_names),
             'EVALUATION_NATIVE_FOUR_FILE_RECEIPT_MISMATCH')
         # Detect a changed chain while it was read. Unknown or changed bytes
         # are retained as a blocker, never repaired or overwritten here.
@@ -537,7 +543,8 @@ def read_followup_custody(archive_root, operation, request, response, *, context
             response_id=response['response_id'], assistant_sha256=response['assistant_sha256'],
             native_intent_sha256=sha(final_intent), native_completion_sha256=sha(final_complete),
             context_sha256=digest(context), png_evidence_sha256=digest(charts),
-            csv_sha256={r['timeframe']: hashlib.sha256(r['buffer']).hexdigest() for r in csv_files})
+            csv_sha256={r['timeframe']: hashlib.sha256(r['buffer']).hexdigest() for r in csv_files},
+            **({'chart_attachment_names':png_names} if final_intent['followup_attachment_names']==png_names else {}))
     finally:
         if directory is not None:
             os.close(directory)
@@ -611,9 +618,11 @@ def read_bound_material_turn(archive_root, material_manifest):
         csvs = sorted((r for r in files if r.get('kind') == 'CSV'), key=lambda r: r['timeframe'])
         pngs = {r['timeframe']: r for r in files if r.get('kind') == 'PNG'}
         names_sent = intent.get('followup_attachment_names')
-        need(type(names_sent) is list and len(names_sent) == len(set(names_sent)) == 4 and
+        charts_only = 'chart_attachment_names' in custody
+        need(type(names_sent) is list and len(names_sent) == len(set(names_sent)) == (2 if charts_only else 4) and
             len(csvs) == 2 and {r['timeframe'] for r in csvs} == {'15m', '1h'} and
-            names_sent[2:] == [r['name'] for r in csvs] and
+            (names_sent == custody['chart_attachment_names'] if charts_only else
+             names_sent[2:] == [r['name'] for r in csvs]) and
             custody.get('csv_sha256') == {r['timeframe']: r['sha256'] for r in csvs} and
             set(pngs) == {'15m', '1h'} and all(
                 all(row[k] == pngs[row['timeframe']][k] for k in ('source', 'captured_at', 'sha256', 'bytes'))
@@ -713,8 +722,9 @@ def read_bound_material_files(archive_root, material_manifest, *, charts):
                 and row['sha256'] == manifest['delivery_custody']['csv_sha256'][row['timeframe']]
                 and len(row['buffer']) == saved['bytes'] and row['closed_count'] == saved['closed_count'] == 200,
                 'EVALUATION_HISTORICAL_CSV_MISMATCH')
-        need(intent['attachment_names'][2:] == [r['name'] for r in csvs],
-            'EVALUATION_HISTORICAL_CSV_MISMATCH')
+        if 'chart_attachment_names' not in manifest['delivery_custody']:
+            need(intent['attachment_names'][2:] == [r['name'] for r in csvs],
+                'EVALUATION_HISTORICAL_CSV_MISMATCH')
         pngs = []
         latest_capture = max(utc_epoch(r['captured_at']) for r in core)
         for tf, path, receipt, submitted_name in zip(('15m', '1h'), relative, core,

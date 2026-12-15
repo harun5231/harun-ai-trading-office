@@ -118,7 +118,8 @@ class NativeDataFileTests(unittest.TestCase):
         self.assertNotIn('large public context', rendered)
         self.assertLess(len(rendered)-len(payload['prompt']),650)
         self.assertIn('chart asli 1H/15M',rendered)
-        self.assertIn('CSV masing-masing 200 candle tertutup', rendered)
+        self.assertNotIn('CSV', rendered)
+        self.assertEqual(render_short_prompt(payload, original, [], now=NOW), rendered)
         self.assertIn('bahan belum terbaca',rendered)
         for admin in ('Unix','milidetik','UTC','.csv','Mark data','bukan HOLD','PNG -15m-',
                 'jumlah candle tertutup mengacu','hitungan visual'):

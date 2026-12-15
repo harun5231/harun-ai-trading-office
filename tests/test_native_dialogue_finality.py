@@ -217,7 +217,12 @@ class Top50ReviewTests(TestCase):
                 self.assertEqual(case.bridge.clicks, 2)
                 self.assertEqual(len(requests), 2)
                 self.assertEqual(requests[1]['conversation_context']['turns'][1]['text'], reply)
-                self.assertTrue(requests[1]['conversation_context']['turns'][2]['text'].startswith(question))
+                sent = requests[1]['conversation_context']['turns'][2]['text']
+                if 'CSV' in question:
+                    self.assertTrue(sent.startswith('Gunakan hanya chart 1H dan 15M'))
+                    self.assertNotIn('CSV', sent.upper())
+                else:
+                    self.assertTrue(sent.startswith(question))
                 self.assertEqual(requests[1]['market_context']['symbol'], 'BTCUSDT')
                 case.refresh.assert_called_once()
 

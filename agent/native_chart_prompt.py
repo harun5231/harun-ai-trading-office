@@ -2,8 +2,8 @@
 
 The caller pins the original module and installs this hook during image build.
 The internal prompt/schema/operation identity are retained; WEB receives natural text.
-The WEB message names two CSV attachments containing exactly 200 CLOSED
-candles per timeframe. Internal native context and risk provenance stay intact.
+Only the 1H and 15M Futures screenshots accompany new WEB messages.
+The 200 closed candles per timeframe remain internal market evidence.
 There is no browser, model, account, risk, order or network operation here.
 """
 from __future__ import annotations
@@ -14,7 +14,7 @@ from types import ModuleType
 import time
 
 from .native_market_context import convert_native_market_context
-from .native_data_files import prepare_data_files, render_short_prompt, render_screening_prompt
+from .native_data_files import render_short_prompt, render_screening_prompt
 from .llm import web_prompt_allowed
 
 
@@ -62,15 +62,14 @@ def install(native_namespace, *, expected_prompt, context_key, wall_clock=time.t
         before = _canonical(payload)
         if len(before) > MAX_NATIVE_CONTEXT:
             raise ValueError('NATIVE_200_PROMPT_PAYLOAD_LIMIT')
-        context = convert_native_market_context(payload[context_key], now=wall_clock())
-        files = prepare_data_files(context, now=wall_clock())
+        convert_native_market_context(payload[context_key], now=wall_clock())
         projected = copy.deepcopy(payload)
         # Preserve the source-pinned owner prompt, schema and operation marker,
-        # but let the native formatter emit an empty inline context. The exact
-        # 400 CLOSED records are delivered as two independently bound files.
+        # but never inline the candle series. render_short_prompt validates
+        # the original context against the clock before returning the text.
         projected[context_key] = None
         original = expected_prompt(projected)
-        formatted = render_short_prompt(payload, original, files, now=wall_clock())
+        formatted = render_short_prompt(payload, original, [], now=wall_clock())
         if (type(formatted) is not str or not formatted
                 or len(formatted.encode('utf-8')) > MAX_PROMPT_BYTES
                 or _canonical(payload) != before):

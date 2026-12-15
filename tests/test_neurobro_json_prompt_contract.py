@@ -70,7 +70,7 @@ class FinalJsonPromptTests(unittest.TestCase):
                 before = copy.deepcopy(value)
                 draft = 'Data chart Binance Futures disertakan. Berikan rekomendasi TP dengan RR 1:3/1:4.'
                 expected = (expected_body + f'\n\n{symbol} — Binance Futures USDT Perpetual. '
-                    'Lampiran: chart asli 1H/15M dan CSV masing-masing 200 candle tertutup. '
+                    'Lampiran: chart asli 1H/15M. '
                     'Jika bahan belum terbaca, sebutkan bagian yang perlu diperbaiki.\n\n'
                     'Neurobro tentukan keputusan akhir: COIN, LONG/SHORT/HOLD, ENTRY, TP, SL.\n'
                     f'Acuan percakapan: {marker}\n\nIsi arah LONG/SHORT dan harga aktualmu: '

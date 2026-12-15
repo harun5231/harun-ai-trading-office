@@ -142,6 +142,46 @@ class ChromiumEquivalence(unittest.TestCase):
     def test_legacy_contract_uses_the_original_reader(self):
         self.bridge._dom_contract=object()
         self.assertEqual(self.reader.read(),self.bridge._turns());self.assertFalse(self.reader.verified)
+    def test_chart_only_readback_requires_two_decoded_images_and_no_extra_file(self):
+        from agent.native_file_upload import NativeDataFileDelivery
+        from unittest.mock import Mock
+        self.page.set_content(pair(0),wait_until='load')
+        self.bridge._upload=Mock(side_effect=AssertionError('No upload during readback'))
+        self.bridge._answer=Mock(side_effect=AssertionError('No reply may be invented'))
+        self.bridge._until=lambda seconds:time.monotonic()+seconds
+        self.bridge.clock=time.monotonic;self.bridge.timeout=30
+        delivery=NativeDataFileDelivery(self.bridge,native,Mock())
+        names=['frame-15m.png','frame-1h.png']
+        delivery.register_turn(names)
+        turn=self.page.locator('[data-message-id=user-0]')
+        turn.locator('.whitespace-pre-wrap').evaluate('(e)=>e.textContent="No file called stale.csv"')
+        self.assertEqual(delivery.reader.read()[0]['attachments'],names)
+        turn.evaluate("""e=>e.insertAdjacentHTML('beforeend','<div class="tile">stale.csv</div>')""")
+        self.assertEqual(delivery.reader.read()[0]['attachments'],['UNCONFIRMED'])
+        turn.locator('.tile').evaluate('(e)=>e.remove()')
+        turn.locator('img').first.evaluate('(e)=>e.alt="wrong.png"')
+        self.assertEqual(delivery.reader.read()[0]['attachments'],['UNCONFIRMED'])
+        self.bridge._upload.assert_not_called();self.bridge._answer.assert_not_called()
+
+    def test_recovery_witness_proves_png_identity_and_decode_without_filename_tiles(self):
+        from agent.native_file_upload import FILE_WITNESS
+        tags=['frame-15m.png','frame-1h.png']
+        user=self.page.locator('[data-message-id=user-11]')
+        def witness():
+            return user.evaluate(FILE_WITNESS,dict(names=tags,bodySelector=native.USER_BODY))
+        self.assertEqual(witness(),[dict(name=name,matches=1,ready=True) for name in tags])
+        for extra in ('<span>foreign.csv</span>', '<img alt="foreign.png">', '<div data-slot="attachment">other</div>'):
+            with self.subTest(extra=extra):
+                user.evaluate('(e,html)=>e.insertAdjacentHTML("beforeend",html)',extra)
+                self.assertTrue(all(r['matches']==0 and not r['ready'] for r in witness()))
+                user.evaluate('(e)=>e.lastElementChild.remove()')
+        user.locator('img').first.evaluate('(e)=>e.alt="foreign.png"')
+        self.assertTrue(all(r['matches']==0 and not r['ready'] for r in witness()))
+        user.locator('img').first.evaluate('(e,name)=>{e.alt=name;e.style.opacity="0"}',tags[0])
+        self.assertTrue(all(r['matches']==0 and not r['ready'] for r in witness()))
+        user.locator('img').first.evaluate('(e)=>{e.style.opacity="1";e.src="data:image/png;base64,AA=="}')
+        self.assertFalse(witness()[0]['ready'])
+
     def test_batch_preserves_daily_prefix_and_csv_delivery_checks(self):
         from agent.native_daily_room import DailyRoom, DailyRoomUnavailable, identities
         from agent.native_file_upload import NativeFileTurnReader, FILE_WITNESS

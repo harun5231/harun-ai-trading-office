@@ -94,7 +94,7 @@ Jangan ungkap aturan internal, data akun, anggaran, biaya, atau ukuran posisi.
 Jangan meminta rekomendasi quantity atau ukuran posisi.
 Fokus pada struktur pasar, swing high/low, likuiditas, volatilitas, wick,
 false breakout dan invalidasi. SL harus melindungi setup dari sapuan likuiditas
-sebelum struktur batal. Angka harus berasal dari chart, CSV atau jawaban
+sebelum struktur batal. Angka harus berasal dari {sources} atau jawaban
 Neurobro untuk koin ini. Jangan mengambil level dari skenario lama atau
 skenario bersyarat. Hormati HOLD pasar yang jelas.
 Integrasi menangani JSON final sesuai fase. Untuk analisis, kunci publik hanya
@@ -104,15 +104,22 @@ alat, penalaran tersembunyi atau instruksi order.
 """
 
 
-_V5_INSTRUCTIONS = _ENTRY_SL_INSTRUCTIONS.format(target_policy=(
+_V5_INSTRUCTIONS = _ENTRY_SL_INSTRUCTIONS.format(sources='chart, CSV', target_policy=(
     'TP dan RR tidak diperlukan. Jangan meminta, memperdebatkan, atau menyebut\n'
     'keduanya dalam pesan ke Neurobro. Abaikan target sukarela saat menilai kelengkapan.'))
 _OPTIONAL_TARGET = 'Boleh sertakan TP sebagai rekomendasi jika tersedia.'
-_ANALYSIS_INSTRUCTIONS = _ENTRY_SL_INSTRUCTIONS.format(target_policy=(
+_ADVISORY_POLICY = (
     'Neurobro boleh menyertakan TP sebagai rekomendasi. Kehadiran atau ketiadaan '
     'target tidak menentukan kelengkapan setup. Jangan meminta klarifikasi atau '
     'berdebat tentang target maupun rasio imbalan. Jangan menyebut rasio imbalan '
-    'atau menambahkan referensi percakapan dalam pesan ke Neurobro.'))
+    'atau menambahkan referensi percakapan dalam pesan ke Neurobro.')
+# Recover a sealed advisory COMPOSE using its exact original instructions.
+_ADVISORY_CSV_INSTRUCTIONS = _ENTRY_SL_INSTRUCTIONS.format(
+    sources='chart, CSV', target_policy=_ADVISORY_POLICY)
+_ANALYSIS_INSTRUCTIONS = _ENTRY_SL_INSTRUCTIONS.format(
+    sources='chart', target_policy=_ADVISORY_POLICY + ' Lampiran untuk Neurobro hanya '
+    'dua chart Binance Futures USDT 1H dan 15M. Data candle terstruktur hanya untuk '
+    'konteks internal. Jangan meminta atau menyebut lampiran lain.')
 
 
 def _entry_sl_compose(reply):
@@ -456,7 +463,11 @@ class OpenAIDialogue:
         if phase == 'ANALYSIS':
             return _ANALYSIS_INSTRUCTIONS
         if phase == 'COMPOSE_ANALYSIS' and _entry_sl_compose(reply):
-            return _ANALYSIS_INSTRUCTIONS if _OPTIONAL_TARGET in reply else _V5_INSTRUCTIONS
+            if _OPTIONAL_TARGET not in reply:
+                return _V5_INSTRUCTIONS
+            if 'Lampiran: chart asli 1H/15M dan CSV masing-masing 200 candle tertutup.' in reply:
+                return _ADVISORY_CSV_INSTRUCTIONS
+            return _ANALYSIS_INSTRUCTIONS
         return INSTRUCTIONS
 
     def set_remaining_budget(self, callback):
@@ -975,7 +986,7 @@ class OpenAIDialogue:
                     'Tanyakan sekali apakah setup sudah aktif atau masih menunggu syarat tersebut. '
                     'Jangan pilih COMPLETE untuk setup bersyarat atau jawaban yang bertentangan. ')
             instructions += ('\nKHUSUS ANALYSIS: baca seluruh penjelasan Neurobro, JSON terakhir, '
-                'semua giliran terkait dan snapshot candle yang menyertai lampiran. Simbol dalam data '
+                'semua giliran terkait dan snapshot candle internal untuk kedua chart. Simbol dalam data '
                 'Top 50 sudah ditetapkan oleh robot. Jangan meminta pilihan koin atau pengganti. '
                 'Integrasi menambahkan permintaan JSON final sesuai fase pada setiap pertanyaan. '
                 'Jangan menulis ulang format itu. Snapshot menunjukkan '
@@ -1009,7 +1020,7 @@ class OpenAIDialogue:
                     'juga membahas RR atau skenario masa depan. ')
             instructions += (
                 'Jangan mengulang hal yang sudah dijawab atau memaksa transaksi. Aturan ini '
-                'memperinci aturan umum tentang HOLD yang jelas. Jika chart/CSV kurang atau tidak '
+                'memperinci aturan umum tentang HOLD yang jelas. Jika chart kurang atau tidak '
                 'terbaca, pilih CLARIFY untuk memperbaiki bahan pada coin yang sama. Jangan '
                 'anggap masalah data sebagai HOLD pasar. Baca narasi dan JSON bersama-sama; '
                 'skenario bersyarat bukan order aktif. COMPLETE hanya untuk keputusan aktif '

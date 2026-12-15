@@ -38,12 +38,14 @@ class RankedEntrySLTests(unittest.TestCase):
         self.assertIn('Boleh sertakan TP sebagai rekomendasi jika tersedia.', prompt)
         self.assertNotRegex(prompt, r'(?i)Acuan percakapan|HARUN_|\b(RR|risk|reward|quantity)\b|1\s*:\s*2|\[COIN\]')
         for phrase in ('swing high/low','likuiditas','volatilitas','wick','false breakout',
-                       'invalidasi','chart asli 1H/15M','CSV masing-masing 200 candle tertutup'):
+                       'invalidasi','Lampiran: chart asli 1H/15M.'):
             self.assertIn(phrase, prompt)
+        self.assertNotIn('CSV',prompt.upper())
         setup_text, hold_text = [json.loads(s) for s in prompt.splitlines() if s.startswith('{')]
         self.assertEqual(setup_text, dict(COIN=SYMBOL, ARAH='LONG/SHORT', ENTRY='harga', SL='harga'))
         self.assertEqual(hold_text, dict(COIN=SYMBOL, ARAH='HOLD', ENTRY=None, SL=None))
-        for exact in (prompt, ranking.ENTRY_SL_PROMPT.replace('[COIN]', SYMBOL), ranking.LEGACY_PROMPT.replace('[COIN]', SYMBOL)):
+        for exact in (prompt, ranking.ADVISORY_CSV_PROMPT.replace('[COIN]', SYMBOL),
+                      ranking.ENTRY_SL_PROMPT.replace('[COIN]', SYMBOL), ranking.LEGACY_PROMPT.replace('[COIN]', SYMBOL)):
             fields = dict(operation=native.OP, context=dict(symbol=SYMBOL))
             self.assertTrue(_top50_mini_review(dict(fields, prompt=exact)))
             self.assertFalse(_top50_mini_review(dict(fields, prompt=exact+'?')))

@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from agent.native_browser_hook import DelegatedDOMBridge
-from agent.native_file_upload import NativeFileTurnReader, FILE_WITNESS
+from agent.native_file_upload import NativeFileTurnReader, FILE_WITNESS, CHART_ONLY_WITNESS
 from agent import native_received_continuation as continuation
 from tests import test_native_file_upload as fixtures
 from tests.test_agent_closed_candles_200 import NOW, native_context_200
@@ -36,6 +36,8 @@ class Node:
         assert selector=='img'
         return fixtures.Items([Image(self.row,name)for name in self.row.get('files',[])[:2]])
     def evaluate(self,script,args):
+        if script==CHART_ONLY_WITNESS:
+            return len(self.row['files'])==2
         assert script==FILE_WITNESS
         return [dict(name=name,ready=name in self.row.get('files',[]) and self.row['csv_ready'],
                      matches=int(name in self.row.get('files',[])))for name in args['names']]
@@ -57,7 +59,7 @@ class ActualFourFileBridge(fixtures.Fixture):
 
 
 class ReceivedNativeFileReaderTests(unittest.TestCase):
-    def harness(self,*,followup=False,wrong_csv=False,bad_decode=False):
+    def harness(self,*,followup=False,wrong_csv=False,bad_decode=False,chart_only=False,mixed=False):
         raw=ActualFourFileBridge();raw.current=.5
         raw.url='https://app.neurobro.ai/';raw.operation_deadline=2;raw._operation_contract=raw._dom_contract
         raw.ask=Mock(side_effect=AssertionError('Never repeat initial Send'))
@@ -71,6 +73,8 @@ class ReceivedNativeFileReaderTests(unittest.TestCase):
             output_schema=dict(required=['symbol','side','limit_entry','take_profit','stop_loss','risk_reward']))
         names=[['first-15m.png','first-1h.png','first-15m.csv','first-1h.csv']]
         if followup:names.append(['last-15m.png','last-1h.png','last-15m.csv','last-1h.csv'])
+        if chart_only:names=[batch[:2] for batch in names]
+        if mixed:names[-1]=names[-1][:2]
         raw.rows=[]
         for index,files in enumerate(names):
             raw.rows.extend([dict(role='user',text=payload['prompt']if index==0 else'Klarifikasi yang sudah dikirim.',
@@ -174,6 +178,31 @@ class ReceivedNativeFileReaderTests(unittest.TestCase):
                 refresh.assert_called_once();reasoner.request.assert_not_called();raw.ask.assert_not_called()
                 self.assertEqual(raw.actions,[]);seed['before_upload'].assert_not_called();seed['before_send'].assert_not_called()
                 self.assertLess(raw.current,1)
+
+    def test_chart_only_and_mixed_legacy_turns_resume_without_new_upload(self):
+        for mode in ('chart-only','mixed'):
+            with self.subTest(mode=mode):
+                raw,hook,payload,seed,refresh,reasoner=self.harness(
+                    followup=True,chart_only=mode=='chart-only',mixed=mode=='mixed')
+                with self.assertRaises(RefreshReached):
+                    hook._ask(payload,lambda:True,deadline=2,_received=seed)
+                self.assertEqual([len(a)for a in seed['turn_names']],[2,2]if mode=='chart-only'else[4,2])
+                refresh.assert_called_once();reasoner.request.assert_not_called();raw.ask.assert_not_called()
+                self.assertEqual(raw.actions,[]);seed['before_upload'].assert_not_called();seed['before_send'].assert_not_called()
+
+    def test_mixed_recovery_never_downgrades_old_receipts_or_accepts_incomplete_new_charts(self):
+        for mode in ('missing-old-tile','undecoded','extra-tile'):
+            with self.subTest(mode=mode):
+                raw,hook,payload,seed,refresh,reasoner=self.harness(
+                    followup=True,mixed=True,wrong_csv=mode=='missing-old-tile')
+                if mode=='undecoded':
+                    raw.rows[2]['decoded']=False
+                if mode=='extra-tile':
+                    raw.rows[2]['files']=raw.rows[2]['files']+['stale.csv']
+                with self.assertRaises(OutcomeUnknown):
+                    hook._ask(payload,lambda:True,deadline=1,_received=seed)
+                refresh.assert_not_called();reasoner.request.assert_not_called();raw.ask.assert_not_called()
+                self.assertEqual(raw.actions,[]);seed['before_upload'].assert_not_called();seed['before_send'].assert_not_called()
 
     def test_registered_names_do_not_accept_missing_csv_or_undecoded_native_png(self):
         for failure in ('csv','decode'):

@@ -194,6 +194,7 @@ def _materialize_images(actor, room, raw, native, capture, selected):
     image is accepted only after a real DOM read; text, IDs, footer completion,
     room and owner-thread authority must survive every action and wait.
     """
+    from .native_analysis_material import attachment_shape
     rows = capture['rows']; expected = identities(rows); url = capture['page_url']
     pending = []
     for tile in capture['file_tiles']:
@@ -202,9 +203,9 @@ def _materialize_images(actor, room, raw, native, capture, selected):
         if len(images) != 2: continue
         actual_names = [image['alt'] for image in images]
         groups = [group for group in tile['file_tile_witnesses']
-            if len(group['names']) == 4 and len(set(group['names'])) == 4
+            if attachment_shape(group['names'])
             and set(actual_names) == set(group['names'][:2])
-            and len(group['witness']) == 4
+            and len(group['witness']) == len(group['names'])
             and all(item.get('name') == name and item.get('matches') == 1
                 for item, name in zip(group['witness'], group['names']))]
         if len({tuple(group['names']) for group in groups}) != 1: continue
@@ -589,7 +590,7 @@ def _seal_sent_room(actor, room, raw, payload, capture, snapshot, *, screening):
     """Append one observed completed turn, never infer whether Send happened."""
     from .native_daily_room import canonical as room_canonical,retain_prefix_snapshot
     from .native_screening_recovery import _room_record
-    from .native_analysis_material import validate_prepared
+    from .native_analysis_material import attachment_shape, validate_prepared
     record=capture['room'];rows=capture['rows'];scope=capture['operation_scope']
     anchors=record['anchors'];offset=scope['latest_user'];cached=capture['rendered_prompt_receipt']
     alignment=_sent_window_alignment(room,capture)
@@ -647,14 +648,14 @@ def _seal_sent_room(actor, room, raw, payload, capture, snapshot, *, screening):
                     materials.append(value['followup_attachment_names'])
         need(len(materials)==1,'RECEIVED_ANALYSIS_SENT_MATERIAL_UNVERIFIED')
         names=materials[0]
-        need(type(names)is list and len(names)==4 and len(set(names))==4,
+        need(attachment_shape(names),
             'RECEIVED_ANALYSIS_SENT_MATERIAL_UNVERIFIED')
         tiles=[tile for tile in capture['file_tiles'] if tile['row']==offset]
         need(len(tiles)==1 and tiles[0]['prompt_sha256']==text_sha(rows[offset]['text']),
             'RECEIVED_ANALYSIS_SENT_MATERIAL_UNVERIFIED')
         tile=tiles[0]
         witnesses=[group for group in tile['file_tile_witnesses'] if group['names']==names]
-        need(len(witnesses)==1 and len(witnesses[0]['witness'])==4
+        need(len(witnesses)==1 and len(witnesses[0]['witness'])==len(names)
             and all(item.get('name')==name and item.get('ready')is True and item.get('matches')==1
                 for item,name in zip(witnesses[0]['witness'],names))
             and len(tile['images'])==2 and {image['alt']for image in tile['images']}==set(names[:2])

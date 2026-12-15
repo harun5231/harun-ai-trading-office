@@ -119,6 +119,10 @@ def _materials(operation, request, response, loader):
     witness=value.get('delivery')
     common={'operation','request_sha256','response_id','assistant_sha256',
         'context_sha256','png_evidence_sha256','csv_sha256'}
+    # CSV hashes continue to bind the internal OHLCV archive. Only original
+    # PNG names are delivery evidence on the chart-only protocol.
+    if type(witness) is dict and 'chart_attachment_names' in witness:
+        common.add('chart_attachment_names')
     initial_hashes=('initial_request_record_sha256','initial_response_record_sha256',
         'prepared_material_sha256','native_review_sha256','prompt_cache_sha256')
     initial=(type(witness)is dict and witness.get('kind')==INITIAL_CUSTODY)
@@ -145,6 +149,11 @@ def _materials(operation, request, response, loader):
     charts=json.loads(response['chart_evidence'])
     need(type(charts)is list and len(charts)==2,'EVALUATION_HISTORICAL_PNG_REQUIRED')
     expected_png={r['timeframe']:r for r in charts}
+    if 'chart_attachment_names' in witness:
+        marker=json.loads(request['request_body'])['marker']
+        need([r['timeframe'] for r in charts]==['15m','1h'] and witness['chart_attachment_names']==[
+            marker+'-'+r['timeframe']+'-'+r['sha256'][:12]+'.png' for r in charts],
+            'EVALUATION_ARCHIVE_CUSTODY_MISMATCH')
     files=value.get('files')
     need(type(files)is list and len(files)==4,'EVALUATION_HISTORICAL_FOUR_FILES_REQUIRED')
     keys={(r.get('kind'),r.get('timeframe'))for r in files if type(r)is dict}

@@ -54,6 +54,7 @@ def _rank(db, cycle, operation, *, pending, outcome=OUTCOME):
     _assert(anchor is not None)
     anchor = dict(anchor)
     context = json.loads(anchor["data"]).get("top50_day")
+    retries = context.get("technical_retries", {}) if type(context) is dict else {}
     if isinstance(context, dict) and "completed_rounds" in context:
         from .top50_screening import _round_view
         selected = _round_view(context, cycle["id"])
@@ -67,6 +68,16 @@ def _rank(db, cycle, operation, *, pending, outcome=OUTCOME):
     snapshot = verify_snapshot(context["snapshot"], cycle["day"])
     matches = [(k, v) for k, v in context["bindings"].items() if type(v) is dict
                and v.get("operation") == operation]
+    retry_cycle = None
+    if not matches and not pending and outcome == OUTCOME:
+        # A superseded NOT_SENT remains auditable but owns no executable cursor.
+        from .top50_screening import EPOCHS_PER_ROUND, RETRY_EPOCH
+        epoch = cycle["entry_epoch"]
+        retry_cycle = cycle["day"] + ":robot-v9:" + str(epoch - epoch % EPOCHS_PER_ROUND + RETRY_EPOCH)
+        _assert(cycle["id"] != retry_cycle and type(retries) is dict)
+        matches = [(k, retries[v["operation"]]) for k, v in context["bindings"].items()
+                   if type(v) is dict and v.get("cycle") == retry_cycle
+                   and retries.get(v["operation"], {}).get("operation") == operation]
     _assert(len(matches) == 1)
     key, value = matches[0]
     n = value.get("rank")
@@ -75,6 +86,10 @@ def _rank(db, cycle, operation, *, pending, outcome=OUTCOME):
     expected = dict(cycle=cycle["id"], day=cycle["day"], rank=n, symbol=symbol,
                     operation=cycle["id"] + ":analysis-v9:" + symbol, sha=snapshot["sha"])
     _assert(value == expected and operation == expected["operation"])
+    if retry_cycle:
+        _assert(context["next_idx"] >= n - 1 and context["bindings"][key] == dict(
+            expected, cycle=retry_cycle, operation=retry_cycle + ":analysis-v9:" + symbol))
+        return expected, anchor, None
     if pending or context["next_idx"] == n - 1:
         _assert(binding == expected and context["next_idx"] == n - 1)
     else:

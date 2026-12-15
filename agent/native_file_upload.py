@@ -1,8 +1,7 @@
-"""Deliver CSV data through the existing Neurobro attachment menu.
+"""Verify chart-only Neurobro delivery through the existing native PNG path.
 
-This adapter retains the native PNG upload receipts and native message parser.
-Only the extra data-file input and its visible per-user-turn witnesses are added.
-It never starts a browser, sends a message, or contacts an application API.
+The old file witness remains read-only so a historical four-file receipt cannot
+be satisfied by observing the two PNGs alone.
 """
 from __future__ import annotations
 
@@ -14,7 +13,8 @@ import math
 import time
 from urllib.parse import urlsplit
 
-from .native_data_files import deliver_market_data_files
+from .llm import validated_market_context
+from .native_market_context import convert_native_market_context
 from .native_chart_prompt import screening_payload
 from .native_human_gate_status import HumanGateObservationUnavailable
 
@@ -22,10 +22,32 @@ from .native_human_gate_status import HumanGateObservationUnavailable
 logger = logging.getLogger(__name__)
 
 
+# Refuse stale attachment tiles even when both new images are ready. Text
+# quoted in a user message does not count as an attachment.
+CHART_ONLY_WITNESS = r"""(root, args) => {
+ const body = args.bodySelector ? root.querySelector(args.bodySelector) : null;
+ return ![...root.querySelectorAll('*')].some(e =>
+   (!body || !body.contains(e)) &&
+   ((e.matches('[data-slot="attachment"]') && !e.querySelector('img') && !e.matches('img')) ||
+    (!e.children.length && /\.csv$/i.test((e.textContent || '').trim()))));
+}"""
+
+
 FILE_WITNESS = r'''(root, args) => {
  const visible = e => { const s=getComputedStyle(e),r=e.getBoundingClientRect();
   return e.isConnected && s.display!=='none' && s.visibility!=='hidden' && Number(s.opacity)!==0 && r.width>0 && r.height>0; };
  const body=args.bodySelector ? root.querySelector(args.bodySelector) : null;
+ if (args.names.length===2 && args.names.every(name=>name.endsWith('.png'))) {
+  // These user turns may have image alt labels without any file tile text.
+  // A pending thumbnail may be scrolled. Only a real decode proves delivery.
+  const images=[...root.querySelectorAll('img')];
+  const exact=new Set(args.names).size===2 && images.length===2 &&
+    images.every((e,i)=>e.getAttribute('alt')===args.names[i] && visible(e) &&
+      (!body || !body.contains(e))) && (''' + CHART_ONLY_WITNESS + r''')(root,args);
+  return args.names.map((name,i)=>({name,matches:exact?1:0,
+    ready:exact && images[i].complete && images[i].naturalWidth>0 && images[i].naturalHeight>0 &&
+      !images[i].closest('[aria-invalid="true"],[aria-busy="true"],[data-state="error"],[data-status="error"]')}));
+ }
  const nodes=[root,...root.querySelectorAll('*')];
  return args.names.map(name=>{
   const matches=nodes.filter(e=>!e.children.length && (!body || !body.contains(e)) &&
@@ -240,20 +262,17 @@ class NativeDataFileDelivery:
         return self.original_answer(prompt, self.attachment_names(attachment_names))
 
     def receipt_callback(self, callback):
-        """Verify CSV user tiles while preserving the native PNG receipt ABI."""
+        """Re-read the exact submitted user turn before releasing the PNG receipt."""
         def retain(receipt):
             self.gate()
             self._need(type(receipt) is dict and type(receipt.get('attachment_names')) is list)
             names = self.attachment_names(receipt['attachment_names'])
-            self._need(len(names) == 4 and tuple(names) in self.reader.turn_files)
+            self._need(len(names) == 2 and tuple(names) in self.reader.turn_files)
             prompt = receipt.get('rendered_prompt')
             self._need(type(prompt) is str and any(
                 row.get('role') == 'user' and type(row.get('text')) is str
                 and row['text'].replace('\r\n', '\n').strip() == prompt.strip()
                 and row.get('attachments') == names for row in self.reader.read()))
-            # CSV witnesses were checked on the submitted user turn above.
-            # The native receipt's attachment_names correspond to its two
-            # chart_evidence PNGs. Keep that existing ABI and object unchanged.
             callback(receipt)
         return retain
 
@@ -272,19 +291,6 @@ class NativeDataFileDelivery:
             return area, scope
         return area, area
 
-    def _file_menu(self, composer):
-        # These are the actual labels shown by the owner's current Neurobro UI.
-        page = self.bridge.page
-        candidates = self._visible(page.get_by_text('File', exact=True))
-        if not candidates:
-            area, _ = self._attachment_scope(composer)
-            plus = self._visible(area.locator('button:has(svg.lucide-plus)'))
-            self._need(len(plus) == 1)
-            self.gate(); plus[0].click(timeout=self.bridge._timeout(5000))
-            candidates = self._visible(page.get_by_text('File', exact=True))
-        self._need(len(candidates) == 1)
-        return candidates[0]
-
     def _witness_rows(self, root, names, *, user=False):
         selector = getattr(self.native, 'USER_BODY', None) if user else None
         if user:
@@ -301,12 +307,23 @@ class NativeDataFileDelivery:
     def _witness(self, root, names, *, user=False):
         return self._witness_ready(self._witness_rows(root, names, user=user), names)
 
-    def data_files(self, payload):
-        return deliver_market_data_files(payload['context'], now=self.wall_clock())
+    def _only_charts(self, root, names, *, user=False):
+        selector = getattr(self.native, 'USER_BODY', None) if user else None
+        if user:
+            self._need(type(selector) is str and selector)
+        return root.evaluate(CHART_ONLY_WITNESS, {'bodySelector': selector}) is True
+
+    def register_turn(self, names):
+        self.reader.turn_files[tuple(names)] = (
+            tuple(names[:2]), tuple(names[2:]), self._witness if names[2:] else self._only_charts)
+
+    def source_symbol(self, payload):
+        now = self.wall_clock()
+        context = convert_native_market_context(payload['context'], now=now)
+        return validated_market_context(context, now=now)['symbol']
 
     def _upload(self, composer, payload, artifacts):
-        files = self.data_files(payload)
-        self._need(len(files) == 2)
+        symbol = self.source_symbol(payload)
         self.gate()
         room_url = (self.bridge.page.url if self.archive_root is not None
             and payload is getattr(self.bridge, '_harun_initial_upload_payload', None) else None)
@@ -323,96 +340,54 @@ class NativeDataFileDelivery:
             raise
         png_names = list(self.bridge.uploaded_names)
         self._need(type(bound) is list and len(bound) == len(png_names) == 2)
-        names = [record['name'] for record in files]
-        self._need(len(set(png_names + names)) == 4)
-        record = {'symbol': files[0]['symbol'], 'stage': 'DATA_FILE_MENU',
+        self._need(len(set(png_names)) == 2 and all(type(name) is str and name.endswith('.png')
+            for name in png_names))
+        record = {'symbol': symbol, 'stage': 'CHART_PREVIEW',
             'operation': payload.get('operation'), 'request_sha256': payload.get('request_sha256'),
-            'files': [{key: value for key, value in row.items() if key != 'buffer'} for row in files],
-            'png_names': png_names, 'data_names': names, 'ui_upload_responses': [],
+            'files': [], 'png_names': png_names, 'data_names': [], 'ui_upload_responses': [],
             'preview_verified': False, 'messages_sent': 0}
         self.observations.append(record)
-        page = self.bridge.page
-        def observe(response):
-            try:
-                request = response.request
-                raw = request.post_data_buffer
-                if request.method not in ('POST', 'PUT') or type(raw) is not bytes:
-                    return
-                matching = [row['name'] for row in files if row['buffer'] in raw]
-                if matching:
-                    parsed = urlsplit(response.url)
-                    record['ui_upload_responses'].append({'method': request.method,
-                        'status': response.status, 'path': parsed.path,
-                        'csv_names': matching, 'request_body_sha256': hashlib.sha256(raw).hexdigest()})
-            except Exception:
-                pass
-        page.on('response', observe)
-        try:
-            item = self._file_menu(composer)
+        _, scope = self._attachment_scope(composer)
+        stable = 0
+        until = self.bridge._until(30)
+        while self.bridge.clock() < until:
             self.gate()
-            record['stage'] = 'DATA_FILE_CHOOSER'
-            with page.expect_file_chooser(timeout=self.bridge._timeout(5000)) as choice:
-                item.click(timeout=self.bridge._timeout(5000))
-            self.gate()
-            choice.value.set_files([{key: row[key] for key in ('name', 'mimeType', 'buffer')}
-                for row in files], timeout=self.bridge._timeout(5000))
-            record['stage'] = 'DATA_FILE_PREVIEW'
-            area, scope = self._attachment_scope(composer)
-            stable = 0
-            until = self.bridge._until(30)
-            while self.bridge.clock() < until:
-                self.gate()
-                buttons = self.bridge._visible(self.bridge._dom_contract.send)
-                images = self._visible(scope.locator('img'))
-                image_states = [image.evaluate(
-                    '(e) => ({complete:e.complete,width:e.naturalWidth,height:e.naturalHeight})')
-                    for image in images]
-                loaded = len(images) == 2 and all(type(row) is dict
-                    and row.get('complete') is True and type(row.get('width')) is int
-                    and row['width'] > 0 and type(row.get('height')) is int and row['height'] > 0
-                    for row in image_states)
-                file_witness = self._witness_rows(scope, names)
-                record['last_preview'] = {
-                    'image_count': len(images),
-                    'images': [{key: row.get(key) if type(row) is dict
-                        and type(row.get(key)) is kind else None
-                        for key, kind in (('complete', bool), ('width', int), ('height', int))}
-                        for row in image_states],
-                    'file_witness': [{
-                        'name': name, 'name_matches': type(row) is dict and row.get('name') == name,
-                        'ready': type(row) is dict and row.get('ready') is True,
-                        'matches': row.get('matches') if type(row) is dict
-                            and type(row.get('matches')) is int else None}
-                        for name, row in zip(names, file_witness if type(file_witness) is list else [])],
-                    'send_button_count': len(buttons),
-                    'send_enabled': len(buttons) == 1 and buttons[0].is_enabled(),
-                    'composer_empty': not composer.input_value(),
-                    'contract': getattr(self.bridge._dom_contract, 'name', None)}
-                # Native DOM.ask fills the prompt after this method returns,
-                # then checks Send is enabled immediately before dispatch.
-                # The current UI disables Send while this draft is empty.
-                ready = loaded and self._witness_ready(file_witness, names) and len(buttons) == 1
-                stable = stable + 1 if ready else 0
-                if stable >= 3:
-                    break
-                page.wait_for_timeout(100)
-            self._need(stable >= 3)
-            self.bridge.uploaded_names = png_names + names
-            self.reader.turn_files[tuple(self.bridge.uploaded_names)] = (
-                tuple(png_names), tuple(names), self._witness)
-            record.update(stage='COMPLETE', preview_verified=True)
-            if self.archive_root is not None:
-                from .native_analysis_material import is_analysis, retain_prepared
-                if is_analysis(payload):
-                    record['prepared_material_receipt'] = retain_prepared(self.archive_root, payload,
-                        bound, list(self.bridge.uploaded_names), files, self.native.user_prompt(payload),
-                        observed_at=self.wall_clock(), retain_context=self.retain_review_context)
-            return bound
-        finally:
-            try:
-                page.remove_listener('response', observe)
-            except Exception:
-                pass
+            buttons = self.bridge._visible(self.bridge._dom_contract.send)
+            images = self._visible(scope.locator('img'))
+            image_states = [image.evaluate(
+                '(e) => ({complete:e.complete,width:e.naturalWidth,height:e.naturalHeight})')
+                for image in images]
+            loaded = len(images) == 2 and all(type(row) is dict
+                and row.get('complete') is True and type(row.get('width')) is int
+                and row['width'] > 0 and type(row.get('height')) is int and row['height'] > 0
+                for row in image_states)
+            charts_only = self._only_charts(scope, png_names)
+            record['last_preview'] = {
+                'image_count': len(images),
+                'images': [{key: row.get(key) if type(row) is dict
+                    and type(row.get(key)) is kind else None
+                    for key, kind in (('complete', bool), ('width', int), ('height', int))}
+                    for row in image_states],
+                'charts_only': charts_only, 'send_button_count': len(buttons),
+                'send_enabled': len(buttons) == 1 and buttons[0].is_enabled(),
+                'composer_empty': not composer.input_value(),
+                'contract': getattr(self.bridge._dom_contract, 'name', None)}
+            # Native DOM.ask fills the prompt after this returns, then checks
+            # that Send is enabled immediately before dispatch.
+            stable = stable + 1 if loaded and charts_only and len(buttons) == 1 else 0
+            if stable >= 3:
+                break
+            self.bridge.page.wait_for_timeout(100)
+        self._need(stable >= 3)
+        self.register_turn(png_names)
+        record.update(stage='COMPLETE', preview_verified=True)
+        if self.archive_root is not None:
+            from .native_analysis_material import is_analysis, retain_prepared
+            if is_analysis(payload):
+                record['prepared_material_receipt'] = retain_prepared(self.archive_root, payload,
+                    bound, png_names, [], self.native.user_prompt(payload),
+                    observed_at=self.wall_clock(), retain_context=self.retain_review_context)
+        return bound
 
     def _observe_error_response(self, response):
         try:
@@ -489,7 +464,7 @@ class NativeDataFileDelivery:
                     self.bridge.page.remove_listener(event, callback)
                 except Exception:
                     pass
-            # The native post-ask receipt observer still reads the actual four
-            # attachments. Keep this reader, without any gate or upload action.
+            # The native post-ask receipt observer still checks real attachments.
+            # Keep the reader, without any gate or upload action.
             self.bridge._turns = self.reader.read
             self.installed = False

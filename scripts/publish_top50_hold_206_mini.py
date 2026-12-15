@@ -157,8 +157,10 @@ TERRA_V6 = Publication(
 )
 
 
+# V7 was published without activation. Bind the chart-only client to the
+# observed V6 release, preserving the provider, composer and bridge bytes.
 TERRA = Publication(
-    "TOP50_DIALOGUE_TERRA_V7", "dialogue-top50-terra",
+    "TOP50_DIALOGUE_TERRA_V8", "dialogue-top50-terra",
     "sha256:07e04fdafe2958cb3b9bb08c7c8997355110b1dd6daf674049b3dcaa674b80d7",
     "74028922b7e1462573b792061d6153df960e2f9c",
     TERRA_V6.after, {**TERRA_V6.after, SERVICE: runtime.SOURCE_SHA256, LLM: runtime.MODEL_SOURCE_SHA256},

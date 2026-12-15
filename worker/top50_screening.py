@@ -13,6 +13,9 @@ MODE = 'TOP50_V1'
 # protocol. Reserve the existing entry epochs 0, 1 and 2 for each pass.
 # Only the existing entry receipts and exposure determine available slots.
 EPOCHS_PER_ROUND = 3
+# At two entries there are no free slots. Use that otherwise idle namespace
+# for one proved technical replacement. Quota still comes from the account.
+RETRY_EPOCH = EPOCHS_PER_ROUND - 1
 VALIDATED = frozenset(('READY_FOR_EXECUTION', 'EXECUTION_BLOCKED', 'ENTRY_PENDING',
                        'POSITION_PROTECTED', 'PROTECTION_INCOMPLETE', 'CLOSED'))
 # Keep exact historical text available for already sealed native requests.
@@ -27,7 +30,7 @@ ENTRY
 
 Tentukan SL di luar titik invalidasi struktur pasar. Perhitungkan swing high/low, likuiditas, volatilitas, wick, dan false breakout. Hindari area yang mudah tersapu wick. Jelaskan alasan ENTRY dan letak SL secara singkat. Boleh sertakan TP sebagai rekomendasi jika tersedia.
 
-[COIN] — Binance Futures USDT Perpetual. Lampiran: chart asli 1H/15M dan CSV masing-masing 200 candle tertutup. Jika bahan belum terbaca, sebutkan bagian yang perlu diperbaiki.
+[COIN] — Binance Futures USDT Perpetual. Lampiran: chart asli 1H/15M. Jika bahan belum terbaca, sebutkan bagian yang perlu diperbaiki.
 
 Neurobro tentukan keputusan akhir: COIN, LONG/SHORT/HOLD, ENTRY, SL.
 
@@ -42,8 +45,10 @@ Jika HOLD:
 Setelah penjelasanmu, akhiri jawaban dengan satu JSON final sesuai format yang diminta."""
 
 
-# Rebuild the exact previous template only for already sealed requests.
-ENTRY_SL_PROMPT = PROMPT.replace(' Boleh sertakan TP sebagai rekomendasi jika tersedia.', '')
+# Restore only the exact earlier templates for already sealed requests.
+ADVISORY_CSV_PROMPT = PROMPT.replace('Lampiran: chart asli 1H/15M.',
+    'Lampiran: chart asli 1H/15M dan CSV masing-masing 200 candle tertutup.')
+ENTRY_SL_PROMPT = ADVISORY_CSV_PROMPT.replace(' Boleh sertakan TP sebagai rekomendasi jika tersedia.', '')
 
 
 def prompt(symbol):
@@ -225,6 +230,54 @@ def _settled(co, binding, outcome):
     return outcome in ('HOLD', 'RISK_REJECTED') and _terminal(co, binding) == outcome
 
 
+def _fresh_analysis_due(co, binding):
+    """Called only after _terminal has reverified the complete native proof."""
+    from agent.neurobro_reply import author_market_hold
+    from .analysis_mini_unknown_settlement import PHASE, NO_PROGRESS_PHASE
+    from .analysis_technical_settlement import _journal, STATE
+    op = binding['operation']
+    journal = _journal(co.db, op)
+    if not journal or journal['phase'] not in (PHASE, NO_PROGRESS_PHASE):
+        return False
+    proof = json.loads(journal['proof'])
+    # Two passive observations have already proved no further Send, an
+    # expired answer and at least one new 15m interval. Never replay a setup.
+    if (_existing(co, 'api_requests', 'operation', op)['state'] != STATE
+            or proof['browser_continuation'] != 'NOT_SENT'
+            or proof['first_return']['recorded_at'] // 900 >= journal['created'] // 900
+            or not _settled(co, binding, 'TECHNICAL_NOEXEC')):
+        raise Review('TOP50_TECHNICAL_NOEXEC_UNVERIFIED')
+    reply = proof['latest']['envelope']['observation']['rows'][-1]['text']
+    return not author_market_hold(reply, binding['symbol'], readable_hold_caveats=True)
+
+
+def _retry_source(co, context, binding, *, historical=False):
+    """The third numeric epoch cannot start a normal analysis at full quota."""
+    cycle = binding['cycle']
+    retries = context.get('technical_retries', {})
+    if not isinstance(retries, dict):
+        raise Review('TOP50_BINDING_UNVERIFIED')
+    original = retries.get(binding['operation'])
+    epoch = int(cycle.rsplit(':', 1)[1])
+    if epoch % EPOCHS_PER_ROUND != RETRY_EPOCH:
+        if original is not None:
+            raise Review('TOP50_BINDING_UNVERIFIED')
+        return None
+    prior_cycles = (binding['day'] + ':robot-v9:' + str(i) for i in range(epoch - RETRY_EPOCH, epoch))
+    if not any(original == dict(binding, cycle=c, operation=_operation(c, binding['symbol']))
+               for c in prior_cycles):
+        raise Review('TOP50_BINDING_UNVERIFIED')
+    if historical:
+        if not _settled(co, original, 'TECHNICAL_NOEXEC'):
+            raise Review('TOP50_TECHNICAL_NOEXEC_UNVERIFIED')
+        return original
+    from .analysis_technical_settlement import technical_terminal_outcome
+    if (technical_terminal_outcome(co.neuro, original) is not None
+            or not _fresh_analysis_due(co, original)):
+        raise Review('TOP50_TECHNICAL_NOEXEC_UNVERIFIED')
+    return original
+
+
 def _next_round(co, context, snap):
     """Build a fresh cursor over the frozen WIB list. Publish it with rank 1."""
     keys = {str(rank) for rank in range(1, WIDTH + 1)}
@@ -245,7 +298,8 @@ def _next_round(co, context, snap):
             raise Review('TOP50_BINDING_UNVERIFIED')
     closed = dict(bindings=context['bindings'], outcomes=context['outcomes'])
     return dict(mode=MODE, snapshot=snap, next_idx=0, bindings={}, outcomes={},
-                completed_rounds=[*context.get('completed_rounds', []), closed])
+                completed_rounds=[*context.get('completed_rounds', []), closed],
+                technical_retries=context.get('technical_retries', {}))
 
 
 def _drain_cached(co, today, account):
@@ -315,24 +369,34 @@ def step(co, today, account, available):
     rank = idx+1
     symbol = snap['ranking'][idx][0]
     binding = context['bindings'].get(str(rank))
+    retry = None
     if binding:
         cycle = binding['cycle']
         if (_round_view(context, cycle) is not context or binding != {
                 'cycle':cycle,'day':today,'rank':rank,'symbol':symbol,'sha':snap['sha'],
                 'operation':_operation(cycle,symbol)}):
             raise Review('TOP50_BINDING_UNVERIFIED')
+        source = _retry_source(co, context, binding)
         outcome = _terminal(co,binding)
         if outcome:
             if not co.allowed(today):
                 return co.store.report('WAITING', account, wait_reason=co.pause_reason())
-            _advance(co,anchor,data,context,rank,outcome)
-            return co.store.report('WAITING',account,wait_reason='TOP50_RANK_COMPLETE')
+            if not source and outcome == 'TECHNICAL_NOEXEC' and _fresh_analysis_due(co, binding):
+                retry = binding
+            else:
+                _advance(co,anchor,data,context,rank,outcome)
+                deferred = source and outcome in ('TECHNICAL_NOEXEC', 'UNKNOWN_NOEXEC')
+                return co.store.report('WAITING',account,wait_reason=(
+                    'TOP50_TECHNICAL_RETRY_DEFERRED' if deferred else 'TOP50_RANK_COMPLETE'))
+    if binding and not retry:
         row = _existing(co,'robot_cycles','id',cycle)
         selected = _data(co,row) if row else {}
         if selected.get('queue') != [symbol] or selected.get('top50_rank') != binding:
             return co.store.report('WAITING',account,wait_reason='TOP50_ANALYSIS_NEEDS_REVIEW')
         if symbol in co.exposed_symbols(account):
             return co.store.report('WAITING',account,wait_reason='TOP50_BOUND_SYMBOL_EXPOSED')
+        if source and co.store.entries(today) >= RETRY_EPOCH:
+            return co.store.report('WAITING',account,wait_reason='ROBOT_CAPACITY_FULL')
         return co.analyze(cycle,selected,symbol,account,today)
     if not co.allowed(today):
         return co.store.report('WAITING', account, wait_reason=co.pause_reason())
@@ -342,25 +406,40 @@ def step(co, today, account, available):
     if len(reservations-exposed) >= available:
         return co.store.report('WAITING',account,wait_reason='ROBOT_CAPACITY_FULL')
     if symbol in exposed or symbol in reservations:
-        _advance(co,anchor,data,context,rank,'EXPOSED')
+        _advance(co,anchor,data,context,rank,'TECHNICAL_NOEXEC' if retry else 'EXPOSED')
         return co.store.report('WAITING',account,wait_reason='TOP50_SYMBOL_EXPOSED')
-    epoch = _epoch(context, co.store.entries(today))
+    entries = co.store.entries(today)
+    if entries >= RETRY_EPOCH:
+        return co.store.report('WAITING',account,wait_reason='ROBOT_CAPACITY_FULL')
+    epoch = _epoch(context, RETRY_EPOCH if retry else entries)
     cycle = today+':robot-v9:'+str(epoch)
     op = _operation(cycle,symbol)
     # Exempt only this exact rank's archived operations. An unbound legacy
     # request or any operation of the current pass still owns its symbol.
-    archived = {r['bindings'][str(rank)]['operation'] for r in context.get('completed_rounds', [])
-                if str(rank) in r['bindings']}
+    archived = set()
+    for prior in context.get('completed_rounds', []):
+        previous = prior['bindings'].get(str(rank))
+        if previous:
+            archived.add(previous['operation'])
+            first = _retry_source(co, context, previous, historical=True)
+            if first:
+                archived.add(first['operation'])
+    if retry:
+        archived.add(retry['operation'])
     if op in archived:
         raise Review('TOP50_BINDING_UNVERIFIED')
     if any(previous not in archived and _known(co, previous)
            for previous in (_operation(old['id'],symbol) for old in rows)):
+        if retry:
+            raise Review('TOP50_BINDING_UNVERIFIED')
         _advance(co,anchor,data,context,rank,'LEGACY_OPERATION_EXISTS')
         return co.store.report('WAITING',account,wait_reason='TOP50_LEGACY_OPERATION')
     row = _existing(co,'robot_cycles','id',cycle)
     if row and row['state']=='NEEDS_REVIEW':
         return co.store.report('WAITING',account,wait_reason='TOP50_ANALYSIS_NEEDS_REVIEW')
     binding = dict(cycle=cycle,day=today,rank=rank,symbol=symbol,sha=snap['sha'],operation=op)
+    if retry:
+        context.setdefault('technical_retries', {})[op] = retry
     context['bindings'][str(rank)] = binding
     selected = data if cycle==anchor['id'] else (_data(co,row) if row else dict(
         target=available,seen=[],screen=-1,replacements=0,round_symbols=[]))
@@ -373,6 +452,8 @@ def step(co, today, account, available):
             return co.store.report('WAITING',account,wait_reason=co.pause_reason())
         if _existing(co, 'robot_cycles', 'id', anchor['id'])['data'] != anchor['data']:
             raise Review('TOP50_CURSOR_UNVERIFIED')
+        if retry and (_known(co, op) or _terminal(co, retry) != 'TECHNICAL_NOEXEC'):
+            raise Review('TOP50_TECHNICAL_NOEXEC_UNVERIFIED')
         if cycle != anchor['id']:
             _write(co,anchor,data)
         if row:
@@ -385,4 +466,8 @@ def step(co, today, account, available):
         if co.db.in_transaction:
             co.db.execute('ROLLBACK')
         raise
+    if retry:
+        # A later tick rechecks account, day and exposure and captures both
+        # charts afresh. Crash recovery sees this exact binding, never a resend.
+        return co.store.report('WAITING',account,wait_reason='TOP50_FRESH_ANALYSIS_PENDING')
     return co.analyze(cycle,selected,symbol,account,today)

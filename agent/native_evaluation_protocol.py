@@ -250,20 +250,28 @@ def validate_material_access_chain(request, chain, chart_evidence, *, final_resp
                     if material['delivery_custody'].get('kind')==INITIAL_CUSTODY else
                     witness.get('native_completion_sha256')==material['delivery_custody']['native_completion_sha256'])
                 and witness.get('assistant_sha256')==material['delivery_custody']['assistant_sha256']
-                and type(witness.get('attachment_names')) is list and len(witness['attachment_names'])==4
-                and len(set(witness['attachment_names']))==4,
+                and type(witness.get('attachment_names')) is list
+                and (witness['attachment_names']==material['delivery_custody']['chart_attachment_names']
+                    and len(witness['attachment_names'])==len(set(witness['attachment_names']))==2
+                    if 'chart_attachment_names' in material['delivery_custody'] else
+                    len(witness['attachment_names'])==len(set(witness['attachment_names']))==4),
                 'EVALUATION_REUSED_MATERIAL_MISMATCH')
             covered[key]='REUSED'
         key=intent.get('material_sha256')
         if action=='PREPARE_MATERIAL':
             need(prepared is None and key in expected and key not in covered,
                 'EVALUATION_MATERIAL_PREPARE_MISMATCH')
+            # Old receipts planned four files. New intents bind only the two
+            # images even when the original analysis had attached CSVs.
             planned=intent.get('planned_files')
+            charts_only='charts_only' in intent
+            need(not charts_only or intent['charts_only'] is True, 'EVALUATION_MATERIAL_PREPARE_MISMATCH')
+            expected_files=[{k:r[k] for k in ('kind','timeframe','sha256','bytes')}
+                for r in expected[key]['files'] if not charts_only or r['kind']=='PNG']
             need(type(planned) is list and sorted(planned,key=lambda r:(r['kind'],r['timeframe']))
-                == sorted([{k:r[k] for k in ('kind','timeframe','sha256','bytes')}
-                    for r in expected[key]['files']],key=lambda r:(r['kind'],r['timeframe'])),
+                == sorted(expected_files,key=lambda r:(r['kind'],r['timeframe'])),
                 'EVALUATION_MATERIAL_PREPARE_MISMATCH')
-            prepared=(key,native_sha(intent),(complete['response_id'],complete['final_reply_sha256']))
+            prepared=(key,native_sha(intent),(complete['response_id'],complete['final_reply_sha256']),charts_only)
             continue
         sends+=1
         last_ui=(complete['response_id'],complete['final_reply_sha256'])
@@ -276,13 +284,14 @@ def validate_material_access_chain(request, chain, chart_evidence, *, final_resp
             need(prepared is None and key is None and not intent.get('bound_charts')
                 and intent.get('attachment_names')==[], 'EVALUATION_TEXT_TURN_INVALID')
             continue
-        need(prepared==(key,intent.get('prepared_intent_sha256'),last_ui) and key not in covered,
-            'EVALUATION_MATERIAL_SEND_MISMATCH')
+        need(prepared is not None and prepared[:3]==(key,intent.get('prepared_intent_sha256'),last_ui)
+            and key not in covered, 'EVALUATION_MATERIAL_SEND_MISMATCH')
+        charts_only=prepared[3]
         material=expected[key];pngs={r['timeframe']:r for r in material['files'] if r['kind']=='PNG'}
         csvs={r['timeframe']:r for r in material['files'] if r['kind']=='CSV'}
         bound=intent.get('bound_charts');names=intent.get('attachment_names')
         need(type(bound) is list and len(bound)==2 and [r.get('timeframe') for r in bound]==['15m','1h']
-            and type(names) is list and len(names)==len(set(names))==4,
+            and type(names) is list and len(names)==len(set(names))==(2 if charts_only else 4),
             'EVALUATION_MATERIAL_SEND_MISMATCH')
         for row in bound:
             png=pngs[row['timeframe']]
@@ -292,7 +301,8 @@ def validate_material_access_chain(request, chain, chart_evidence, *, final_resp
                 and re.fullmatch('[A-Za-z0-9_.:-]{1,160}',row['attachment_id']),
                 'EVALUATION_MATERIAL_SEND_MISMATCH')
         expected_names=[intent['marker']+'-'+row['timeframe']+'-'+row['sha256'][:12]+'.png' for row in bound]
-        expected_names.extend(csvs[tf]['name'] for tf in ('15m','1h'))
+        if not charts_only:
+            expected_names.extend(csvs[tf]['name'] for tf in ('15m','1h'))
         need(names==expected_names,'EVALUATION_MATERIAL_NAMES_MISMATCH')
         delivered.extend(bound);covered[key]='DELIVERED';prepared=None
     need(final is not None and prepared is None and sends>0 and set(covered)==set(expected)
