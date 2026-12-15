@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -141,6 +142,58 @@ class TerraDialogueTests(unittest.TestCase):
         signal = setup(result['output'], 'BTCUSDT', require_declared_rr=False, require_gross_rr=False)
         self.assertEqual((signal.side, signal.entry, signal.sl, signal.tp), ('LONG', 65000, 64700, None))
         self.assertIsNone(result['output']['risk_reward'])
+
+    def test_executable_limit_with_structural_stop_finishes_on_first_reply(self):
+        case = self.case
+        case.bridge.initial = ('BTCUSDT LONG. LIMIT berlaku sekarang. SL di bawah swing low '
+            'setelah sapuan wick, di titik invalidasi struktur.\n'
+            '{"COIN":"BTCUSDT","ARAH":"LONG","ENTRY":"65000","SL":"64700"}')
+        self.outputs = [('COMPLETE', '')]
+        result = case.ask()
+        self.assertEqual((case.bridge.clicks, len(self.calls)), (1, 1))
+        signal = setup(result['output'], 'BTCUSDT', require_declared_rr=False, require_gross_rr=False)
+        self.assertEqual((signal.side, signal.entry, signal.sl), ('LONG', 65000, 64700))
+        rules = self.calls[0]['instructions']
+        self.assertIn('langsung pilih COMPLETE', rules)
+        self.assertIn('meski harga belum menyentuh ENTRY', rules)
+        self.assertIn('Jika ada bukti konkret SL di area sapuan', rules)
+        self.assertNotIn('Kamu sudah bertanya', rules)
+        self.assertNotIn('wajib verifikasi kemungkinan entry', rules)
+
+    def test_one_neutral_question_then_accepted_answer_and_no_replay(self):
+        case = self.case
+        case.bridge.initial = 'BTCUSDT SHORT. SL masih di dalam area sapuan swing high.'
+        question = 'Di mana titik invalidasi di atas swing high yang kamu sebutkan?'
+        case.bridge.final = ('SL di luar sapuan pada invalidasi swing high.\n'
+            '{"COIN":"BTCUSDT","ARAH":"SHORT","ENTRY":"65000","SL":"65300"}')
+        self.outputs = [('CLARIFY', question), ('COMPLETE', '')]
+        result = case.ask()
+        self.assertEqual(result['output']['side'], 'SHORT')
+        self.assertEqual((case.bridge.clicks, len(self.calls)), (2, 2))
+        self.assertEqual(case.bridge.messages[2]['text'].count(FINAL_JSON_REQUEST_ENDING), 1)
+        self.assertIn(question, case.bridge.messages[2]['text'])
+        first, again = self.calls
+        self.assertNotIn('Kamu sudah bertanya', first['instructions'])
+        self.assertIn('Kamu sudah bertanya', again['instructions'])
+        self.assertIn('Jangan mengulang maksud yang sama', again['instructions'])
+        self.assertIn(question, again['input'][0]['content'])
+        self.assertIn(case.bridge.final, again['input'][-1]['content'])
+        for payload in self.calls:
+            fmt = payload['text']['format']
+            self.assertIs(fmt['strict'], True)
+            pattern = fmt['schema']['properties']['question']['pattern']
+            for valid in ('', question):
+                self.assertTrue(re.fullmatch(pattern, valid))
+            for bundled in ('SL di mana? Mengapa tidak lebih jauh?', 'Valid?\nTunggu retest?'):
+                self.assertIsNone(re.fullmatch(pattern, bundled))
+        for phase in ('COMPOSE_ANALYSIS', 'PENDING_REVIEW', 'SCREENING'):
+            field = dialogue_schema(phase, 'BTCUSDT', context={'symbol':'BTCUSDT'})['properties']['question']
+            self.assertNotIn('pattern', field)
+        req = case.reasoner.request.call_args.args[0]
+        self.memory.close()
+        self.open_engine()
+        self.assertEqual(self.engine.process(req)['decision']['action'], 'COMPLETE')
+        self.assertEqual(len(self.calls), 2)
 
     def test_four_field_final_hold_does_not_trigger_another_send(self):
         case = self.case

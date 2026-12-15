@@ -283,7 +283,7 @@ class LLMTests(unittest.TestCase):
             self.assertIn('Jangan mengusulkan atau menyalin angka harga', fields['question']['description'])
             self.assertNotIn('Minta RISK REWARD', fields['question']['description'])
             self.assertIn('Jika masalah data sudah teratasi', payload['instructions'])
-            self.assertIn('setelah ditanya alternatif Neurobro tetap HOLD', payload['instructions'])
+            self.assertIn('Jangan tawarkan harga lain', payload['instructions'])
             self.assertIn('SL di area sapuan sebelum invalidasi', payload['instructions'])
         self.assertEqual(len(self.calls), 2)
         compose = dialogue_schema('COMPOSE_ANALYSIS', 'Analisa ADAUSDT')
@@ -331,12 +331,13 @@ class LLMTests(unittest.TestCase):
             [],reply,phase='ANALYSIS',jakarta_day='2026-11-05')
         instructions=self.calls[-1]['instructions']
         self.assertEqual(answer.action,'HOLD')
-        self.assertIn('pilih HOLD dengan question kosong',instructions)
+        self.assertIn('pilih HOLD langsung dengan question kosong',instructions)
         self.assertIn('COMPLETE hanya untuk keputusan aktif',instructions)
         self.assertIn('anggap masalah data sebagai HOLD pasar',instructions)
-        for rule in ('wajib verifikasi kemungkinan entry di harga lain', 'SL pada titik invalidasi struktur',
+        self.assertNotIn('wajib verifikasi kemungkinan entry di harga lain', instructions)
+        for rule in ('Jangan mencari alternatif harga', 'SL pada titik invalidasi struktur',
                 'swing high/low, volatilitas', 'area sapuan likuiditas', 'memperlebar SL secara sembarang',
-                'COIN, ARAH, ENTRY dan SL', 'Jangan mengulang hal yang sudah dijawab atau memaksa transaksi'):
+                'COIN, ARAH, ENTRY, SL', 'Jangan mengulang hal yang sudah dijawab atau memaksa transaksi'):
             self.assertIn(rule,instructions)
         self.assertEqual(self.calls[-1]['text']['format']['schema']['properties']['action']['enum'],['CLARIFY','HOLD','COMPLETE'])
         # This analysis clarification does not change the agreed screening prompt.
