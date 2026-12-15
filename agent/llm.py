@@ -277,6 +277,10 @@ def dialogue_schema(phase, reply, *, context=None):
                "ANALYSIS": ["CLARIFY", "HOLD", "COMPLETE"],
                "PENDING_REVIEW": ["CLARIFY", "HOLD", "TAHAN", "BATALKAN"],
                "POST_TRADE_EVALUATION": ["CLARIFY", "COMPLETE"]}[phase]
+    # Match validate_decision's author check before asking Terra. A wait
+    # condition on a directional setup cannot supply an absent HOLD.
+    if phase == "ANALYSIS" and context is not None and not re.search(r"\bHOLD\b", reply, re.I):
+        actions = ["CLARIFY", "COMPLETE"]
     # OpenAI Structured Outputs permits at most 1,000 enum values per schema.
     # Refuse an unrepresentable format without truncating attributed candidates.
     if len(symbols) + len(actions) > 1000:
@@ -960,14 +964,23 @@ class OpenAIDialogue:
                 self._operation_context = None
         instructions = self.instructions(phase, reply) + ("\nUntuk COMPOSE, susun pesan awal yang akan dikirim ke Neurobro berdasarkan tugas dan fakta ini. Gunakan action PROMPT, symbols [], dan tulis pesan bahasa Indonesia di question. Jangan mengulang schema teknis atau marker; integrasi menambah ringkasan/identitasnya. Jangan menentukan setup sendiri.\n" if composition else '')
         if phase == 'ANALYSIS':
+            explicit_hold_allowed = 'HOLD' in schema['properties']['action']['enum']
+            if explicit_hold_allowed:
+                confirmation = ('Hormati HOLD pasar final. Jika harus menunggu '
+                    'candle, retest, atau struktur baru, pilih HOLD langsung tanpa pertanyaan. ')
+            else:
+                confirmation = ('Neurobro tidak menyatakan HOLD dalam balasan terbaru. '
+                    'Jangan mengubah arah atau menyimpulkan HOLD sendiri. Jika LONG atau SHORT '
+                    'masih menunggu candle, retest atau syarat lain, pilih CLARIFY. '
+                    'Tanyakan sekali apakah setup sudah aktif atau masih menunggu syarat tersebut. '
+                    'Jangan pilih COMPLETE untuk setup bersyarat atau jawaban yang bertentangan. ')
             instructions += ('\nKHUSUS ANALYSIS: baca seluruh penjelasan Neurobro, JSON terakhir, '
                 'semua giliran terkait dan snapshot candle yang menyertai lampiran. Simbol dalam data '
                 'Top 50 sudah ditetapkan oleh robot. Jangan meminta pilihan koin atau pengganti. '
                 'Integrasi menambahkan permintaan JSON final sesuai fase pada setiap pertanyaan. '
                 'Jangan menulis ulang format itu. Snapshot menunjukkan '
                 'bahan pada waktu dikirim, bukan harga saat ini. Bedakan isu harga masuk dari '
-                'konfirmasi struktur yang belum terjadi. Hormati HOLD pasar final. Jika harus menunggu '
-                'candle, retest, atau struktur baru, pilih HOLD langsung tanpa pertanyaan. '
+                'konfirmasi struktur yang belum terjadi. ' + confirmation +
                 'Periksa jawaban terbaru dan telusuri pertanyaan sebelumnya untuk koin ini. '
                 'Bila sebelumnya lampiran gagal terbaca, nilai ulang dari jawaban atas kiriman terbaru. '
                 'Jika masalah data sudah teratasi, jangan minta lampiran lagi. Jika masih ada '
@@ -986,12 +999,15 @@ class OpenAIDialogue:
                 'sudah terjawab. Jangan usulkan harga sendiri atau memperlebar SL secara sembarang. '
                 'Saat klarifikasi, rujuk alasan atau struktur tanpa menulis '
                 'angka harga, termasuk harga dari snapshot atau jawaban sebelumnya. Neurobro sendiri '
-                'yang menyebutkan level. Jika setelah ditanya alternatif Neurobro tetap HOLD '
-                'dan alasannya jelas, pilih HOLD dengan question kosong. Jangan minta simulasi '
-                'harga lain, konfirmasi ulang, atau rincian COIN, ARAH, ENTRY dan SL untuk HOLD. '
-                'Contoh alur: lampiran semula tidak terbaca, data baru sudah dianalisis, lalu '
-                'Neurobro tetap HOLD karena menunggu retest. Akhiri dengan HOLD meski narasi '
-                'juga membahas RR atau skenario masa depan. '
+                'yang menyebutkan level. ')
+            if explicit_hold_allowed:
+                instructions += ('Jika setelah ditanya alternatif Neurobro tetap HOLD '
+                    'dan alasannya jelas, pilih HOLD dengan question kosong. Jangan minta simulasi '
+                    'harga lain, konfirmasi ulang, atau rincian COIN, ARAH, ENTRY dan SL untuk HOLD. '
+                    'Contoh alur: lampiran semula tidak terbaca, data baru sudah dianalisis, lalu '
+                    'Neurobro tetap HOLD karena menunggu retest. Akhiri dengan HOLD meski narasi '
+                    'juga membahas RR atau skenario masa depan. ')
+            instructions += (
                 'Jangan mengulang hal yang sudah dijawab atau memaksa transaksi. Aturan ini '
                 'memperinci aturan umum tentang HOLD yang jelas. Jika chart/CSV kurang atau tidak '
                 'terbaca, pilih CLARIFY untuk memperbaiki bahan pada coin yang sama. Jangan '

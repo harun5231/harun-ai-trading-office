@@ -420,6 +420,43 @@ class LLMTests(unittest.TestCase):
         now = time.time()
         return convert_native_market_context(native_context(now), now=now)
 
+    def test_snapshot_review_cannot_invent_hold_on_a_conditional_short(self):
+        from agent.dialogue_service import validate_decision, DialogueError
+        context = self.context()
+        symbol = context['symbol']
+        reply = ('Tunggu candle konfirmasi sebelum masuk.\n' +
+                 json.dumps(dict(COIN=symbol, ARAH='SHORT', ENTRY=101, TP=99, SL=102)))
+        old = dict(action='HOLD', symbols=[], question='')
+        with self.assertRaisesRegex(DialogueError, 'DIALOGUE_MODEL_RESULT_INVALID'):
+            validate_decision(old, dict(phase='ANALYSIS', reply=reply, market_context=context))
+        history = [dict(role='user', content='Riwayat sebelumnya memuat HOLD pada koin lain.')]
+        decision = dict(action='CLARIFY', symbols=[], question='Apakah setup ini masih menunggu candle konfirmasi?')
+        result = self.model(decision).plan(history, reply, phase='ANALYSIS', jakarta_day='2026-12-15', context=context)
+        self.assertEqual((result.action, result.question), ('CLARIFY', decision['question']))
+        self.assertEqual(len(self.calls), 1)
+        payload = self.calls[0]
+        self.assertIn(reply, payload['input'][-1]['content'])
+        self.assertEqual(payload['input'][0], history[0])
+        self.assertEqual(payload['text']['format']['schema']['properties']['action']['enum'], ['CLARIFY', 'COMPLETE'])
+        self.assertIn('Jangan pilih COMPLETE untuk setup bersyarat', payload['instructions'])
+        self.assertNotIn('pilih HOLD langsung', payload['instructions'])
+        with self.assertRaisesRegex(AgentError, 'MODEL_RESPONSE_INVALID'):
+            self.model(old).plan([], reply, phase='ANALYSIS', jakarta_day='2026-12-15', context=context)
+
+    def test_explicit_hold_and_complete_actions_stay_available_on_their_own_reply(self):
+        context = self.context()
+        for text in ('Keputusan tetap hold.', '{"ARAH":"HOLD"}', '**HOLD** menunggu retest.'):
+            self.assertIn('HOLD', dialogue_schema('ANALYSIS', text, context=context)['properties']['action']['enum'])
+        result = self.model(dict(action='HOLD', symbols=[], question='')).plan(
+            [], 'Keputusan akhir HOLD.', phase='ANALYSIS', jakarta_day='2026-12-15', context=context)
+        self.assertEqual(result.action, 'HOLD')
+        self.assertIn('pilih HOLD langsung', self.calls[-1]['instructions'])
+        self.assertEqual(self.model(dict(action='COMPLETE', symbols=[], question='')).plan(
+            [], 'LONG aktif, ENTRY 100, SL 99, TP 102.', phase='ANALYSIS',
+            jakarta_day='2026-12-15', context=context).action, 'COMPLETE')
+        self.assertNotIn('HOLD', dialogue_schema('ANALYSIS','HOLDER',context=context)['properties']['action']['enum'])
+        self.assertIn('HOLD', dialogue_schema('PENDING_REVIEW','TAHAN',context=context)['properties']['action']['enum'])
+
     def test_realtime_facts_supplied_separately_without_price_output_authority(self):
         model = self.model({"action": "CLARIFY", "symbols": [], "question": "Konfirmasi harga terbaru 101.23?"})
         model.plan([], "Setup belum lengkap", phase="ANALYSIS", jakarta_day="2026-10-19", context=self.context())
