@@ -58,6 +58,59 @@ COMPOSER_JS = r"""root => {
 }"""
 
 
+# The site can put its quota notice above the composer. The native status
+# then reports UNAVAILABLE and the ordinary composer observer never runs.
+# Only dismiss this public information notice, never an upgrade or consent.
+QUOTA_DIALOG_JS = r"""(root, dismiss) => {
+    const doc = root.ownerDocument, view = doc.defaultView;
+    const visible = el => {
+        if (!el.isConnected || el.closest('[hidden],[inert],[aria-hidden=true]')) return false;
+        const b = el.getBoundingClientRect();
+        if (b.width <= 0 || b.height <= 0 || b.right <= 0 || b.bottom <= 0 ||
+            b.left >= view.innerWidth || b.top >= view.innerHeight) return false;
+        for (let p = el; p; p = p.parentElement) {
+            const s = view.getComputedStyle(p);
+            if (s.display === 'none' || s.visibility !== 'visible' || s.opacity === '0') return false;
+        }
+        return true;
+    };
+    const all = (scope, selector) => [...scope.querySelectorAll(selector)].filter(visible);
+    const norm = s => String(s || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+    const rows = all(doc, '[role=dialog],[role=alertdialog]');
+    if (view.location.origin !== 'https://app.neurobro.ai' || rows.length !== 1) return false;
+    const modal = rows[0];
+    const history = '[data-message-id],[data-message-author-role],article,pre,code';
+    if (modal.closest(history) || modal.querySelector(history) ||
+        modal.querySelector('input,textarea,select,form,iframe,embed,object,[contenteditable]') ||
+        all(doc, 'iframe,input[type=password],input[autocomplete=one-time-code],'+
+            '[aria-busy=true],[data-streaming=true],[role=progressbar]').length) return false;
+    const text = norm(modal.innerText);
+    if (text.length > 1200 || !/\bkamu sudah mencapai batas penggunaan hari ini\b/.test(text) ||
+        !/\bdiatur ulang dalam\b/.test(text) ||
+        /captcha|verifikasi|verify|password|kata sandi|login|masuk akun|konfirmasi|confirm|izin akses|checkout/.test(text))
+        return false;
+    const box = modal.getBoundingClientRect();
+    if (!modal.contains(doc.elementFromPoint(box.left + box.width/2, box.top + box.height/2))) return false;
+    if (dismiss !== true) return true;
+    const close = all(modal, 'button').filter(b =>
+        !b.form && !b.disabled && b.getAttribute('aria-disabled') !== 'true' &&
+        !b.closest('a,[href],[formaction]') &&
+        [b.getAttribute('aria-label'), b.title, b.textContent].some(s => /^(close|tutup)$/.test(norm(s))) &&
+        !norm(b.innerText).replace(/^(close|tutup)$/, ''));
+    if (close.length === 1) {
+        const b = close[0], r = b.getBoundingClientRect();
+        if (!b.contains(doc.elementFromPoint(r.left+r.width/2, r.top+r.height/2))) return false;
+        b.click();
+    } else if (!close.length) {
+        // Escape is scoped to the re-identified notice, never a page-wide
+        // keystroke. Unsupported sites remain blocked until a verified poll.
+        modal.dispatchEvent(new view.KeyboardEvent('keydown',
+            {key:'Escape',code:'Escape',bubbles:true,cancelable:true}));
+    } else return false;
+    return true;
+}"""
+
+
 def sample_composer(page):
     """Inspect one approved page. Return no document text or account identifiers."""
     try:
@@ -82,7 +135,7 @@ class SendAvailability:
         self.limited_at = self.recovered_at = self.last_refresh_at = None
         self.refresh_count = self.blocked_sends = 0
         self.blocked = False
-        self.next_refresh = self.next_publish = 0.0
+        self.next_refresh = self.next_publish = self.next_notice = 0.0
         self.limit_url = None
 
     def _publish(self, now):
@@ -127,6 +180,39 @@ class SendAvailability:
                     and room._connection is None and allowed() is True)
         except Exception:
             return False
+
+    def quota_notice(self, allowed):
+        """Poll an idle, owned page without sending anything or inferring a reset."""
+        def owned():
+            return (callable(allowed) and allowed() is True and not self.actor.stopping.is_set()
+                    and not self.actor.sessions.active() and self.actor._mode() == 'AUTOMATION'
+                    and self.delegated.daily_room._connection is None
+                    and self.delegated.bridge._session_observation.get('reason') == 'VISIBLE_BLOCKING_DIALOG')
+        try:
+            if not owned():
+                return
+            page = self.delegated.bridge.page
+            url = _page_url(page)
+            target = page.locator('html')
+            if target.evaluate(QUOTA_DIALOG_JS, False, timeout=1500) is not True:
+                return
+            _page_url(page, url)
+            now = self.clock()
+            if not self.blocked:
+                self.blocked = True
+                self.limited_at = self.wall()
+                self.recovered_at = None
+                self.next_publish = 0.0
+            self.state = 'LIMIT_REACHED'
+            self._publish(now)
+            if now < self.next_notice or not owned() or _page_url(page, url) != url:
+                return
+            self.next_notice = now + REFRESH_SECONDS
+            target.evaluate(QUOTA_DIALOG_JS, True, timeout=1500)
+            # A subsequent native CONNECTED poll and a positive READY composer
+            # observation must both succeed before the guard unblocks Send.
+        except Exception:
+            return
 
     def observe(self, *, idle=None):
         page = self.delegated.bridge.page
@@ -192,6 +278,8 @@ def install_send_availability(delegated, actor, archive_root):
         allowed = kwargs.get('maintenance_allowed')
         if result == 'CONNECTED' and callable(allowed) and allowed() is True:
             guard.observe(idle=allowed)
+        elif result == 'UNAVAILABLE':
+            guard.quota_notice(allowed)
         # Keep reading the last reply and allow passive response recovery even
         # when the site has just exhausted its send allowance.
         return result

@@ -122,3 +122,35 @@ class NativeSendAvailabilityDOMTests(unittest.TestCase):
                 state, safe_refresh = self.observe(html)
                 self.assertIn(state, ('LIMIT_REACHED', 'UNVERIFIED'))
                 self.assertIs(safe_refresh, False)
+
+    def test_only_the_known_neurobro_quota_notice_can_be_dismissed(self):
+        from agent.native_send_availability import QUOTA_DIALOG_JS
+        title = 'Kamu sudah mencapai batas penggunaan hari ini'
+        reset = 'Penggunaan akan diatur ulang dalam 2h 20m.'
+        def modal(text,button='<button aria-label="Close">Tutup</button>'):
+            return ('<div role="dialog" style="position:fixed;inset:10%;background:white">'
+                    '<h2>'+text+'</h2><p>'+reset+'</p>'+button+
+                    '<a href="/track">Track</a><a href="/feed">Feed</a></div>')
+        def show(html):
+            self.page.locator('main').evaluate('(r,h) => { r.innerHTML=h }',html)
+        root = self.page.locator('html')
+        for html in (modal('Verifikasi keamanan'),modal('Pembayaran'),modal(title)+modal(title),
+                     '<article data-message-id="last">'+modal(title)+'</article>',
+                     modal(title+' login'), modal(title,'<input>'),
+                     modal(title)+'<iframe src="about:blank"></iframe>',
+                     modal(title).replace(reset,'Apa kabar?')):
+            with self.subTest(html=html):
+                show(html)
+                self.assertFalse(root.evaluate(QUOTA_DIALOG_JS,True))
+        self.assertEqual(self.page.evaluate('window.actions'),[])
+        show(modal(title))
+        self.assertTrue(root.evaluate(QUOTA_DIALOG_JS,False))
+        self.assertEqual(self.page.evaluate('window.actions'),[])
+        self.assertTrue(root.evaluate(QUOTA_DIALOG_JS,True))
+        self.assertEqual(self.page.evaluate('window.actions'),['click'])
+        show(modal(title,''))
+        self.page.evaluate("""document.querySelector('[role=dialog]').addEventListener(
+            'keydown', e => window.actions.push(e.key))""")
+        self.assertTrue(root.evaluate(QUOTA_DIALOG_JS,True))
+        self.assertEqual(self.page.evaluate('window.actions'),['click','Escape'])
+        self.assertEqual(self.requests,[URL])
