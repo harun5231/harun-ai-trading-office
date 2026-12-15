@@ -254,12 +254,84 @@ def _install_canonical(namespace):
         namespace['canonical_output'] = api.canonical_output
 
 
+# Retain the original DOM source and its receipt/recovery fingerprint.
+# The stock chart witness uses a two-character minimum even for OUSDT.
+_DOM_PATH = '/app/browser_runtime/dom.py'
+_DOM_SHA256 = '30ea13cd51706b1db65620cdfb5f8db6dec1c9b3b8a20c9b7ca1d6c9db07f72e'
+_DOM_TRIAL_SHA256 = '7fa0a8d970c5e9a6017a692fbd9ba42d0124e92fb4a1bf29714841f92a98e633'
+_ARTIFACTS_SHA256 = '6011bc84b3b9341f5b7bc9b78116ad33b53936391ccac20ef5f8ffda437d4128'
+
+
+def _install_image_artifacts(namespace):
+    """At DOM import, widen only the pinned PNG witness symbol predicate."""
+    import ast
+    from pathlib import Path
+    from types import CodeType, FunctionType
+
+    failure = 'NATIVE_IMAGE_ARTIFACTS_UNVERIFIED'
+    validator = namespace.get('image_artifacts')
+    if (namespace.get('__name__') != 'browser_runtime.dom' or namespace.get('__file__') != _DOM_PATH
+            or type(validator) is not FunctionType or validator.__globals__ is not namespace
+            or validator.__code__.co_filename != _DOM_PATH or validator.__defaults__ is not None
+            or validator.__kwdefaults__ != {'max_age': None} or namespace.get('re') is not re):
+        raise ValueError(failure)
+    raw = Path(_DOM_PATH).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != _DOM_SHA256:
+        raise ValueError(failure)
+    source = raw.decode('utf-8')
+    tree = ast.parse(source, filename=_DOM_PATH)
+    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                 and node.name == 'image_artifacts']
+    if (len(functions) != 1 or functions[0].decorator_list or functions[0].lineno != 114
+            or hashlib.sha256(ast.get_source_segment(source, functions[0]).encode()).hexdigest()
+            != _ARTIFACTS_SHA256):
+        raise ValueError(failure)
+    old, new = r'[A-Z0-9]{2,24}USDT', r'[A-Z0-9]{1,24}USDT'
+    calls = [node for node in ast.walk(functions[0]) if isinstance(node, ast.Call) and node.lineno == 136]
+    expected = ast.parse("re.fullmatch(r'[A-Z0-9]{2,24}USDT', witness.get('symbol', ''))", mode='eval').body
+    if sum(ast.dump(call) == ast.dump(expected) for call in calls) != 1:
+        raise ValueError(failure)
+    trial = raw.replace(old.encode(), new.encode())
+    if raw.count(old.encode()) != 1 or hashlib.sha256(trial).hexdigest() != _DOM_TRIAL_SHA256:
+        raise ValueError(failure)
+
+    def isolated_code(parsed):
+        # Preserve the original feature flags and line numbers. Compile only
+        # this declaration with the interpreter's current optimization level.
+        body = [node for node in parsed.body if (isinstance(node, ast.ImportFrom)
+                and node.module == '__future__') or (isinstance(node, ast.FunctionDef)
+                and node.name == 'image_artifacts')]
+        module = compile(ast.Module(body=body, type_ignores=[]), _DOM_PATH, 'exec', dont_inherit=True)
+        codes = [code for code in module.co_consts if type(code) is CodeType and code.co_name == 'image_artifacts']
+        if len(codes) != 1:
+            raise ValueError(failure)
+        return codes[0]
+
+    original = isolated_code(tree)
+    widened = isolated_code(ast.parse(trial, filename=_DOM_PATH))
+    if (original.co_consts.count(old) != 1 or widened.co_consts.count(new) != 1
+            or original.co_code != widened.co_code):
+        raise ValueError(failure)
+    if getattr(validator, '__harun_single_base_witness__', False) is True:
+        if validator.__code__ != widened:
+            raise ValueError(failure)
+        return
+    if validator.__code__ != original:
+        raise ValueError(failure)
+    replacement = FunctionType(widened, namespace)
+    replacement.__kwdefaults__ = validator.__kwdefaults__.copy()
+    replacement.__harun_single_base_witness__ = True
+    namespace['image_artifacts'] = replacement
+
+
 def install_dom_protocol(namespace):
     """Extend native DOM request-kind admission; native image parsing stays first."""
     original = namespace.get('request_kind')
     not_submitted = namespace.get('NotSubmitted')
     if not callable(original) or not callable(not_submitted):
         raise ValueError('NATIVE_PENDING_DOM_UNVERIFIED')
+    if '__name__' in namespace or 'image_artifacts' in namespace:
+        _install_image_artifacts(namespace)
     if getattr(original, _INSTALLED, False) is True:
         return
 
