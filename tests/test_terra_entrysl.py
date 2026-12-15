@@ -129,6 +129,37 @@ class TerraEntryStopTests(unittest.TestCase):
         instructions = self.calls[0]['instructions']
         self.assertIn('LONG/SHORT dengan ENTRY dan SL lengkap', instructions)
         self.assertIn('SL di area sapuan sebelum invalidasi', instructions)
-        self.assertIn('Hormati HOLD pasar final', instructions)
+        self.assertIn('Jangan mengubah arah atau menyimpulkan HOLD sendiri', instructions)
+        self.assertEqual(self.calls[0]['text']['format']['schema']['properties']['action']['enum'],
+                         ['CLARIFY', 'COMPLETE'])
         self.assertNotIn('1:2', instructions)
         self.assertIn(reply, self.calls[0]['input'][-1]['content'])
+
+    def test_author_hold_is_received_once_and_kept_after_restart(self):
+        reply = ('Tunggu retest. HOLD.\n'
+                 '{"COIN":"BTCUSDT","ARAH":"HOLD","ENTRY":null,"SL":null}')
+        value = request(phase='ANALYSIS', reply=reply)
+        self.decision = dict(action='HOLD', symbols=[], question='')
+        result = self.engine.process(value)
+        self.assertEqual(result['decision'], self.decision)
+        self.assertFalse(result['needs_followup'])
+        self.assertFalse(result['trading_authority'])
+        second = self.service.DialogueEngine(self.memory, self.engine.key_file, model=self.model)
+        self.assertEqual(second.process(value), result)
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn('Hormati HOLD pasar final', self.calls[0]['instructions'])
+
+    def test_conditional_short_clarification_has_no_duplicate_model_call(self):
+        reply = ('SHORT hanya jika candle penolakan tertutup.\n'
+                 '{"COIN":"BTCUSDT","ARAH":"SHORT","ENTRY":"105","SL":"107"}')
+        value = request(phase='ANALYSIS', reply=reply)
+        self.decision = dict(action='CLARIFY', symbols=[],
+            question='Apakah syarat penutupan candle penolakan sudah terpenuhi?')
+        result = self.engine.process(value)
+        self.assertEqual(result['decision'], self.decision)
+        self.assertTrue(result['needs_followup'])
+        self.assertFalse(result['trading_authority'])
+        self.assertEqual(self.engine.process(value), result)
+        self.assertEqual(len(self.calls), 1)
+        self.assertNotIn('HOLD', self.calls[0]['text']['format']['schema']['properties']['action']['enum'])
+        self.assertIn('Jangan pilih COMPLETE untuk setup bersyarat', self.calls[0]['instructions'])

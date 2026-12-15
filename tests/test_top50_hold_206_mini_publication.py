@@ -58,7 +58,7 @@ class PublicationScopeTests(unittest.TestCase):
                          candidate_path: publisher.digest(publisher.discussion_structure_inputs()[candidate_path])})
         self.assertEqual(publication.after[candidate_path], publisher.TERRA_V1.before[candidate_path])
 
-    def test_terra_overlays_entry_sl_on_deployed_quota_recovery_with_same_provider(self):
+    def test_terra_overlays_client_on_deployed_advisory_with_same_provider(self):
         original, deployed, p = publisher.TERRA_V1, publisher.TERRA_V2, publisher.TERRA
         self.assertEqual(original.parent_id, "sha256:36257872f68b81d92d4af116f5b4b266fbc413e5469a10f1053fd4465dc0f9d3")
         self.assertEqual(original.parent_revision, "06273d79cf03c93a82d49ee95d151a23a4eec9ef")
@@ -90,13 +90,25 @@ class PublicationScopeTests(unittest.TestCase):
         self.assertEqual(entry_sl.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49215230816))
         self.assertEqual(entry_sl.before, quota.after)
         self.assertEqual(publisher.digest(standard.build_terra_v4_source()), entry_sl.before[publisher.SERVICE])
-        self.assertEqual(p.name, "TOP50_DIALOGUE_TERRA_V6")
-        self.assertEqual(p.parent_id, "sha256:e4e87f77094f0ca5e82d042aa6defa54282728d6703be413c833f2d81bee8192")
-        self.assertEqual(p.parent_revision, "25f23441416c288016e813e82ec62f3d9deccc9f")
-        self.assertEqual(p.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49438206745))
-        self.assertEqual(p.before, entry_sl.after)
-        self.assertEqual(publisher.digest(standard.build_terra_v5_source()), p.before[publisher.SERVICE])
+        advisory = publisher.TERRA_V6
+        self.assertEqual(advisory.name, "TOP50_DIALOGUE_TERRA_V6")
+        self.assertEqual(advisory.parent_id, "sha256:e4e87f77094f0ca5e82d042aa6defa54282728d6703be413c833f2d81bee8192")
+        self.assertEqual(advisory.parent_revision, "25f23441416c288016e813e82ec62f3d9deccc9f")
+        self.assertEqual(advisory.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49438206745))
+        self.assertEqual(advisory.before, entry_sl.after)
+        self.assertEqual(publisher.digest(standard.build_terra_v5_source()), advisory.before[publisher.SERVICE])
+        self.assertEqual(advisory.after[publisher.SERVICE], "0d92372707953ac4782c623ec6430f4182ee93a3e3738e1b695ca1ad52f4831f")
+        self.assertEqual(advisory.after[publisher.LLM], "2eeb1dbe73beacad96ba921145248fcd245e66e42912b18aa74a407915f6282c")
+        self.assertEqual(p.name, "TOP50_DIALOGUE_TERRA_V7")
+        self.assertEqual(p.parent_id, "sha256:07e04fdafe2958cb3b9bb08c7c8997355110b1dd6daf674049b3dcaa674b80d7")
+        self.assertEqual(p.parent_revision, "74028922b7e1462573b792061d6153df960e2f9c")
+        self.assertEqual(p.evidence, dict(model="gpt-6.1-terra", parent_activation_run=49456946651))
+        self.assertEqual(p.before, advisory.after)
+        prior_service = standard.build_terra_v6_source()
+        self.assertEqual(publisher.digest(prior_service), p.before[publisher.SERVICE])
         files = publisher.terra_inputs()
+        self.assertEqual(files[publisher.SERVICE], prior_service.replace(
+            p.before[publisher.LLM].encode(), p.after[publisher.LLM].encode(), 1))
         self.assertEqual(set(files), {publisher.SERVICE, publisher.LLM})
         self.assertEqual(p.after, {**p.before, **{path: publisher.digest(raw) for path, raw in files.items()}})
         self.assertTrue(all(p.before[path] != p.after[path] for path in files))
@@ -128,12 +140,13 @@ class PublicationScopeTests(unittest.TestCase):
             self.assertIn(tp.after[path], publisher.smoke_fixture(tp))
             self.assertIn(quota.after[path], publisher.smoke_fixture(quota))
             self.assertIn(entry_sl.after[path], publisher.smoke_fixture(entry_sl))
+            self.assertIn(advisory.after[path], publisher.smoke_fixture(advisory))
         self.assertIn("gpt-5-mini", publisher.smoke_fixture(publisher.DISCUSSION_STRUCTURE))
 
-    def test_terra_requires_exact_entry_sl_parent_before_publication(self):
+    def test_terra_requires_exact_advisory_parent_before_publication(self):
         service = standard.build_source()
         with patch.object(standard, "build_source", return_value=service), \
-                patch.object(standard, "build_terra_v5_source", return_value=b"stale parent"):
+                patch.object(standard, "build_terra_v6_source", return_value=b"stale parent"):
             with self.assertRaisesRegex(RuntimeError, "TERRA_SERVICE_PIN_MISMATCH"):
                 publisher.terra_inputs()
 
