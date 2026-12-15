@@ -136,7 +136,7 @@ def _validate_technical_terminal(provider, envelope, terminal_entry, *, now):
     _require(type(envelope) is dict and type(terminal_entry) is dict and set(terminal_entry) == DESCRIPTOR_FIELDS)
     operation = envelope.get("operation")
     _require(type(operation) is str
-             and re.fullmatch(r"\d{4}-\d{2}-\d{2}:robot-v9:(0|[1-9]\d{0,11}):analysis-v9:[A-Z0-9]{2,18}USDT", operation))
+             and re.fullmatch(r"\d{4}-\d{2}-\d{2}:robot-v9:(0|[1-9]\d{0,11}):analysis-v9:[A-Z0-9]{1,18}USDT", operation))
     payload, api = _body(provider, operation)
     cycle_id = operation.rsplit(":analysis-v9:", 1)[0]
     row = active_grant(db, operation)

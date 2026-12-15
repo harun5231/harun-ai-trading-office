@@ -1,4 +1,5 @@
 """Exercise the new chart request through the exact retained Terra runtime offline."""
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -14,6 +15,9 @@ from tests import test_mini_dialogue_profile as mini
 ENTRY_SL = ('BTCUSDT, chart 1h/15m. Tentukan ENTRY dan SL sesuai invalidasi.\n'
             '{"COIN":"BTCUSDT","ARAH":"LONG/SHORT","ENTRY":"harga","SL":"harga"}\n'
             '{"COIN":"BTCUSDT","ARAH":"HOLD","ENTRY":null,"SL":null}')
+
+
+ADVISORY = 'Boleh sertakan TP sebagai rekomendasi jika tersedia.\n' + ENTRY_SL
 
 
 class TerraEntryStopTests(unittest.TestCase):
@@ -45,11 +49,12 @@ class TerraEntryStopTests(unittest.TestCase):
         return {'status': 'completed', 'output': [{'type': 'message', 'content': [
             {'type': 'output_text', 'text': json.dumps(self.decision)}]}]}
 
-    def compose(self, prompt):
+    def compose(self, prompt, symbol="BTCUSDT"):
         value = request(phase='ANALYSIS', reply=prompt)
         value['phase'] = 'COMPOSE_ANALYSIS'
+        value['market_context']['symbol'] = symbol
         self.decision = dict(action='PROMPT', symbols=[],
-            question='Bagaimana ENTRY dan SL BTCUSDT berdasarkan struktur dan area sapuan wick?')
+            question=f'Bagaimana ENTRY dan SL {symbol} berdasarkan struktur dan area sapuan wick?')
         result = self.engine.process(value)
         self.assertEqual(result['decision'], self.decision)
         self.assertEqual(self.engine.process(value), result)
@@ -58,7 +63,39 @@ class TerraEntryStopTests(unittest.TestCase):
         self.assertEqual(recovered, self.calls[0])
         return self.calls[0]
 
-    def test_new_compose_no_ratio_or_target_request_and_exact_recovery(self):
+    def test_optional_tp_replays_one_compose_for_single_character_base(self):
+        payload = self.compose(ADVISORY.replace('BTCUSDT', 'OUSDT'), 'OUSDT')
+        description = payload['text']['format']['schema']['properties']['question']['description']
+        self.assertIn('Boleh sertakan TP sebagai rekomendasi jika tersedia.', description)
+        self.assertIn('Neurobro boleh menyertakan TP sebagai rekomendasi', payload['instructions'])
+        self.assertNotRegex(payload['instructions'] + description, r'1:2|RISK REWARD|Acuan percakapan|Risk Manager')
+        self.assertIn('OUSDT', payload['input'][-1]['content'])
+
+    def test_single_character_base_hold_is_terminal_and_symbol_must_still_match(self):
+        value = request(phase='ANALYSIS', reply=(
+            'OUSDT belum terkonfirmasi. Tunggu retest.\n'
+            '{"COIN":"OUSDT","ARAH":"HOLD","ENTRY":null,"SL":null}'))
+        value['market_context']['symbol'] = 'OUSDT'
+        self.decision = dict(action='HOLD', symbols=['OUSDT'], question='')
+        result = self.engine.process(value)
+        self.assertEqual(result['decision'], self.decision)
+        self.assertFalse(result['needs_followup'])
+        self.assertEqual(self.engine.process(value), result)
+        self.assertEqual(len(self.calls), 1)
+        fields = self.calls[0]['text']['format']['schema']['properties']
+        self.assertEqual(fields['symbols']['items']['enum'], ['OUSDT'])
+        for symbol in ('USDT', 'ZUSDT', '_USDT'):
+            with self.subTest(symbol=symbol), self.assertRaises(self.service.DialogueError):
+                self.service.validate_decision({**self.decision, 'symbols': [symbol]}, value)
+        with self.assertRaisesRegex(self.service.DialogueError, 'DIALOGUE_FOREIGN_SYMBOL'):
+            self.service.validate_decision(dict(action='CLARIFY', symbols=[],
+                question='Apakah SL ZUSDT di luar area sapuan?'), value)
+        with self.assertRaisesRegex(llm.AgentError, 'MODEL_MARKET_CONTEXT_INVALID'):
+            llm.validated_market_context({**value['market_context'], 'symbol':'USDT'})
+
+    def test_v5_compose_no_ratio_or_target_request_and_exact_recovery(self):
+        self.assertEqual(hashlib.sha256(llm.OpenAIDialogue.instructions('COMPOSE_ANALYSIS', ENTRY_SL)
+            .encode()).hexdigest(), '50e3b38907a59ba09dc0cffd685990493343054b5198a52909035b88d9c95fa8')
         payload = self.compose(ENTRY_SL)
         description = payload['text']['format']['schema']['properties']['question']['description']
         self.assertIn('COIN, ARAH, ENTRY, SL', payload['instructions'])

@@ -24,7 +24,7 @@ CANDLE_FIELDS = ('open_time', 'open', 'high', 'low', 'close', 'volume', 'close_t
 CLOSED_CANDLES_PER_TIMEFRAME = 200
 MAX_CONTEXT_BYTES = 256 * 1024
 NUMBER = re.compile(r'\d{1,32}(?:\.\d{1,24})?\Z', re.ASCII)
-SYMBOL = re.compile(r'[A-Z0-9]{2,18}USDT\Z', re.ASCII)
+SYMBOL = re.compile(r'[A-Z0-9]{1,18}USDT\Z', re.ASCII)
 
 
 class NativeContextUnavailable(NotSent):

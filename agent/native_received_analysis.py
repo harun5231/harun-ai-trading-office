@@ -20,6 +20,7 @@ import time
 
 from .native_daily_room import DailyRoom, DailyRoomUnavailable, identities
 from .native_file_upload import FILE_WITNESS
+from .neurobro_reply import advisory_analysis, analysis_prompt_bound, archived_analysis_prompt
 from .native_chart_followup import _directory, _private_file, pairs
 
 ACTION = 'ANALYSIS_HOLD_OBSERVE'
@@ -61,7 +62,7 @@ def validate(value):
     payload = value['payload']
     need(type(payload) is dict and set(payload) == _FIELDS)
     operation, request = payload['operation'], payload['request_sha256']
-    match = re.fullmatch(r'(\d{4}-\d{2}-\d{2}):robot-v9:(?:0|[1-9]\d{0,11}):analysis-v9:([A-Z0-9]{2,18}USDT)', operation)
+    match = re.fullmatch(r'(\d{4}-\d{2}-\d{2}):robot-v9:(?:0|[1-9]\d{0,11}):analysis-v9:([A-Z0-9]{1,18}USDT)', operation)
     need(match is not None)
     from datetime import date
     date.fromisoformat(match[1])
@@ -298,7 +299,8 @@ def _room_witness(record, rows, raw, root, cached, receipts, *, payload=None, ge
     followup = sorted(set(followup))
     operation = OPERATION if payload is None else payload['operation']
     matched = (native_room and raw.page.url.startswith('https://app.neurobro.ai/') and len(initial) == 1
-        and cached['rendered_prompt'].count('HARUN_' + text_sha(operation)[:32]) == 1
+        and analysis_prompt_bound(payload if payload is not None else {'marker': 'HARUN_' + text_sha(operation)[:32]},
+            cached['rendered_prompt'])
         and (generic or len(followup) >= 1) and all(i > initial[0] for i in followup))
     return dict(native_room_matches=native_room, journal_url_matches=raw.page.url == record['url'],
                 initial_analysis_user_rows=initial,
@@ -536,7 +538,7 @@ def _sent_prefix_authority(room, capture, snapshot, prefix_count):
                             and json.loads(done['result'])==response and 0<done['updated_at']<=value['observed_at'],
                             'RECEIVED_ANALYSIS_SENT_PREFIX_UNVERIFIED')
                     else:
-                        selected=re.fullmatch(re.escape(record['day'])+r':robot-v9:(?:0|[1-9]\d{0,11}):analysis-v9:([A-Z0-9]{2,18}USDT)',operation)
+                        selected=re.fullmatch(re.escape(record['day'])+r':robot-v9:(?:0|[1-9]\d{0,11}):analysis-v9:([A-Z0-9]{1,18}USDT)',operation)
                         need(selected is not None and type(request['market_context'])is dict
                             and request['market_context'].get('symbol')==selected[1],'RECEIVED_ANALYSIS_SENT_PREFIX_UNVERIFIED')
                     cache_name='mini-prompt-'+value['payload_sha256']+'.json'
@@ -546,7 +548,9 @@ def _sent_prefix_authority(room, capture, snapshot, prefix_count):
                         and cache['schema_version']==1 and cache['operation']==operation and cache['payload_sha256']==value['payload_sha256']
                         and cache['rendered_sha256']==text_sha(cache['rendered_prompt'])
                         and type(cache['model_request_id'])is str and re.fullmatch('[a-f0-9]{64}',cache['model_request_id'])
-                        and cache['rendered_prompt'].count(marker)==1,'RECEIVED_ANALYSIS_SENT_PREFIX_UNVERIFIED')
+                        and (cache['rendered_prompt'].count(marker)==1 or
+                            (phase=='ANALYSIS' and archived_analysis_prompt(cache['rendered_prompt'], operation=operation))),
+                        'RECEIVED_ANALYSIS_SENT_PREFIX_UNVERIFIED')
                     association=_prior_review_user(room.store.root,rows,index,entry,cache,_receipts)
                     need(association['followup_receipts']or len(prior_answers.get(operation,()))==1,
                         'RECEIVED_ANALYSIS_SENT_PREFIX_UNVERIFIED')
@@ -616,7 +620,7 @@ def _seal_sent_room(actor, room, raw, payload, capture, snapshot, *, screening):
     start=scope['initial_user']
     need(cached['operation']==payload['operation'] and cached['payload_sha256']==native_digest(payload)
         and cached['rendered_sha256']==text_sha(cached['rendered_prompt'])==text_sha(rows[start]['text'])
-        and cached['rendered_prompt'].count(payload['marker'])==1
+        and analysis_prompt_bound(payload, cached['rendered_prompt'])
         and sum(row.get('role')=='user' and row.get('text')==cached['rendered_prompt'] for row in rows)==1,
         'RECEIVED_ANALYSIS_SENT_ROOM_UNVERIFIED')
     if not anchors:
@@ -801,17 +805,24 @@ def observe(actor, delegated, value):
                 # prompt, and leave the send outcome unchanged if absent.
                 from .native_received_screening import claim_history_search
 
+                # A partial echo of the data time also precludes an absence
+                # witness. Only the exact full question can prove presence.
+                stamp = None
+                if advisory_analysis(payload) and analysis_prompt_bound(payload, cached['rendered_prompt']):
+                    stamp = cached['rendered_prompt'].split('Waktu data: ', 1)[1].split(' UTC.', 1)[0]
+
                 def analysis_target(candidate):
                     nonlocal analysis_marker_seen
                     _gate(actor)
                     users = [row['text'] for row in candidate if row.get('role') == 'user']
                     analysis_marker_seen = analysis_marker_seen or any(
-                        payload['marker'] in row.get('text', '') for row in candidate)
+                        payload['marker'] in row.get('text', '') or (stamp and stamp in row.get('text', ''))
+                        for row in candidate)
                     if (raw.page.url == record['url'] and users.count(cached['rendered_prompt']) == 1
-                            and cached['rendered_prompt'].count(payload['marker']) == 1):
+                            and analysis_prompt_bound(payload, cached['rendered_prompt'])):
                         return True
                     if (restore_state == 'SENT' and not analysis_marker_seen
-                            and cached['rendered_prompt'].count(payload['marker']) == 1
+                            and analysis_prompt_bound(payload, cached['rendered_prompt'])
                             and raw.page.url == record['url'] and record['anchors']
                             and len(candidate) >= len(record['anchors'])
                             and candidate[-1].get('role') == 'assistant'

@@ -34,7 +34,7 @@ class Market:
         except Exception:raise Review('BINANCE_CONTRACT_RULES_FAILED') from None
     def depth(self,symbol):
         from re import fullmatch
-        if not fullmatch(r'[A-Z0-9]{2,18}USDT',symbol):raise Review('INVALID_SYMBOL')
+        if not fullmatch(r'[A-Z0-9]{1,18}USDT',symbol):raise Review('INVALID_SYMBOL')
         raw=self.get('depth','symbol='+symbol+'&limit=1000')
         try:
             if type(raw)is not dict or type(raw.get('lastUpdateId'))is not int:raise ValueError
@@ -55,7 +55,7 @@ class Market:
         except (KeyError,TypeError,ValueError):raise Review('INVALID_ORDER_BOOK') from None
     def mark(self,symbol):
         from re import fullmatch
-        if not fullmatch(r'[A-Z0-9]{2,18}USDT',symbol):raise Review('INVALID_SYMBOL')
+        if not fullmatch(r'[A-Z0-9]{1,18}USDT',symbol):raise Review('INVALID_SYMBOL')
         try:
             row=self.get('premiumIndex','symbol='+symbol)
             if row['symbol']!=symbol or not 0<=self.clock()-int(row['time'])/1000<=60:raise ValueError()

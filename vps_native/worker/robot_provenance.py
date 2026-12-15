@@ -25,13 +25,14 @@ def source_signal(db,operation,symbol,*,normalized,risk_model=None):
     if signal.side!='HOLD' and signal.tp is None:
         # source_evidence rechecks the entire signed request, response and
         # attachments. Only the new ranked prompt may omit a target.
-        from .top50_screening import prompt
+        from .top50_screening import ENTRY_SL_PROMPT, prompt
         from .neuroapi import SETUP_SCHEMA_V4
         row=db.execute('SELECT request_body FROM research_browser_requests WHERE operation=?',(operation,)).fetchone()
         if not row or not normalized or risk_model!=DYNAMIC_RISK_MODEL:raise ValueError
         body=json.loads(row[0])
         if (body['operation']!=operation or body['context']['symbol']!=symbol
-                or body['prompt']!=prompt(symbol) or body['output_schema']!=SETUP_SCHEMA_V4):raise ValueError
+                or body['prompt'] not in (prompt(symbol),ENTRY_SL_PROMPT.replace('[COIN]',symbol))
+                or body['output_schema']!=SETUP_SCHEMA_V4):raise ValueError
     return signal
 
 def normalized_source(plan,signal):
@@ -55,7 +56,7 @@ def stamp(db,plan,operation):
             validate_normalized_plan(plan,sizing_rules(plan),check_fresh=False)
         elif 'reward_risk_policy' in plan:
             validate_reward_risk_policy(plan,sizing_rules(plan))
-        if plan.get('mode')!='ORDER_INTENT' or not isinstance(symbol,str) or not re.fullmatch(r'[A-Z0-9]{2,18}USDT',symbol):raise ValueError
+        if plan.get('mode')!='ORDER_INTENT' or not isinstance(symbol,str) or not re.fullmatch(r'[A-Z0-9]{1,18}USDT',symbol):raise ValueError
         if not isinstance(operation,str) or not re.fullmatch(OPERATION+re.escape(symbol),operation):raise ValueError
         previous=plan.get('provenance')
         if previous is not None and (not isinstance(previous,dict) or previous.get('analysis_version')!=VERSION):raise ValueError

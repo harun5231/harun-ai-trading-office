@@ -6,6 +6,7 @@ provenance, schema, prices and risk calculations remain with their owners.
 from __future__ import annotations
 
 import csv
+from datetime import datetime, timezone
 import hashlib
 import io
 import json
@@ -32,7 +33,43 @@ def _owner_top50(payload):
     return _is_top50_analysis(payload)
 
 
-def final_json_prompt(payload, rendered, *, entry_sl_followup=False):
+def _pending_contract(symbol):
+    return ('Untuk coin/order ini, pilih satu KEPUTUSAN TAHAN atau BATALKAN. Format: '
+        + json.dumps({'COIN': symbol, 'KEPUTUSAN': 'TAHAN/BATALKAN'}, separators=(',', ':')) + '.')
+
+
+def _pending_time(payload):
+    """Only the native five-hour review has these fields and operation binding."""
+    context = payload.get('context')
+    if type(context) is not dict or context.get('material_contract') != 'OWNER_MATERIALS_V4':
+        return None
+    from .native_pending_protocol import dialogue_phase_for_payload
+    required = payload.get('output_schema', {}).get('required')
+    if required != ['symbol', 'order_ref', 'decision'] or dialogue_phase_for_payload(payload, required) != 'PENDING_REVIEW':
+        return None
+    server = context.get('server_time')
+    _need(type(server) is int and 0 < server <= 10**16
+          and payload.get('marker') == 'HARUN_' + _sha(payload['operation'].encode())[:32])
+    stamp = datetime.fromtimestamp(server // 1000, timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+    return f'Waktu data: {stamp}.{server % 1000:03d} UTC.'
+
+
+def dated_pending_prompt(text, payload=None):
+    """Check the private digest separately when reading an archived room."""
+    if type(text) is not str or not text.endswith(FINAL_JSON_REQUEST_ENDING):
+        return False
+    match = re.search(r'\n\n([A-Z0-9]{1,18}USDT) — Binance Futures USDT Perpetual\. '
+        r'Lampiran: chart asli 1H/15M dan CSV masing-masing 200 candle tertutup\. '
+        r'Jika bahan belum terbaca, sebutkan bagian yang perlu diperbaiki\.\n\n'
+        r'(Waktu data: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} UTC\.)\n\n', text)
+    if not match or text[match.end():] != _pending_contract(match[1]) + '\n' + FINAL_JSON_REQUEST_ENDING:
+        return False
+    if re.search(r'(?i)HARUN_|(?:acuan|referensi)\s+percakapan|\b1\s*[:/]\s*2\b', text):
+        return False
+    return payload is None or (match[2] == _pending_time(payload) and match[1] == payload['context']['symbol'])
+
+
+def final_json_prompt(payload, rendered, *, entry_sl_followup=False, advisory_followup=False):
     """Add the public phase contract only at a NEW rendered-send boundary.
 
     Do not call this while reading an old render receipt. The legacy native
@@ -45,8 +82,13 @@ def final_json_prompt(payload, rendered, *, entry_sl_followup=False):
     fields = set(required)
     if {'symbol','side'} <= fields and _owner_top50(payload):
         marker = payload.get('marker')
-        _need(type(marker) is str and marker and '\n' not in marker and rendered.count(marker)==1)
-        result = 'Acuan percakapan: ' + marker + '\n\n' + payload['prompt']
+        from .neurobro_reply import advisory_analysis, public_analysis_prompt
+        if advisory_analysis(payload):
+            result = public_analysis_prompt(payload)
+            _need(rendered == result or rendered.count(marker) == 1)
+        else:
+            _need(type(marker) is str and marker and '\n' not in marker and rendered.count(marker)==1)
+            result = 'Acuan percakapan: ' + marker + '\n\n' + payload['prompt']
         _need(len(result.encode('utf-8')) <= MAX_PROMPT_BYTES and web_prompt_allowed(result))
         return result
     context = payload.get('context') or {}
@@ -64,17 +106,27 @@ def final_json_prompt(payload, rendered, *, entry_sl_followup=False):
         contract = screening_json_contract(count, public_scope='public_excluded_symbols' in context)
     elif fields == {'symbol', 'order_ref', 'decision'} or {'symbol', 'side'} <= fields:
         symbol = context.get('symbol')
-        _need(symbol is None or type(symbol) is str and re.fullmatch(r'[A-Z0-9]{2,24}USDT', symbol))
+        _need(symbol is None or type(symbol) is str and re.fullmatch(r'[A-Z0-9]{1,24}USDT', symbol))
         symbol = symbol or 'SIMBOL_USDT'
         if fields == {'symbol', 'order_ref', 'decision'}:
-            contract = ('Untuk coin/order ini, pilih satu KEPUTUSAN TAHAN atau BATALKAN. Format: '
-                + json.dumps({'COIN': symbol, 'KEPUTUSAN': 'TAHAN/BATALKAN'}, separators=(',', ':')) + '.')
+            contract = _pending_contract(symbol)
+            stamp = _pending_time(payload)
+            if stamp:
+                if dated_pending_prompt(rendered, payload):
+                    return rendered
+                summary = compact_summary(payload)
+                _need(rendered.endswith(summary) and rendered.count(payload['marker']) == 1)
+                rendered = rendered[:-len(summary)] + stamp
         elif entry_sl_followup:
             # The native formatter sees only the clarification, not the original
             # template. Replace just its deterministic legacy summary.
             old_summary = compact_summary(payload)
             if rendered.endswith(old_summary):
-                rendered = rendered[:-len(old_summary)] + 'Acuan percakapan: ' + payload['marker']
+                rendered = rendered[:-len(old_summary)]
+                if not advisory_followup:
+                    rendered += 'Acuan percakapan: ' + payload['marker']
+            if advisory_followup:
+                _need(not re.search(r'(?i)HARUN_|(?:acuan|referensi)\s+percakapan|\b1\s*[:/]\s*2\b', rendered))
             contract = ('Isi arah LONG/SHORT dan harga aktualmu: '
                 + json.dumps({'COIN': symbol, 'ARAH': 'LONG/SHORT', 'ENTRY': 'harga',
                     'SL': 'harga'}, separators=(',', ':'))
@@ -90,6 +142,8 @@ def final_json_prompt(payload, rendered, *, entry_sl_followup=False):
         return rendered  # Historical evaluation keeps its distinct protocol.
     suffix = contract + '\n' + FINAL_JSON_REQUEST_ENDING
     result = rendered if rendered.endswith(suffix) else rendered.rstrip() + '\n\n' + suffix
+    if fields == {'symbol', 'order_ref', 'decision'} and stamp:
+        _need(dated_pending_prompt(result, payload))
     marker = payload.get('marker')
     _need(len(result.encode('utf-8')) <= MAX_PROMPT_BYTES and web_prompt_allowed(result)
         and (type(marker) is not str or result.count(marker) == rendered.count(marker)))
@@ -217,7 +271,7 @@ def render_screening_prompt(payload, formatted_original):
             'requested_count', 'excluded_symbols', 'replacement_instruction', 'public_excluded_symbols'})
         count, excluded = context.get('requested_count'), context.get('excluded_symbols')
         _need(type(count) is int and count in (1, 2) and type(excluded) is list
-              and all(type(symbol) is str and re.fullmatch(r'[A-Z0-9]{2,24}USDT', symbol) for symbol in excluded))
+              and all(type(symbol) is str and re.fullmatch(r'[A-Z0-9]{1,24}USDT', symbol) for symbol in excluded))
         _need(screening_public_exclusions_valid(context))
         details = f'\n\nKapasitas saat ini {count} coin. '
         if 'public_excluded_symbols' in context:

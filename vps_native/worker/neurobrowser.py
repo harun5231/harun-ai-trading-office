@@ -163,7 +163,7 @@ function never grants a replay, initializes tables, changes state, or reads keys
         if job['kind'] != 'ANALYSIS' or body['output_schema'] not in (SETUP_SCHEMA, SETUP_SCHEMA_V4):
             return False
         symbol = job['symbol']
-        if (not isinstance(symbol, str) or not re.fullmatch(r'[A-Z0-9]{2,18}USDT', symbol)
+        if (not isinstance(symbol, str) or not re.fullmatch(r'[A-Z0-9]{1,18}USDT', symbol)
                 or operation != cycle['id'] + ':analysis-v9:' + symbol
                 or not data['queue'] or data['queue'][0] != symbol):
             return False

@@ -7,6 +7,7 @@ cannot supply missing fields. Native JSON remains a separate compatible input.
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -17,7 +18,7 @@ class ReplyIncomplete(ValueError):
     pass
 
 
-PAIR = r'[A-Z0-9]{2,20}(?:[/ -]?USDT)'
+PAIR = r'[A-Z0-9]{1,20}(?:[/ -]?USDT)'
 _PAIR = re.compile(r'(?<![A-Z0-9])(' + PAIR + r')(?![A-Z0-9])', re.I)
 _COIN_LABEL = r'(?:COIN|KOIN|SYMBOL|SIMBOL)(?:\s*[:=]\s*|[ \t]+)'
 _COIN = re.compile(r'^\s*' + _COIN_LABEL + '(' + PAIR + r')\b', re.I | re.M)
@@ -142,24 +143,86 @@ _ATTACHMENT_FALLBACK_QUESTION = 'Bagian mana dari lampiran yang belum terbaca at
 _ENTRY_SL_PROMPT_SHA256 = '387fad56273816240bea91d875e869488cf11f54667f954a675bbd4e9f0ddca0'
 
 
+_ADVISORY_PROMPT_SHA256 = '45234a741601d0f21aeefe0759620a28c996bfab2ecac15bad5fd487efb95555'
+
+
 def _analysis_template(payload):
     context = payload.get('context')
     if not isinstance(context, dict):
         return None
     symbol, operation, prompt = context.get('symbol'), payload.get('operation'), payload.get('prompt')
     if (type(symbol) is type(operation) is type(prompt) is str
-            and re.fullmatch(r'[A-Z0-9]{2,24}USDT', symbol)
+            and re.fullmatch(r'[A-Z0-9]{1,24}USDT', symbol)
             and operation.endswith(':analysis-v9:' + symbol)):
         return hashlib.sha256(prompt.replace(symbol, '[COIN]').encode()).hexdigest()
     return None
 
 
 def _is_top50_analysis(payload):
-    return _analysis_template(payload) in (_TOP50_ANALYSIS_PROMPT_SHA256, _ENTRY_SL_PROMPT_SHA256)
+    return _analysis_template(payload) in (_TOP50_ANALYSIS_PROMPT_SHA256, _ENTRY_SL_PROMPT_SHA256, _ADVISORY_PROMPT_SHA256)
 
 
 def entry_sl_analysis(payload):
-    return _analysis_template(payload) == _ENTRY_SL_PROMPT_SHA256
+    return _analysis_template(payload) in (_ENTRY_SL_PROMPT_SHA256, _ADVISORY_PROMPT_SHA256)
+
+
+def advisory_analysis(payload):
+    return type(payload) is dict and _analysis_template(payload) == _ADVISORY_PROMPT_SHA256
+
+
+def _analysis_marker(operation):
+    return 'HARUN_' + hashlib.sha256(operation.encode()).hexdigest()[:32]
+
+
+def public_analysis_prompt(payload):
+    """Separate the internal operation identity from the public market time.
+
+    Different passes of the same coin use fresh Binance data. The request
+    fixes its timestamp before dispatch, so a replay renders byte-for-byte.
+    """
+    if not advisory_analysis(payload) or payload.get('marker') != _analysis_marker(payload['operation']):
+        raise ValueError('ANALYSIS_PROMPT_UNVERIFIED')
+    server = payload['context'].get('server_time')
+    if type(server) is not int or not 0 < server <= 10**16:
+        raise ValueError('ANALYSIS_PROMPT_UNVERIFIED')
+    stamp = datetime.fromtimestamp(server // 1000, timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+    return payload['prompt'].replace('Lampiran: chart asli',
+        f'Waktu data: {stamp}.{server % 1000:03d} UTC. Lampiran: chart asli', 1)
+
+
+def analysis_prompt_bound(payload, rendered):
+    """Validate the public turn against its original operation, never the answer."""
+    marker = payload.get('marker')
+    if type(rendered) is not str or type(marker) is not str or not marker:
+        return False
+    if not advisory_analysis(payload):
+        return rendered.count(marker) == 1
+    try:
+        return public_analysis_prompt(payload) == rendered
+    except (ValueError, OverflowError, OSError):
+        return False
+
+
+def archived_analysis_prompt(rendered, *, operation=None):
+    """Recognize a dated owner template only after checking its archived hash.
+
+    Old room anchors may lack the full market payload. This is never a
+    substitute for the payload and material checks on the active request.
+    """
+    if type(rendered) is not str:
+        return False
+    symbol = re.match(r'Aku berikan data chart realtime pada coin ([A-Z0-9]{1,18}USDT) ', rendered)
+    if not symbol or (operation is not None and not operation.endswith(':analysis-v9:' + symbol[1])):
+        return False
+    stamp = re.search(r'Waktu data: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) UTC\. (?=Lampiran: chart asli)', rendered)
+    if not stamp:
+        return False
+    try:
+        datetime.strptime(stamp[1], '%Y-%m-%d %H:%M:%S.%f')
+    except ValueError:
+        return False
+    template = (rendered[:stamp.start()] + rendered[stamp.end():]).replace(symbol[1], '[COIN]')
+    return hashlib.sha256(template.encode()).hexdigest() == _ADVISORY_PROMPT_SHA256
 
 
 def generic_attachment_question(question):
@@ -264,7 +327,7 @@ def attributed_symbols(reply):
 
 def coin_block(reply, requested):
     text = clean(reply)
-    if not re.fullmatch(r'[A-Z0-9]{2,20}USDT', requested or ''):
+    if not re.fullmatch(r'[A-Z0-9]{1,20}USDT', requested or ''):
         raise ReplyIncomplete('NEUROBRO_COIN_UNVERIFIED')
     headers = sorted([(match.start(), symbol(match.group(1)))
         for pattern in (_COIN, _COIN_HEADING) for match in pattern.finditer(text)])
@@ -799,8 +862,8 @@ def _screening_explicit_alias_conflict(scope, selected):
     preserves the contradiction guard for labelled cashtags and old indexed
     examples that the strict pair parser cannot read.
     """
-    indexed_pair = r'([A-Z0-9]{2,20})_USDT_([0-9]+)'
-    identity = r'(?:\$?' + indexed_pair + r'|\$?' + PAIR + r'|\$[A-Z0-9]{2,20})'
+    indexed_pair = r'([A-Z0-9]{1,20})_USDT_([0-9]+)'
+    identity = r'(?:\$?' + indexed_pair + r'|\$?' + PAIR + r'|\$[A-Z0-9]{1,20})'
     choices = identity + r'(?:[ \t]*(?:,|&|\bdan\b)[ \t]*' + identity + r')?'
     label = r'(?:COIN|KOIN|PILIHAN COIN|COIN PILIHAN)(?:[ \t]*\([12]\))?[ \t]*[:=]'
     final = r'(?:ringkasan|keputusan|setup)[ \t]+(?:akhir|final|aktif)'
@@ -898,7 +961,7 @@ def _screening_public_summary(value, prefix, *, semantic_symbols=None):
     # Compare explicit prior decisions using the same whole-token quote
     # presentation. This validation-only view never changes source bytes or
     # supplies attribution/selection authority to the deterministic parser.
-    comparison_scope = (re.sub(r'(?<![A-Z0-9_])([A-Z0-9]{2,20})_USDT(?![A-Z0-9_])',
+    comparison_scope = (re.sub(r'(?<![A-Z0-9_])([A-Z0-9]{1,20})_USDT(?![A-Z0-9_])',
         r'\1USDT', scope, flags=re.I) if semantic_symbols is not None else scope)
     if scope.strip():
         # A comparison table is not another final choice. Preserve the same
@@ -1126,7 +1189,7 @@ def screening_interpretation(reply, payload, request, response, turns):
 
 def _screening_named_choices(block, *, details=False):
     """Read explicit pair identities from a labelled human selection list."""
-    row = re.compile(r'^[ \t]*(?:\$?([A-Z0-9]{2,20})[ \t]*:[ \t]*)?'
+    row = re.compile(r'^[ \t]*(?:\$?([A-Z0-9]{1,20})[ \t]*:[ \t]*)?'
         r'\$?(' + PAIR + r')(?:[ \t]+Perpetual)?'
         r'(?:[ \t]+[-—][ \t]+([^\n]+))?[ \t]*$', re.I)
     selected = []; reasons = []
@@ -1139,7 +1202,7 @@ def _screening_named_choices(block, *, details=False):
             if not selected:
                 raise ReplyIncomplete('NEUROBRO_SCREENING_INCOMPLETE')
             if (re.search(r'\b(?:jika|apabila|bersyarat|alternatif)\b', line, re.I)
-                    or (re.match(r'^[ \t]*\$?[A-Z0-9]{2,20}[ \t]*:', line, re.I)
+                    or (re.match(r'^[ \t]*\$?[A-Z0-9]{1,20}[ \t]*:', line, re.I)
                         and _PAIR.search(line))
                     or _PAIR.match(line.strip().removeprefix('$'))):
                 raise ReplyIncomplete('NEUROBRO_SCREENING_AMBIGUOUS')
@@ -1224,7 +1287,7 @@ def _screening_table(block):
         if all(re.fullmatch(r':?-{3,}:?', cell) for cell in row):
             continue  # Markdown separator; the native DOM renderer omits it.
         value = row[0]
-        match = re.fullmatch(r'(?:\$([A-Z0-9]{2,20})[ \t]+\((' + PAIR
+        match = re.fullmatch(r'(?:\$([A-Z0-9]{1,20})[ \t]+\((' + PAIR
             + r')\)|(' + PAIR + r'))', value, re.I)
         if match is None:
             raise ReplyIncomplete('NEUROBRO_SCREENING_AMBIGUOUS')

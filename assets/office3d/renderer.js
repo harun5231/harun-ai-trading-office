@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createOfficeScene } from './scene-builder.js';
-import { createMonitorTextures } from './monitor-textures.js';
+import { createMonitorTextures } from './monitor-textures.js?v=2ad3c220a6de';
 import { createAvatar } from './avatars.js';
 import { NavigationMesh } from './navigation.js';
 import { createStatusController } from './status-controller.js';

@@ -135,7 +135,7 @@ def public_snapshot(symbol, *, deadline, gate, monotonic=time.monotonic):
     credential or profile files. There is one invocation; timeouts and
     interrupted observations are not retried.
     """
-    need(type(symbol) is str and re.fullmatch(r'[A-Z0-9]{2,18}USDT', symbol)
+    need(type(symbol) is str and re.fullmatch(r'[A-Z0-9]{1,18}USDT', symbol)
          and callable(gate) and finite(deadline) and finite(monotonic())
          and gate() is True)
     seconds = min(30.0, deadline - monotonic())
@@ -415,7 +415,7 @@ class ActorCharts:
         original_context = payload.get('context')
         need(type(original_context) is dict and original_context.get('source') == 'Binance Futures'
              and type(original_context.get('symbol')) is str
-             and re.fullmatch(r'[A-Z0-9]{2,18}USDT', original_context['symbol'])
+             and re.fullmatch(r'[A-Z0-9]{1,18}USDT', original_context['symbol'])
              and finite(original_context.get('fetched_at'))
              and 0 < original_context['fetched_at'] <= self.wall_clock())
         reference = {'symbol': original_context['symbol'], 'observed_at': original_context['fetched_at']}

@@ -25,7 +25,7 @@ LONG, SHORT, atau HOLD
 
 ENTRY
 
-Tentukan SL di luar titik invalidasi struktur pasar. Perhitungkan swing high/low, likuiditas, volatilitas, wick, dan false breakout. Hindari area yang mudah tersapu wick. Jelaskan alasan ENTRY dan letak SL secara singkat.
+Tentukan SL di luar titik invalidasi struktur pasar. Perhitungkan swing high/low, likuiditas, volatilitas, wick, dan false breakout. Hindari area yang mudah tersapu wick. Jelaskan alasan ENTRY dan letak SL secara singkat. Boleh sertakan TP sebagai rekomendasi jika tersedia.
 
 [COIN] — Binance Futures USDT Perpetual. Lampiran: chart asli 1H/15M dan CSV masing-masing 200 candle tertutup. Jika bahan belum terbaca, sebutkan bagian yang perlu diperbaiki.
 
@@ -40,6 +40,10 @@ Jika HOLD:
 {"COIN":"[COIN]","ARAH":"HOLD","ENTRY":null,"SL":null}
 
 Setelah penjelasanmu, akhiri jawaban dengan satu JSON final sesuai format yang diminta."""
+
+
+# Rebuild the exact previous template only for already sealed requests.
+ENTRY_SL_PROMPT = PROMPT.replace(' Boleh sertakan TP sebagai rekomendasi jika tersedia.', '')
 
 
 def prompt(symbol):

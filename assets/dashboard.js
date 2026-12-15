@@ -307,7 +307,7 @@
     if (!supplied || typeof supplied !== 'object' || Array.isArray(supplied)) return [];
     return Object.values(supplied).filter(row => row && row.source === 'BINANCE_FUTURES' &&
       ['POSITION_PROTECTED', 'PROTECTION_INCOMPLETE'].includes(row.state) &&
-      typeof row.symbol === 'string' && /^[A-Z0-9]{2,18}USDT$/.test(row.symbol) &&
+      typeof row.symbol === 'string' && /^[A-Z0-9]{1,18}USDT$/.test(row.symbol) &&
       typeof row.sl_confirmed === 'boolean' && typeof row.tp_confirmed === 'boolean' &&
       timestamp(row.observed_at) !== null);
   }

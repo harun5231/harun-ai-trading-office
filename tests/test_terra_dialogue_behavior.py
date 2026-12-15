@@ -1,4 +1,5 @@
 """Offline Terra dialogue integration. Only Responses output and the browser are fixtures."""
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -149,15 +150,18 @@ class TerraDialogueTests(unittest.TestCase):
         self.assertEqual((case.bridge.clicks, len(self.calls)), (1, 1))
 
     def test_owner_prompt_and_pending_review_have_distinct_final_json(self):
-        value = self.case.value
+        value = dict(self.case.value, marker='HARUN_' + hashlib.sha256(OP.encode()).hexdigest()[:32])
         initial = final_json_prompt(value, value['marker'])
-        self.assertIn(value['prompt'], initial)
+        self.assertIn('Waktu data:', initial)
+        self.assertEqual(final_json_prompt(value, initial), initial)
         # Check the real worker template, not only isolated compose examples.
         task = value['prompt']
         instructions = OpenAIDialogue.instructions('COMPOSE_ANALYSIS', task)
         description = dialogue_schema('COMPOSE_ANALYSIS', task)['properties']['question']['description']
         self.assertIn('COIN, ARAH, ENTRY, SL', instructions)
-        self.assertNotRegex(initial + description, r'(?i)\b(?:TP|RR)\b|1:2|risk reward')
+        for part in (initial, description):
+            self.assertIn('Boleh sertakan TP sebagai rekomendasi jika tersedia.', part)
+            self.assertNotRegex(part, r'(?i)\bRR\b|1:2|risk reward|Acuan percakapan|HARUN_')
         self.assertNotIn('1:2', instructions)
         self.assertTrue(initial.endswith(FINAL_JSON_REQUEST_ENDING))
         pending = dict(value, output_schema={'required': ['symbol', 'order_ref', 'decision']})

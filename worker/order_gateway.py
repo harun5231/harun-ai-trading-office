@@ -39,7 +39,7 @@ def require_implementation(gateway, *names):
 def build_intent(plan, operation):
     """Immutable internal order command, never a user ticket or exchange receipt."""
     from .core import validated_protection_working_type
-    if not isinstance(plan, dict) or plan.get('mode') != 'ORDER_INTENT' or plan.get('symbol') == 'HYPEUSDT':
+    if not isinstance(plan, dict) or plan.get('mode') != 'ORDER_INTENT':
         raise Review('INVALID_ORDER_CONTRACT')
     try:
         target = validated_risk_target(plan['risk_target_usdt'])

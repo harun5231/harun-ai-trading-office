@@ -180,8 +180,10 @@ class RankedCoordinatorTests(unittest.TestCase):
             rendered=render_short_prompt(payload,original,files,now=NOW)
             self.assertTrue(rendered.startswith(prompt))
             final=final_json_prompt(payload,rendered)
-            self.assertEqual(final, 'Acuan percakapan: '+payload['marker']+'\n\n'+prompt)
-            self.assertEqual(final.count(payload['marker']),1)
+            from agent.neurobro_reply import public_analysis_prompt
+            self.assertEqual(final,public_analysis_prompt(payload))
+            self.assertNotIn(payload['marker'],final)
+            self.assertNotIn('Acuan percakapan',final)
             value=dict(symbol='BTCUSDT',side='HOLD',limit_entry=None,stop_loss=None,take_profit=None,risk_reward=None)
             validate(value)
             self.park()

@@ -5,6 +5,7 @@ observations. Their hashes bind to the ledger and held actor identity; hashes
 alone do not authenticate a caller. No native receipt is synthesized here.
 """
 from __future__ import annotations
+from agent.neurobro_reply import analysis_prompt_bound
 
 import json
 import re
@@ -64,7 +65,7 @@ def validate_unknown_expiry(provider, envelope, first, latest, *, now, actor_epo
         db=provider.db
         _require(not db.in_transaction and finite(now) and now>0 and type(actor_epoch)is str and HEX.fullmatch(actor_epoch))
         operation=envelope['operation']
-        _require(type(operation)is str and re.fullmatch(r'\d{4}-\d{2}-\d{2}:robot-v9:(?:0|[1-9]\d{0,11}):analysis-v9:[A-Z0-9]{2,18}USDT',operation))
+        _require(type(operation)is str and re.fullmatch(r'\d{4}-\d{2}-\d{2}:robot-v9:(?:0|[1-9]\d{0,11}):analysis-v9:[A-Z0-9]{1,18}USDT',operation))
         payload,api=_body(provider,operation)
         row=active_grant(db,operation)
         _require(row is not None and row['state']=='UNKNOWN' and row['result']is None)
@@ -124,7 +125,7 @@ def _check_idle_evidence(provider,envelope,first,latest,payload,api,grant,source
         and all(proof[k]==0 for k in ('orders_sent','model_calls','provider_messages','uploads')))
     cache=proof['rendered_prompt_receipt']
     _require(cache==original['rendered_prompt_receipt'] and sha(cache['rendered_prompt'])==latest['initial_prompt_sha256']
-        and cache['rendered_prompt'].count(payload['marker'])==1
+        and analysis_prompt_bound(payload,cache['rendered_prompt'])
         and digest(proof['rows'])==latest['visible_tail_sha256']
         and digest(proof['receipt_files'])==latest['receipt_files_sha256']
         and not any(name.endswith('.complete.json') and name not in original['receipt_files']

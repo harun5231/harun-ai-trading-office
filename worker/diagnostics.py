@@ -15,7 +15,7 @@ CODES=frozenset(('NETWORK_UNCERTAIN','INVALID_RESPONSE_ENVELOPE','INVALID_OUTPUT
  'STALE_FEE_EVIDENCE','NET_RISK_REWARD_BELOW_2','NET_RISK_REWARD_NOT_TARGET_2','ORDER_COSTS_CHANGED','INVALID_COST_MODEL','RESEARCH_PAUSED','NEUROAPI_REQUEST_LIMIT_EXCEEDED'))
 # Old operation IDs remain readable audit metadata, never executable requests.
 OPERATION_PATTERN=(r'\d{4}-\d{2}-\d{2}:(?:robot-v8:[0-2]:(?:screening:[0-3]:[12]|analysis-v8:[A-Z0-9]{2,18}USDT)'
-    r'|robot-v9:(?:0|[1-9]\d{0,11}):(?:screening:[0-3]:[12]|analysis-v9:[A-Z0-9]{2,18}USDT))')
+    r'|robot-v9:(?:0|[1-9]\d{0,11}):(?:screening:[0-3]:[12]|analysis-v9:[A-Z0-9]{1,18}USDT))')
 def safe_code(value):
     if isinstance(value,str) and (value in CODES or re.fullmatch(r'HTTP_[1-5][0-9]{2}',value)):return value
     return 'VALIDATION_REJECTED'

@@ -4,6 +4,7 @@ No trading or provider Send lives here. Native recording, current source/market
 validation, and the existing cached coordinator path remain authoritative.
 """
 from __future__ import annotations
+from agent.neurobro_reply import analysis_prompt_bound
 import copy
 from datetime import datetime
 import hashlib
@@ -177,11 +178,12 @@ def _material(proof,payload,provider,created):
 def _top50_mini_review(payload):
     # The installed worker and browser have separate layers; use the worker's
     # already installed exact owner prompt, not a browser-only helper.
-    from .top50_screening import LEGACY_PROMPT, prompt
+    from .top50_screening import ENTRY_SL_PROMPT, LEGACY_PROMPT, prompt
     symbol = (payload.get('context') or {}).get('symbol')
-    return (isinstance(symbol, str) and re.fullmatch(r'[A-Z0-9]{2,24}USDT', symbol)
+    return (isinstance(symbol, str) and re.fullmatch(r'[A-Z0-9]{1,24}USDT', symbol)
         and (payload.get('operation') or '').endswith(':analysis-v9:' + symbol)
-        and payload.get('prompt') in (prompt(symbol), LEGACY_PROMPT.replace('[COIN]', symbol)))
+        and payload.get('prompt') in (prompt(symbol), ENTRY_SL_PROMPT.replace('[COIN]', symbol),
+                                      LEGACY_PROMPT.replace('[COIN]', symbol)))
 
 
 def _retained_hold_rows(proof, payload):
@@ -348,7 +350,7 @@ def validate_observation(provider,envelope,payload,created,*,now,retained=False,
         and len(rows)%2==0 and witness['followup_user_rows']==list(range(2,len(rows),2)))
     need(cache['operation']==payload['operation'] and cache['payload_sha256']==proof['payload_sha256']
         and cache['rendered_sha256']==sha(cache['rendered_prompt'])==sha(rows[0]['text'])
-        and cache['rendered_prompt'].count(payload['marker'])==1)
+        and analysis_prompt_bound(payload,cache['rendered_prompt']))
     for index,row in enumerate(rows):
         need(row.get('role')==('user' if index%2==0 else 'assistant')
             and type(row.get('text')) is str and row['text'])
@@ -431,7 +433,7 @@ def recover_received_analysis(provider,envelope,*,now=None,permitted=lambda:True
     need(not db.in_transaction and finite(current) and current>0 and permitted() is True)
     operation=envelope.get('operation')
     need(type(operation) is str)
-    match=re.fullmatch(r'(\d{4}-\d{2}-\d{2}):robot-v9:(0|[1-9]\d{0,11}):analysis-v9:([A-Z0-9]{2,18}USDT)',operation)
+    match=re.fullmatch(r'(\d{4}-\d{2}-\d{2}):robot-v9:(0|[1-9]\d{0,11}):analysis-v9:([A-Z0-9]{1,18}USDT)',operation)
     need(match is not None)
     cycle_id=operation.rsplit(':analysis-v9:',1)[0];symbol=match[3]
     before=_snapshot(db,operation,cycle_id)
@@ -588,7 +590,7 @@ def _analysis_absence(envelope,payload,created,now):
         and type(room['anchors']) is list and room['anchors']
         and cache['operation']==operation and cache['payload_sha256']==digest(payload)
         and cache['rendered_sha256']==sha(cache['rendered_prompt'])
-        and cache['rendered_prompt'].count(payload['marker'])==1
+        and analysis_prompt_bound(payload,cache['rendered_prompt'])
         and proof['rows']==[] and proof['file_tiles']==[] and proof['receipt_files']=={}
         and proof['review_receipts']==[] and not proof.get('manual_context_receipts')
         and not proof.get('continuation_not_sent') and not proof.get('continuation_not_sent_error')
@@ -649,7 +651,7 @@ def _analysis_posted_terminal(envelope,payload,created,now):
         and type(room['anchors']) is list and len(room['anchors'])==offset
         and cache['operation']==payload['operation'] and cache['payload_sha256']==digest(payload)
         and cache['rendered_sha256']==sha(cache['rendered_prompt']) and cache['rendered_prompt']==rows[0]['text']
-        and cache['rendered_prompt'].count(payload['marker'])==1
+        and analysis_prompt_bound(payload,cache['rendered_prompt'])
         and proof['receipt_files']=={} and proof['review_receipts']==[]
         and not any(proof.get(key) for key in ('manual_context_receipts','manual_context_tail',
             'continuation_not_sent','continuation_not_sent_error'))
@@ -1018,7 +1020,7 @@ def _resumable_cached_analysis(provider,operation,*,now):
     from .research_provider import request_body,source_evidence,BROWSER_SOURCE
     db=provider.db
     need(not db.in_transaction and finite(now) and now>0)
-    match=re.fullmatch(r'(\d{4}-\d{2}-\d{2}):robot-v9:(0|[1-9]\d{0,11}):analysis-v9:([A-Z0-9]{2,18}USDT)',operation)
+    match=re.fullmatch(r'(\d{4}-\d{2}-\d{2}):robot-v9:(0|[1-9]\d{0,11}):analysis-v9:([A-Z0-9]{1,18}USDT)',operation)
     need(match is not None)
     cycle_id=operation.rsplit(':analysis-v9:',1)[0];symbol=match[3]
     current=_snapshot(db,operation,cycle_id)

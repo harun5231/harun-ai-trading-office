@@ -137,7 +137,7 @@ def record_execution(db, *, symbol, side, order_id, execution_id, filled_at,
     The caller supplies previously verified ownership. A repeat execution ID
     is idempotent. Raw fee asset/value stays separate from measured slippage.
     """
-    need(type(symbol) is str and re.fullmatch(r'[A-Z0-9]{2,18}USDT', symbol)
+    need(type(symbol) is str and re.fullmatch(r'[A-Z0-9]{1,18}USDT', symbol)
         and side in ('BUY', 'SELL') and source in (
             'BINANCE_USER_DATA_ORDER_TRADE_UPDATE', 'BINANCE_FUTURES_USER_TRADES'),
         'INVALID_EXECUTION_COST_EVIDENCE')

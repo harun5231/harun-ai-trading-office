@@ -129,7 +129,7 @@ class ConfirmedAbsentIntentTests(unittest.TestCase):
         value=json.loads(self.intent()['result'])
         current=hashlib.sha256(Path(self.exchange._entry.__func__.__code__.co_filename).read_bytes()).hexdigest()
         self.assertEqual(value['negative_proof']['gateway_source_sha256'],current)
-        self.assertEqual(current,'df129ffe67aee9f47d4bd241bc83139a3f23bf4468464c0cbfdf20fabc27b579')
+        self.assertEqual(current,'aa7ad1784a22adecce5df43c7d720122e003f6403a03f726d7aa5de8109f9ecc')
         self.assertNotEqual(current,policy._GATEWAY_SOURCE)
         self.assertTrue(self.coordinator.replaceable_result(self.candidate()))
 
@@ -139,15 +139,18 @@ class ConfirmedAbsentIntentTests(unittest.TestCase):
         # A persisted legacy proof has the identical schema and original source
         # identity. Changing only this fixture's source/hash simulates that row;
         # production readers never rewrite the old proof or frozen parameters.
-        legacy=copy.deepcopy(current)
-        legacy['negative_proof']['gateway_source_sha256']=policy._GATEWAY_SOURCE
-        legacy['negative_proof_sha256']=policy._proof_hash(legacy['negative_proof'])
-        self.db.execute('UPDATE order_intents SET result=?',(json.dumps(legacy),))
-        frozen=self.frozen()
-        self.assertTrue(self.coordinator.replaceable_result(self.candidate()))
-        self.assertEqual(self.frozen(),frozen)
-        self.assertEqual(self.intent()['payload'],self.payload)
-        self.assertEqual(self.candidate()['plan'],self.plan)
+        for source in (policy._GATEWAY_SOURCE,
+                       'df129ffe67aee9f47d4bd241bc83139a3f23bf4468464c0cbfdf20fabc27b579'):
+            with self.subTest(source=source):
+                legacy=copy.deepcopy(current)
+                legacy['negative_proof']['gateway_source_sha256']=source
+                legacy['negative_proof_sha256']=policy._proof_hash(legacy['negative_proof'])
+                self.db.execute('UPDATE order_intents SET result=?',(json.dumps(legacy),))
+                frozen=self.frozen()
+                self.assertTrue(self.coordinator.replaceable_result(self.candidate()))
+                self.assertEqual(self.frozen(),frozen)
+                self.assertEqual(self.intent()['payload'],self.payload)
+                self.assertEqual(self.candidate()['plan'],self.plan)
 
     def test_unapproved_live_source_cannot_collect_or_retire_an_intent(self):
         error=self.error();before=self.frozen()

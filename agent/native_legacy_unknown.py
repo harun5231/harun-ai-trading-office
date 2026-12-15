@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from .native_daily_room import identities
 from .native_analysis_technical import descriptor_file, marked_attempt
 from .native_received_analysis import _gate, _project_operation, native_digest, text_sha
-from .neurobro_reply import analysis_input_unreadable, confirmed_readable_market_hold
+from .neurobro_reply import analysis_input_unreadable, analysis_prompt_bound, confirmed_readable_market_hold
 
 KIND = 'NATIVE_ANALYSIS_CONTINUATION_UNKNOWN_IDLE_V1'
 FENCE = 'NATIVE_ANALYSIS_CONTINUATION_UNKNOWN_IDLE_PAIR_V1'
@@ -87,7 +87,7 @@ def idle_candidate(actor, room, raw, capture, payload):
     rawrows=capture['rows']
     matches=witness['initial_analysis_user_rows']
     entry=capture['rendered_prompt_receipt']
-    if len(matches)!=1 or actor.queue.qsize()!=0 or entry['rendered_prompt'].count(payload['marker'])!=1:
+    if len(matches)!=1 or actor.queue.qsize()!=0 or not analysis_prompt_bound(payload, entry['rendered_prompt']):
         return None
     offset=matches[0];suffix=rawrows[offset:]
     if not 4<=len(suffix)<=40 or suffix[0]['text']!=entry['rendered_prompt']:

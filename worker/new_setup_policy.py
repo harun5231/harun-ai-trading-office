@@ -24,7 +24,9 @@ _GATEWAY_SOURCE='9419df472fb5624d2a707117de08264b2adfac21c181728fa9611b65ecb5516
 # Retain historical negative proofs while admitting the reviewed native
 # transport-only recovery. Never derive approval from whatever file is present.
 _GATEWAY_SOURCES=frozenset((_GATEWAY_SOURCE,
-    'df129ffe67aee9f47d4bd241bc83139a3f23bf4468464c0cbfdf20fabc27b579'))
+    'df129ffe67aee9f47d4bd241bc83139a3f23bf4468464c0cbfdf20fabc27b579',
+    # Native gateway with uniform validation for ranked USDT perpetual symbols.
+    'aa7ad1784a22adecce5df43c7d720122e003f6403a03f726d7aa5de8109f9ecc'))
 _NEGATIVE_PATHS=('/fapi/v1/order','/fapi/v3/positionRisk','/fapi/v1/openOrders',
     '/fapi/v1/openAlgoOrders','/fapi/v1/userTrades','/fapi/v1/order')
 

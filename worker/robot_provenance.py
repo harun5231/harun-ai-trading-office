@@ -40,7 +40,7 @@ def stamp(db,plan,operation):
             validate_normalized_plan(plan,sizing_rules(plan),check_fresh=False)
         elif 'reward_risk_policy' in plan:
             validate_reward_risk_policy(plan,sizing_rules(plan))
-        if plan.get('mode')!='ORDER_INTENT' or not isinstance(symbol,str) or not re.fullmatch(r'[A-Z0-9]{2,18}USDT',symbol):raise ValueError
+        if plan.get('mode')!='ORDER_INTENT' or not isinstance(symbol,str) or not re.fullmatch(r'[A-Z0-9]{1,18}USDT',symbol):raise ValueError
         if not isinstance(operation,str) or not re.fullmatch(OPERATION+re.escape(symbol),operation):raise ValueError
         previous=plan.get('provenance')
         if previous is not None and (not isinstance(previous,dict) or previous.get('analysis_version')!=VERSION):raise ValueError
