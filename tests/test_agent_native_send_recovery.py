@@ -146,3 +146,50 @@ class NativeSendRecoveryTests(unittest.TestCase):
         with self.assertRaises(NotSubmitted):
             self.bridge.ask('limit just reached')
         self.ask.assert_not_called()
+
+    def test_ordinary_quota_dialog_is_not_a_reset_or_a_send(self):
+        self.status.return_value='UNAVAILABLE'
+        self.bridge.bridge._session_observation={'reason':'VISIBLE_BLOCKING_DIALOG'}
+        target=Mock()
+        target.evaluate.return_value=True
+        self.page.locator=lambda _:target
+        self.assertEqual(self.poll(),'UNAVAILABLE')
+        self.assertEqual([c.args[1] for c in target.evaluate.call_args_list],[False,True])
+        self.assertTrue(self.guard.blocked)
+        self.assertEqual(self.read()['state'],'LIMIT_REACHED')
+        self.poll()
+        self.assertEqual([c.args[1] for c in target.evaluate.call_args_list],[False,True,False])
+        self.status.return_value='CONNECTED'
+        self.page.locator=lambda _:self
+        self.ui=None
+        self.poll()
+        with self.assertRaises(NotSubmitted):self.bridge.ask('original')
+        self.ask.assert_not_called()
+        self.ui=['READY',False]
+        self.now+=10
+        self.poll()
+        self.assertFalse(self.guard.blocked)
+        self.assertEqual(self.read()['recovered_at'],1010)
+        self.page.reload.assert_not_called()
+        self.ask.assert_not_called()
+
+    def test_modal_never_acts_on_manual_challenge_or_active_operation(self):
+        self.status.return_value='UNAVAILABLE'
+        self.bridge.bridge._session_observation={'reason':'VISIBLE_BLOCKING_DIALOG'}
+        target=Mock()
+        target.evaluate.return_value=True
+        self.page.locator=lambda _:target
+        self.poll(allowed=False)
+        self.actor.sessions.active.return_value=True
+        self.poll()
+        self.actor.sessions.active.return_value=False
+        self.actor._mode.return_value='MANUAL'
+        self.poll()
+        self.actor._mode.return_value='AUTOMATION'
+        self.room._connection=object()
+        self.poll()
+        self.room._connection=None
+        self.bridge.bridge._session_observation={'reason':'CHALLENGE_VISIBLE'}
+        self.poll()
+        target.evaluate.assert_not_called()
+        self.ask.assert_not_called()
