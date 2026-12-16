@@ -586,13 +586,189 @@ def _sent_window_alignment(room,capture):
             visible_prior_rows=offset,snapshot={key:retained[key]for key in('name','sha256','bytes')}))
 
 
+def _sent_chart_tiles(capture, offset, names):
+    from .native_analysis_material import attachment_shape
+    rows = capture['rows']
+    need(attachment_shape(names),
+        'RECEIVED_ANALYSIS_SENT_MATERIAL_UNVERIFIED')
+    tiles=[tile for tile in capture['file_tiles'] if tile['row']==offset]
+    need(len(tiles)==1 and tiles[0]['prompt_sha256']==text_sha(rows[offset]['text']),
+        'RECEIVED_ANALYSIS_SENT_MATERIAL_UNVERIFIED')
+    tile=tiles[0]
+    witnesses=[group for group in tile['file_tile_witnesses'] if group['names']==names]
+    need(len(witnesses)==1 and len(witnesses[0]['witness'])==len(names)
+        and all(item.get('name')==name and item.get('ready')is True and item.get('matches')==1
+            for item,name in zip(witnesses[0]['witness'],names))
+        and len(tile['images'])==2 and {image['alt']for image in tile['images']}==set(names[:2])
+        and all(image['visible']is True and image['decoded'].get('complete')is True
+            and type(image['decoded'].get('width'))is int and image['decoded']['width']>0
+            and type(image['decoded'].get('height'))is int and image['decoded']['height']>0
+            for image in tile['images']),'RECEIVED_ANALYSIS_SENT_MATERIAL_UNVERIFIED')
+
+
+def _sent_review_transcript(capture, payload, transcript, intent, context):
+    """Prove only a changed assistant UUID from the original private review.
+
+    The original request and the pre-click intent independently commit to
+    the same old transcript. Never rewrite either identity, substitute an
+    answer or apply the historical review to the newest turn.
+    """
+    from .dialogue_service import validate_request, validate_result
+    from .native_analysis_receipt import KIND, canonical as review_bytes, prefix
+    from .native_market_context import convert_native_market_context
+    error = 'RECEIVED_ANALYSIS_SENT_REVIEW_UNVERIFIED'
+    digest_before = intent['initial_turns_sha256']
+    if digest_before == native_digest(transcript):
+        return
+    identity = native_digest(dict(operation=payload['operation'], request_sha256=payload['request_sha256'],
+        reply_sha256=intent['initial_reply_sha256'], phase='ANALYSIS', transcript_sha256=digest_before))
+    matches = [r for r in capture['review_receipts'] if r['name'] == prefix(payload)+identity+'.json']
+    need(len(matches) == 1, error)
+    entry = matches[0]
+    review = entry['value']
+    request, response = review['request'], review['response']
+    room = capture['room']
+    need(entry['sha256'] == native_digest(review) and entry['bytes'] == len(review_bytes(review))
+         and review['schema_version'] == 1 and review['kind'] == KIND
+         and review['operation'] == payload['operation'] and review['request_sha256'] == payload['request_sha256']
+         and review['payload_sha256'] == native_digest(payload) and review['context_sha256'] == native_digest(context)
+         and review['request_id'] == request['request_id'] == identity
+         and review['reply_sha256'] == request['reply_sha256'] == intent['initial_reply_sha256']
+         and review['phase'] == request['phase'] == 'ANALYSIS' and request.get('analysis_snapshot') is True
+         and review['conversation_id'] == request['conversation_id'] == 'neurobro:'+room['day']+':'+room['room_id']
+         and review['transcript_sha256'] == digest_before
+         and type(review['observed_at']) in (int,float)
+         and 0 < review['observed_at'] <= intent['material_send_check']['send_checked_at']
+         and context['symbol'] == payload['context']['symbol']
+         and request['market_context'] == convert_native_market_context(context, now=context['fetched_at']), error)
+    # Validate the sealed request at its own historical time. This grants no
+    # current freshness or authority to issue another request.
+    validate_request(request, now=review['observed_at'])
+    validate_result(response, request)
+    evidence = request['conversation_context']
+    old = evidence['turns']
+    need(response['reason'] == 'DIALOGUE_DECISION' and response['needs_followup'] is True
+         and response['decision']['action'] == 'CLARIFY'
+         and evidence['native_operation'] == payload['operation']
+         and evidence['native_request_sha256'] == payload['request_sha256']
+         and native_digest(old) == digest_before and len(old) == len(transcript), error)
+    uuid = re.compile('[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
+    live_ids = {row.get('id') for row in capture['rows'] if row['role'] == 'assistant'}
+    seen = set()
+    for index, (original, current) in enumerate(zip(old, transcript)):
+        if index % 2 == 0:
+            need(original == current and 'id' not in original, error)
+            continue
+        identifier = original['id']
+        need(type(identifier) is str and identifier not in seen
+             and dict(original, id=current['id']) == current, error)
+        seen.add(identifier)
+        if identifier != current['id']:
+            need(uuid.fullmatch(identifier) and uuid.fullmatch(current['id']) and identifier not in live_ids, error)
+
+
+def _sent_analysis_tail(capture, payload):
+    """Prove every pair since the pre-ask checkpoint, including followups.
+
+    DailyRoom.before_send changes state only. When the original ask exits
+    without checkpointing, the saved anchors still end *before* the initial
+    user, even though later turns have their own durable pre-click intents.
+    Never infer any intermediate row from an intent or a preview.
+    """
+    from .native_analysis_material import validate_prepared
+    from .native_chart_followup import validate_material_send_check
+    error = 'RECEIVED_ANALYSIS_SENT_CHAIN_UNVERIFIED'
+    rows, scope = capture['rows'], capture['operation_scope']
+    start = scope['initial_user']
+    users = list(range(start, len(rows), 2))
+    need(scope['user_rows'] == users and scope['reply_row'] == len(rows)-1
+         and not scope['unmatched_intents'] and not capture.get('manual_context_receipts')
+         and len(capture['file_tiles']) == len(users), error)
+    ids = [row.get('id') for row in rows if row.get('role') == 'assistant']
+    transcript = []
+    initial = [entry['value'] for entry in capture['prepared_materials']
+               if entry['value']['original_request_matches_material'] is True]
+    need(len(initial) == 1, error)
+    prepared = validate_prepared(initial[0], payload)
+    names = prepared['attachment_names']
+    need(len(names) == 2 and prepared['rendered_prompt_sha256'] == text_sha(rows[start]['text']), error)
+    original_charts = [{k:v for k,v in chart.items() if k != 'attachment_id'}
+                       for chart in prepared['chart_evidence']]
+    receipts = capture['receipt_files']
+    base = native_digest({key:payload[key] for key in ('operation','request_sha256')})
+    previous = None
+    review_context = payload['context']
+    used = set()
+    for number, index in enumerate(users):
+        user, answer = rows[index:index+2]
+        need(user.get('role') == 'user' and type(user.get('text')) is str and user['text']
+             and answer.get('role') == 'assistant' and answer.get('complete') is True
+             and type(answer.get('text')) is str and answer['text']
+             and type(answer.get('id')) is str and re.fullmatch('[A-Za-z0-9_.:-]{1,160}',answer['id'])
+             and ids.count(answer['id']) == 1, error)
+        if number:
+            key = base if number == 1 else base+'.'+str(number)
+            path = key+'.intent.json'
+            need(path in receipts, error)
+            used.add(path)
+            entry = receipts[path]
+            intent = entry['value']
+            need(entry['sha256'] == native_digest(intent)
+                 and intent.get('schema_version') == 1 and intent.get('kind') == 'NATIVE_200_CHART_FOLLOWUP'
+                 and type(intent.get('followup_sequence')) is int and intent['followup_sequence'] == number
+                 and intent['previous_followup_intent_sha256'] == previous
+                 and intent['original_payload_sha256'] == native_digest(payload)
+                 and intent['initial_context_sha256'] == native_digest(payload['context'])
+                 and intent['initial_prompt_sha256'] == prepared['rendered_prompt_sha256']
+                 and intent['initial_attachment_names'] == prepared['attachment_names']
+                 and intent['initial_chart_evidence'] == original_charts
+                 and intent['conversation_url_sha256'] == text_sha(capture['page_url'])
+                 and intent['initial_reply_sha256'] == text_sha(transcript[-1]['text'])
+                 and intent['followup_prompt_sha256'] == text_sha(user['text'])
+                 and intent['closed_candles_per_timeframe'] == 200 and intent['closed_candles_total'] == 400, error)
+            _sent_review_transcript(capture, payload, transcript, intent, review_context)
+            facts = validate_material_send_check(intent, now=None, check_freshness=False)
+            names = intent['followup_attachment_names']
+            charts = intent['followup_chart_evidence']
+            materials = [validate_prepared(e['value'],payload) for e in capture['prepared_materials']
+                         if e['value']['original_request_matches_material'] is False
+                         and e['value']['attachment_names'] == names
+                         and e['value']['context_sha256'] == intent['followup_context_sha256']
+                         and e['value']['chart_evidence'] == charts]
+            need(len(materials) == 1 and 'review_native_context' in materials[0]
+                 and facts['symbol'] == payload['context']['symbol'] and len(names) == 2
+                 and all(chart['source'] == 'BINANCE_USDM_FUTURES_WEBSITE_SCREENSHOT'
+                         and chart['timeframe'] == tf and re.fullmatch('[a-f0-9]{64}',chart['sha256'])
+                         and name == payload['marker']+'-'+tf+'-'+chart['sha256'][:12]+'.png'
+                         for chart, tf, name in zip(charts, ('15m','1h'), names)), error)
+            previous = entry['sha256']
+            complete = key+'.complete.json'
+            if complete in receipts:
+                used.add(complete)
+                response_id = 'dom-'+text_sha(capture['page_url']+'\n'+payload['marker']+'\n'+rows[-1]['text'])
+                expected = dict(intent, intent_sha256=previous, response_id=response_id,
+                                final_reply_sha256=text_sha(rows[-1]['text']))
+                need(receipts[complete]['value'] == expected and receipts[complete]['sha256'] == native_digest(expected), error)
+            review_context = materials[0]['review_native_context']
+        _sent_chart_tiles(capture, index, names)
+        # Match the original native projection only after decoding the actual
+        # images on this exact prompt. Do not alter the retained DOM rows.
+        transcript.extend((dict(user, attachments=names), answer))
+    need(used == set(receipts), error)
+
+
 def _seal_sent_room(actor, room, raw, payload, capture, snapshot, *, screening):
-    """Append one observed completed turn, never infer whether Send happened."""
+    """Append only observed, completed turns. Never infer a Send."""
     from .native_daily_room import canonical as room_canonical,retain_prefix_snapshot
     from .native_screening_recovery import _room_record
-    from .native_analysis_material import attachment_shape, validate_prepared
+    from .native_analysis_material import validate_prepared
     record=capture['room'];rows=capture['rows'];scope=capture['operation_scope']
     anchors=record['anchors'];offset=scope['latest_user'];cached=capture['rendered_prompt_receipt']
+    start=scope['initial_user']
+    # A missing checkpoint can span several pairs in one native ask. This
+    # path requires the full original prefix, never an inferred window.
+    uncheckpointed = (not screening and type(start) is int and type(offset) is int
+                      and len(anchors) == start < offset)
     alignment=_sent_window_alignment(room,capture)
     from .native_analysis_terminal import terminal_in_prefix
     verified_prefix_size = (type(anchors) is list and
@@ -606,7 +782,7 @@ def _seal_sent_room(actor, room, raw, payload, capture, snapshot, *, screening):
         and capture['room_witness']['same_loaded_room_verified'] is True
         and verified_prefix_size
         and all(type(anchor)is str and re.fullmatch('[a-f0-9]{64}',anchor)for anchor in anchors)
-        and type(offset)is int and offset>=0 and (len(anchors)in(offset,offset+2)or alignment is not None)
+        and type(offset)is int and offset>=0 and (len(anchors)in(offset,offset+2)or alignment is not None or uncheckpointed)
         and len(rows)==offset+2
         and rows[offset]['role']=='user' and rows[-1]['role']=='assistant' and rows[-1]['complete']is True
         and type(rows[-1].get('text'))is str and bool(rows[-1]['text'])
@@ -617,8 +793,8 @@ def _seal_sent_room(actor, room, raw, payload, capture, snapshot, *, screening):
     # before its final text settled. Preserve every earlier identity, including
     # that user; only this operation's last assistant may finish changing.
     prefix_count=offset+1 if len(anchors)==offset+2 and alignment is None else offset
+    if uncheckpointed:prefix_count=start
     prefix_authority=alignment['authority']if alignment is not None else _sent_prefix_authority(room,capture,snapshot,prefix_count)
-    start=scope['initial_user']
     need(cached['operation']==payload['operation'] and cached['payload_sha256']==native_digest(payload)
         and cached['rendered_sha256']==text_sha(cached['rendered_prompt'])==text_sha(rows[start]['text'])
         and analysis_prompt_bound(payload, cached['rendered_prompt'])
@@ -630,6 +806,8 @@ def _seal_sent_room(actor, room, raw, payload, capture, snapshot, *, screening):
     if screening:
         need(rows[offset].get('attachments',[])==[] and capture['file_tiles']==[],
             'RECEIVED_ANALYSIS_SENT_ROOM_UNVERIFIED')
+    elif uncheckpointed:
+        _sent_analysis_tail(capture,payload)
     else:
         materials=[]
         if offset==start:
@@ -648,21 +826,7 @@ def _seal_sent_room(actor, room, raw, payload, capture, snapshot, *, screening):
                     materials.append(value['followup_attachment_names'])
         need(len(materials)==1,'RECEIVED_ANALYSIS_SENT_MATERIAL_UNVERIFIED')
         names=materials[0]
-        need(attachment_shape(names),
-            'RECEIVED_ANALYSIS_SENT_MATERIAL_UNVERIFIED')
-        tiles=[tile for tile in capture['file_tiles'] if tile['row']==offset]
-        need(len(tiles)==1 and tiles[0]['prompt_sha256']==text_sha(rows[offset]['text']),
-            'RECEIVED_ANALYSIS_SENT_MATERIAL_UNVERIFIED')
-        tile=tiles[0]
-        witnesses=[group for group in tile['file_tile_witnesses'] if group['names']==names]
-        need(len(witnesses)==1 and len(witnesses[0]['witness'])==len(names)
-            and all(item.get('name')==name and item.get('ready')is True and item.get('matches')==1
-                for item,name in zip(witnesses[0]['witness'],names))
-            and len(tile['images'])==2 and {image['alt']for image in tile['images']}==set(names[:2])
-            and all(image['visible']is True and image['decoded'].get('complete')is True
-                and type(image['decoded'].get('width'))is int and image['decoded']['width']>0
-                and type(image['decoded'].get('height'))is int and image['decoded']['height']>0
-                for image in tile['images']),'RECEIVED_ANALYSIS_SENT_MATERIAL_UNVERIFIED')
+        _sent_chart_tiles(capture,offset,names)
     bound_rows=rows if alignment is None else alignment['rows']
     updated=room.wall_clock();bound_anchors=room_canonical(identities(bound_rows))
     capture['room_recovery']=dict(kind='NATIVE_SENT_ROOM_COMPLETION_SEAL_V1',state='PREPARED',
@@ -685,6 +849,13 @@ def _seal_sent_room(actor, room, raw, payload, capture, snapshot, *, screening):
             need(capture['status']=='CONNECTED','RECEIVED_ANALYSIS_BROWSER_NOT_READY')
             need(raw.page.url==record['url'] and room.full_turns()==rows,
                 'RECEIVED_ANALYSIS_MESSAGE_SNAPSHOT_CHANGED')
+            if uncheckpointed:
+                from .native_analysis_material import read_prepared
+                from .native_analysis_receipt import read_reviews
+                need(_receipts(room.store.root,payload)==capture['receipt_files']
+                     and read_prepared(room.store.root,payload)==capture['prepared_materials']
+                     and read_reviews(room.store.root,payload)==capture['review_receipts'],
+                     'RECEIVED_ANALYSIS_SENT_CHAIN_CHANGED')
             changed=db.execute('UPDATE daily_rooms SET state=\'BOUND\',anchors=?,updated_at=? '
                 'WHERE day=? AND room_id=? AND state=\'SENT\' AND url IS ? AND anchors=? AND binding=? AND updated_at=?',
                 (bound_anchors,updated,snapshot['day'],snapshot['room_id'],snapshot['url'],snapshot['anchors'],
