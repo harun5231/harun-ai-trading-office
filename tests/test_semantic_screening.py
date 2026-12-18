@@ -39,6 +39,28 @@ def bound(reply,symbols,*,count=2):
  return payload,request,receipt(request,symbols),turns
 
 class SemanticScreeningTests(unittest.TestCase):
+ def test_explicit_screening_and_sealed_mini_agree_before_entry_only_caveat(self):
+  symbols=['AVAXUSDT','SOLUSDT']
+  shortlist='Keputusan final\nCOIN: SOLUSDT, AVAXUSDT'
+  final='\n{"SYMBOLS":["SOLUSDT","AVAXUSDT"]}'
+  for note in ('Catatan entry: hanya jika ada konfirmasi breakout.',
+   'Entry: tunggu jika volume meningkat'):
+   reply=shortlist+'\n'+note+final
+   with self.subTest(note=note):
+    self.assertEqual(screening_interpretation(reply,*bound(reply,symbols)),{'symbols':symbols})
+    with self.assertRaisesRegex(ReplyIncomplete,'SCREENING_AMBIGUOUS'):
+     parse_screening_reply(reply)
+  for prefix in (shortlist+'\nPilihan: hanya jika breakout.',
+   shortlist+'\nEntry: jika breakout, pilih BTCUSDT.',
+   shortlist+'\nEntry: jika breakout atau ganti coin.',
+   'SOLUSDT dan AVAXUSDT hanya pembanding.\nEntry: jika breakout.',
+   'Keputusan final\nCOIN: BTCUSDT, ETHUSDT\nEntry: jika breakout.',
+   shortlist+'\nLONG jika breakout.\nEntry: jika breakout.',
+   shortlist+'\nChart 15M belum terbaca.\nEntry: jika breakout.'):
+   reply=prefix+final
+   with self.subTest(prefix=prefix),self.assertRaises(ReplyIncomplete):
+    screening_interpretation(reply,*bound(reply,symbols))
+
  def test_entry_caution_preserves_an_agreed_shortlist_without_weakening_material_checks(self):
   from agent.neurobro_reply import parse_analysis_reply
   sentence = ('Data yang ada belum cukup untuk menyebut salah satunya punya peluang profit tinggi '
