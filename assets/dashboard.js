@@ -403,14 +403,17 @@
   function paintStats() {
     const account = accountCurrent() ? snapshot.account : null;
     const reports = reportsCurrent() ? snapshot.reports : null;
-    const values = [number(account?.usdt_wallet_balance), number(reports?.pnl_today_usdt), number(reports?.trades_today, 0), number(account?.active_positions, 0)];
-    document.querySelectorAll('.stats .stat b').forEach((node, index) => { node.textContent = values[index]; });
+    const nodes = document.querySelectorAll('.stats .stat b');
+    const values = [number(account?.usdt_wallet_balance), number(reports?.pnl_today_usdt),
+      ...(nodes.length === 4 ? [number(reports?.trades_today, 0)] : []), number(account?.active_positions, 0)];
+    nodes.forEach((node, index) => { if (node.textContent !== values[index]) node.textContent = values[index]; });
     document.querySelectorAll('.stats .stat b')[1]?.classList.toggle('positive', reports?.pnl_today_usdt !== null && reports?.pnl_today_usdt !== undefined && Number(reports.pnl_today_usdt) >= 0);
     const pnlLabel = document.querySelectorAll('.stats .stat span')[1];
     if (pnlLabel) pnlLabel.textContent = reports?.complete === false ? 'PNL Hari Ini *' : 'PNL Hari Ini';
     const pnlValue = document.querySelectorAll('.stats .stat b')[1];
     if (pnlValue) pnlValue.title = reports?.complete === false ? 'Data Binance parsial; rincian posisi ditutup tersedia pada Kalender PNL.' : '';
-    document.querySelector('.brand small').textContent = !origin ? '● WORKER BELUM TERHUBUNG' : !online ? '● WORKER TIDAK TERJANGKAU' : !account ? '● AKUN BINANCE BELUM TERSEDIA' : '● BINANCE FUTURES · '+(snapshot.robot.robot_on ? 'ROBOT ON' : 'ROBOT OFF');
+    const workerLabel = document.querySelector('.brand small');
+    if (workerLabel) workerLabel.textContent = !origin ? '● WORKER BELUM TERHUBUNG' : !online ? '● WORKER TIDAK TERJANGKAU' : !account ? '● AKUN BINANCE BELUM TERSEDIA' : '● BINANCE FUTURES · '+(snapshot.robot.robot_on ? 'ROBOT ON' : 'ROBOT OFF');
     const robotMenu = document.getElementById('robotMenu');
     robotMenu.dataset.robotOn = snapshot ? String(snapshot.robot.robot_on) : '';
     robotMenu.dataset.status = online ? snapshot?.robot.bot_status ?? 'WAITING' : 'OFFLINE';

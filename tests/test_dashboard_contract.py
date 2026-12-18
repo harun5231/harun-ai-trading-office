@@ -69,10 +69,10 @@ const statValues=()=>stats.children.map(stat=>stat.children[1].textContent);
 class DashboardContract(unittest.TestCase):
     def test_robot_calendar_and_neurobro_menus_and_one_dashboard_entry(self):
         parser = MenuParser(); parser.feed((ROOT / 'index.html').read_text())
-        self.assertEqual(parser.views, ['robot', 'calendar', 'neurobro', 'billing'])
+        self.assertEqual(parser.views, ['robot', 'calendar', 'neurobro'])
         scripts = [urlsplit(src).path for src in parser.scripts]
         self.assertEqual(scripts.count('assets/dashboard.js'), 1)
-        self.assertIn('assets/office3d/renderer.js', scripts)
+        self.assertIn('assets/terminal.mjs', scripts)
         self.assertNotIn('assets/workflow.js', scripts)
         self.assertNotIn('assets/neuroapi.js', scripts)
         self.assertFalse((ROOT / 'assets/workflow.js').exists())
