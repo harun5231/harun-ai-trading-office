@@ -11,10 +11,11 @@ class FinalUI(unittest.TestCase):
 
     def test_visible_branding_only_changes_title_header(self):
         html=(ROOT/'index.html').read_text()
-        self.assertIn('<title>TRADING OFFICE — 3D</title>',html)
-        self.assertIn('<strong>TRADING OFFICE</strong>',html)
+        self.assertIn('<title>Trading Terminal</title>',html)
+        self.assertNotIn('<strong>TRADING OFFICE</strong>',html)
         self.assertNotIn('HARUN TRADING OFFICE',html)
-        self.assertIn('assets/office3d/renderer.js',html)
+        self.assertIn('assets/terminal.mjs',html)
+        self.assertNotIn('Fill Hari Ini',html)
 
     def test_robot_order_policy_dto_and_real_unknown_order_status(self):
         self.dom(r"""
