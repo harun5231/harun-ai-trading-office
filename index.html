@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Trading Terminal</title>
 <link rel="stylesheet" href="assets/workflow.css?v=e2eedc89c974">
-<link rel="stylesheet" href="assets/terminal.css?v=1">
+<link rel="stylesheet" href="assets/terminal.css?v=2">
 </head>
 <body>
 <main class="terminal" aria-label="Dashboard trading">
@@ -26,10 +26,10 @@
       </div>
       <section class="terminal-roles" aria-labelledby="roleTitle">
         <h2 id="roleTitle">Aktivitas Office</h2>
-        <div class="terminal-role" data-role="agent"><strong>Agent</strong><small>Pemahaman balasan</small><span data-role-label>Belum diketahui</span></div>
-        <div class="terminal-role" data-role="neuro"><strong>Neurobro</strong><small>Analisis chart</small><span data-role-label>Belum diketahui</span></div>
-        <div class="terminal-role" data-role="risk"><strong>Risk Manager</strong><small>Validasi risiko</small><span data-role-label>Belum diketahui</span></div>
-        <div class="terminal-role" data-role="binance"><strong>Binance</strong><small>Eksekusi dan proteksi</small><span data-role-label>Belum diketahui</span></div>
+        <div class="terminal-role" data-role="agent"><i aria-hidden="true">◉</i><strong>Agent</strong><small>Pemahaman balasan</small><span data-role-label>Belum diketahui</span></div>
+        <div class="terminal-role" data-role="neuro"><i aria-hidden="true">◈</i><strong>Neurobro</strong><small>Analisis chart</small><span data-role-label>Belum diketahui</span></div>
+        <div class="terminal-role" data-role="risk"><i aria-hidden="true">◇</i><strong>Risk Manager</strong><small>Validasi risiko</small><span data-role-label>Belum diketahui</span></div>
+        <div class="terminal-role" data-role="binance"><i aria-hidden="true">ϟ</i><strong>Binance</strong><small>Eksekusi dan proteksi</small><span data-role-label>Belum diketahui</span></div>
       </section>
     </aside>
     <div class="terminal-stream">
@@ -38,9 +38,9 @@
         <p class="terminal-caption">TOP 50 › ANALISIS › VALIDASI › EKSEKUSI</p>
         <div class="terminal-ticker" id="terminalTicker" aria-label="Koin dari aktivitas terverifikasi"></div>
         <ol class="terminal-flow">
-          <li data-stage="top50"><span aria-hidden="true">01</span>Top 50</li>
-          <li data-stage="analysis"><span aria-hidden="true">02</span>Analisis</li>
-          <li data-stage="execution"><span aria-hidden="true">03</span>Eksekusi</li>
+          <li data-stage="top50"><span aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 17h16M7 14v-4m5 4V6m5 8V9" stroke-linecap="round"/></svg></span>Top 50</li>
+          <li data-stage="analysis"><span aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4m-10-8 2-2 2 2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>Analisis</li>
+          <li data-stage="execution"><span aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m13 3-7 11h5l-1 7 8-12h-6z" stroke-linejoin="round"/></svg></span>Eksekusi</li>
         </ol>
         <dl class="terminal-summary">
           <div><dt>Koin Aktif</dt><dd id="terminalCoin">—</dd></div>
@@ -48,7 +48,7 @@
           <div><dt>Fase</dt><dd id="terminalPhase">Belum diketahui</dd></div>
         </dl>
       </section>
-      <div class="terminal-pair">
+      <div class="terminal-pair terminal-readouts">
         <section class="terminal-panel">
           <h2>Analisis Terakhir</h2>
           <dl class="terminal-details">
@@ -57,6 +57,11 @@
             <div><dt>Lampiran 15M / 1H</dt><dd id="terminalCharts">—</dd></div>
           </dl>
         </section>
+      <section class="terminal-panel terminal-log">
+        <h2>Riwayat Aktivitas</h2>
+        <ol class="terminal-history" id="terminalHistory"><li>Belum ada aktivitas terverifikasi.</li></ol>
+      </section>
+      </div>
         <section class="terminal-panel">
           <h2>Status Robot</h2>
           <dl class="terminal-details">
@@ -65,15 +70,10 @@
             <div><dt>Proteksi SL / TP</dt><dd id="terminalProtection">—</dd></div>
           </dl>
         </section>
-      </div>
       <section class="terminal-panel">
         <h2>Ranking Top 50</h2>
         <table><thead><tr><th scope="col">Rank</th><th scope="col">Simbol</th><th scope="col">Status</th></tr></thead>
         <tbody id="terminalRanking"><tr><td colspan="3">Ranking belum tersedia di status worker.</td></tr></tbody></table>
-      </section>
-      <section class="terminal-panel">
-        <h2>Riwayat Aktivitas</h2>
-        <ol class="terminal-history" id="terminalHistory"><li>Belum ada aktivitas terverifikasi.</li></ol>
       </section>
     </div>
   </div>
