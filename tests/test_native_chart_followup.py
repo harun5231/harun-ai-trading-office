@@ -273,6 +273,70 @@ class CaptureProvenanceTests(unittest.TestCase):
                 archive_root=str(self.copy_root), now=NOW, gate=gate)
 
 
+class FollowupProofRetryTests(unittest.TestCase):
+    def setUp(self):
+        self.chart = followup.ActorCharts.__new__(followup.ActorCharts)
+        self.chart.actor = SimpleNamespace(_chart_cleanup_failed=False)
+        self.chart.clock = lambda: 100.0
+        self.payload = {'context': {'symbol': 'DYDXUSDT'}}
+
+    def call(self, deadline=400.0, dispatch=lambda: True):
+        return self.chart(payload=self.payload, deadline=deadline, dispatch_check=dispatch)
+
+    def test_proof_can_use_its_own_reserve_but_not_outlive_dispatch(self):
+        original = followup.canonical(self.payload)
+        def check(now, allowed=True, payload=None):
+            return followup.gate_followup_proof(self.payload if payload is None else payload,
+                original, deadline=170.0, proof_deadline=155.0,
+                clock=lambda: now, dispatch_check=lambda: allowed)
+        self.assertIs(check(148.0), True)
+        with self.assertRaises(followup.FollowupProofBudgetExpired):
+            check(155.0)
+        for supplied in [(155.0, False, None), (170.0, True, None),
+                         (148.0, True, {'context': {'symbol': 'OTHERUSDT'}})]:
+            with self.subTest(supplied=supplied):
+                with self.assertRaises(followup.FollowupUnavailable) as failure:
+                    check(*supplied)
+                self.assertNotIsInstance(failure.exception, followup.FollowupProofBudgetExpired)
+
+    def test_local_proof_timeout_recollects_once_in_same_operation(self):
+        timeout = followup.FollowupProofBudgetExpired()
+        result = object()
+        dispatch = lambda: True
+        with patch.object(self.chart, '_capture_once', side_effect=[timeout, result]) as capture:
+            self.assertIs(self.call(dispatch=dispatch), result)
+        self.assertEqual(capture.call_count, 2)
+        for call in capture.call_args_list:
+            self.assertIs(call.kwargs['payload'], self.payload)
+            self.assertIs(call.kwargs['dispatch_check'], dispatch)
+            self.assertEqual(call.kwargs['deadline'], 400.0)
+
+    def test_second_timeout_is_not_replayed(self):
+        with patch.object(self.chart, '_capture_once',
+                          side_effect=followup.FollowupProofBudgetExpired) as capture:
+            with self.assertRaises(followup.FollowupProofBudgetExpired):
+                self.call()
+        self.assertEqual(capture.call_count, 2)
+
+    def test_invalid_proof_is_never_retried(self):
+        with patch.object(self.chart, '_capture_once',
+                          side_effect=followup.FollowupUnavailable) as capture:
+            with self.assertRaises(followup.FollowupUnavailable):
+                self.call()
+        capture.assert_called_once()
+
+    def test_expired_or_disabled_dispatch_or_cleanup_failure_refuses_retry(self):
+        for remaining, allowed, dirty in [(85.0, True, False), (150.0, False, False),
+                                          (150.0, True, True)]:
+            with self.subTest(remaining=remaining, allowed=allowed, dirty=dirty):
+                self.chart.actor._chart_cleanup_failed = dirty
+                with patch.object(self.chart, '_capture_once',
+                                  side_effect=followup.FollowupProofBudgetExpired) as capture:
+                    with self.assertRaises(followup.FollowupProofBudgetExpired):
+                        self.call(deadline=100.0+remaining, dispatch=lambda: allowed)
+                capture.assert_called_once()
+
+
 class ReceiptStoreTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(); self.addCleanup(self.folder.cleanup)

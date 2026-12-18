@@ -770,6 +770,30 @@ class NativeFreshFollowupTests(unittest.TestCase):
    self.assertEqual(self.bridge.clicks,1);self.assertEqual(self.bridge.uploads,[])
    self.assertEqual(self.bridge.composer.input_value(),'')
 
+ def test_failed_chart_capture_records_bound_reply_without_followup_intent_or_send(self):
+  from agent.native_chart_followup import FollowupUnavailable
+  from agent.native_turn_batch import retain_return_failure
+  self.harness()
+  self.refresh.side_effect=FollowupUnavailable('NATIVE_200_FOLLOWUP_UNVERIFIED')
+  with tempfile.TemporaryDirectory() as root:
+   def save(_root,payload,state,clock,deadline,error):
+    retain_return_failure(root,payload,state,clock,deadline,error)
+   with patch('agent.native_turn_batch.retain_return_failure',side_effect=save):
+    with self.assertRaises(OutcomeUnknown):self.ask()
+   path,=Path(root).glob('native-return-failure-*.json')
+   record=json.loads(path.read_text())
+  self.assertEqual(self.bridge.clicks,1)
+  self.assertEqual(self.bridge.uploads,[])
+  self.receipt.assert_not_called()
+  self.assertEqual(record['followup_intent_sha256'],[])
+  self.assertEqual(record['followup_capture_failure']['stage'],'CHART_CAPTURE_BEFORE_FOLLOWUP_INTENT')
+  self.assertEqual(record['followup_capture_failure']['assistant_sha256'],
+   hashlib.sha256(self.bridge.messages[-1]['text'].encode()).hexdigest())
+  self.assertEqual(record['followup_capture_failure']['turn_count'],1)
+  self.assertIs(record['followup_capture_failure']['authorizes_replay'],False)
+  self.assertEqual(len(record['followup_capture_failure']['transcript_sha256']),64)
+  self.assertNotIn(self.bridge.messages[-1]['text'],json.dumps(record))
+
  def test_false_or_failed_durable_intent_never_sends_followup(self):
   for failure in (False,OSError('private path must not escape')):
    self.harness(receipt_result=False)
