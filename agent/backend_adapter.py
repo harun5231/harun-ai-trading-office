@@ -121,7 +121,7 @@ class ExistingBackendAdapter:
         expected_ref = hashlib.sha256(order["order_id"].encode("utf-8")).hexdigest()
         expected_prefix = "PENDING_REVIEW symbol=" + order["symbol"] + "\norder_ref: " + expected_ref + "\n"
         expected_request = expected_prefix + (
-            f"Evaluasi LIMIT {order['symbol']} yang belum terisi penuh selama 5 jam. "
+            f"Evaluasi LIMIT {order['symbol']} yang belum terisi penuh setelah 2 jam. "
             "Berdasarkan chart dan data terbaru, Neurobro pilih TAHAN atau BATALKAN sisa pending. "
             "Jangan ubah posisi yang telah terisi. Jawab keputusan eksplisit dan alasan singkat.")
         if (not isinstance(receipt, dict) or receipt.get("verified") is not True

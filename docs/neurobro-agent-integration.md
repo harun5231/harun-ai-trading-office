@@ -42,8 +42,8 @@ executor is installed, and LIVE capability is not disabled.
   handoff when the Neurobro setup is complete. Quantity uses actual commission
   evidence and the existing fee/slippage risk model, normally 5 USDT from the
   backend setting. Cross 75x, lot/tick, margin and net 2R checks stay deterministic.
-- Owned LIMIT entries are reviewed after five hours using fresh market evidence.
-  TAHAN schedules another five-hour review. BATALKAN requires an independent, completed and fresh browser receipt bound
+- Owned LIMIT entries are reviewed after two hours using fresh market evidence.
+  TAHAN schedules another review two hours after the decision. BATALKAN requires an independent, completed and fresh browser receipt bound
   to the exact pending-order reference and explicit decision, plus a fresh
   revision and partial-fill check at the existing backend before cancelling
   only the remainder; it cannot close an already filled or manual position.

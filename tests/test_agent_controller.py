@@ -360,8 +360,8 @@ class ControllerTests(unittest.TestCase):
         self.bridge.account = replace(self.bridge.account, robot_on=False)
         self.assertEqual(controller.tick().state, "PAUSED")
 
-    def test_pending_hold_rechecks_after_another_five_hours(self):
-        self.bridge.account = replace(self.bridge.account, pending=(PendingOrder("old", "BTCUSDT", time.time() - 19000,
+    def test_pending_hold_rechecks_after_another_two_hours(self):
+        self.bridge.account = replace(self.bridge.account, pending=(PendingOrder("old", "BTCUSDT", time.time() - 7201,
             Decimal("1"), Decimal("0.4"), "r1"),))
         controller = self.controller(("TAHAN",), (DialogueDecision("TAHAN"),))
         controller.tick()

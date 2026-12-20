@@ -152,7 +152,7 @@ class BrowserRPCTests(unittest.TestCase):
         self.browser.reply_text = "BATALKAN"
         order_ref = hashlib.sha256(b"owned-order-1").hexdigest()
         prompt = (f"PENDING_REVIEW symbol=BTCUSDT\norder_ref: {order_ref}\n"
-                  "Evaluasi LIMIT BTCUSDT yang belum terisi penuh selama 5 jam. "
+                  "Evaluasi LIMIT BTCUSDT yang belum terisi penuh setelah 2 jam. "
                   "Berdasarkan chart dan data terbaru, Neurobro pilih TAHAN atau BATALKAN sisa pending. "
                   "Jangan ubah posisi yang telah terisi. Jawab keputusan eksplisit dan alasan singkat.")
         payload = self.payload(hashlib.sha256(b"request-one").hexdigest())
