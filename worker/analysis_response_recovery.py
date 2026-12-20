@@ -668,7 +668,7 @@ def _analysis_absence(envelope,payload,created,now):
 
 
 def _analysis_posted_timeout(ended,payload,created,observed):
-    from .screening_response_recovery import ENDED_RETURN_KIND,ENDED_RETURN_SOURCES,TOP50_OPEN_ENDED_RETURN_HOOK,OFFICE_LIVE_ENDED_RETURN_HOOK
+    from .screening_response_recovery import ENDED_RETURN_KIND,ENDED_RETURN_SOURCES,TOP50_OPEN_ENDED_RETURN_HOOK,OFFICE_LIVE_ENDED_RETURN_HOOK,GROUNDED_ENDED_RETURN_HOOK
     value=_entry(ended)
     need(ended.get('kind')==ENDED_RETURN_KIND
         and ended.get('name')=='native-return-failure-'+payload['request_sha256']+'.json'
@@ -692,7 +692,8 @@ def _analysis_posted_timeout(ended,payload,created,observed):
     # The delegated answer deadline can expire just before the DOM polling
     # deadline. Display observations shift these lines. Never mix versions.
     lines={TOP50_OPEN_ENDED_RETURN_HOOK:(1227,1091,340),
-           OFFICE_LIVE_ENDED_RETURN_HOOK:(1243,1103,348)}.get(ended['hook_source_sha256'])
+           OFFICE_LIVE_ENDED_RETURN_HOOK:(1243,1103,348),
+           GROUNDED_ENDED_RETURN_HOOK:(1259,1119,364)}.get(ended['hook_source_sha256'])
     delegated=(lines is not None
         and outer['frames']==[dict(file=hook,function='_ask',line=lines[0]),dict(file=dom,function='ask',line=544)]
         and inner['frames']==[dict(file=dom,function='ask',line=522),
