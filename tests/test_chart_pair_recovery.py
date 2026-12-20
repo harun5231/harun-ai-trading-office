@@ -103,9 +103,11 @@ class EntryConditionTests(unittest.TestCase):
             case.setUp()
             reply = json.dumps(case.answer)
             result = case.ask('ENTRY: $65000.25 setelah ada konfirmasi rejection.\n' + reply,
-                              reply, '')
+                              'Konfirmasi rejection sudah terpenuhi.\n' + reply, '')
         self.assertEqual(result.bridge.clicks, 2)
         followup = result.bridge.messages[2]['text']
-        self.assertIn('syarat konfirmasi ENTRY', followup)
+        self.assertIn('syarat konfirmasi ENTRY terkait rejection', followup)
+        self.assertTrue(followup.startswith('Bagaimana '))
+        self.assertNotRegex(followup, r'(?i)\b(?:apakah|atau|LONG|SHORT|HOLD)\b')
         self.assertNotIn('CSV', followup)
         self.assertTrue(followup.endswith(FINAL_JSON_REQUEST_ENDING))

@@ -294,12 +294,13 @@ def _approval(proof,payload,context_sha,output,*,require_mini=False,sealed_final
             and (bool(question.strip()) if action=='CLARIFY' else question==''))
         if action=='CLARIFY':
             if review_top50:
-                from agent.neurobro_reply import (confirmed_readable_market_hold,
-                    generic_attachment_question)
+                from agent.neurobro_reply import (confirmed_readable_market_hold, advisory_analysis,
+                    author_market_hold, generic_attachment_question)
                 from agent.ranked_market_hold import answered_limit_hold
                 symbol=payload['context']['symbol']
                 return (output['side']=='HOLD' and (
-                    generic_attachment_question(question) and confirmed_readable_market_hold(final['text'],symbol)
+                    advisory_analysis(payload) and author_market_hold(final['text'],symbol,readable_hold_caveats=True)
+                    or generic_attachment_question(question) and confirmed_readable_market_hold(final['text'],symbol)
                     or answered_limit_hold(proof['rows'],symbol,question)))
             # Mirror the existing native hook's clear_market_hold policy. The
             # actual Mini CLARIFY action/question remain immutable; a present
@@ -324,7 +325,7 @@ def _approval(proof,payload,context_sha,output,*,require_mini=False,sealed_final
 
 def validate_observation(provider,envelope,payload,created,*,now,retained=False,repair=False,
         require_approval=False,require_mini=False,sealed_final=False):
-    from agent.neurobro_reply import parse_reply_for_payload, ReplyIncomplete, analysis_input_unreadable
+    from agent.neurobro_reply import parse_reviewed_analysis, ReplyIncomplete, analysis_input_unreadable
     need(type(envelope) is dict and envelope.get('kind')==KIND and envelope.get('operation_completed') is False
         and envelope.get('operation')==payload['operation'] and envelope.get('request_sha256')==payload['request_sha256'])
     proof=envelope.get('observation');raw=wire(proof)
@@ -391,7 +392,7 @@ def validate_observation(provider,envelope,payload,created,*,now,retained=False,
     if not technical:
         # The shared browser projection emits JSON numbers. Re-enter the same
         # Decimal boundary as native HTTP before strict setup validation.
-        try:output=json.loads(wire(parse_reply_for_payload(rows[-1]['text'],payload)),parse_float=D)
+        try:output=json.loads(wire(parse_reviewed_analysis(rows,payload)),parse_float=D)
         except ReplyIncomplete as error:reason=str(error)
     if repair:
         # This is permission to continue the SAME conversation, never a market

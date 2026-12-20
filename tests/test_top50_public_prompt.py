@@ -118,7 +118,8 @@ class PublicRankedPromptTests(unittest.TestCase):
             self.assertTrue(followup.endswith(FINAL_JSON_REQUEST_ENDING))
             self.assertIn('Lampiran: chart asli 1H/15M.', followup)
             self.assertNotIn('CSV', followup.upper())
-            self.assertIn('"COIN":"OUSDT","ARAH":"LONG/SHORT","ENTRY":"harga","SL":"harga"', followup)
+            self.assertIn('COIN ("OUSDT"), ARAH, ENTRY, SL', followup)
+            self.assertNotRegex(followup, r'(?i)\b(?:LONG|SHORT|HOLD)\b')
             self.assertNotRegex(followup, r'(?i)Acuan|HARUN_|1:2|Risk Manager|RISK REWARD')
             for extra in ('Acuan percakapan: 123', 'HARUN_123', 'RR 1:2'):
                 with self.assertRaises(ValueError):

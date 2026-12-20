@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 
 from .native_file_upload import NativeDataFileDelivery, enabled as data_file_mode
 from .native_data_files import chart_only_question, final_json_prompt
-from .neurobro_reply import (ReplyIncomplete, parse_reply_for_payload,
+from .neurobro_reply import (ReplyIncomplete, parse_reply_for_payload, parse_reviewed_analysis,
                             screening_interpretation, author_market_hold, screening_excluded_followup,
                             screening_clarification_question, confirmed_readable_market_hold,
                             generic_attachment_question)
@@ -57,6 +57,36 @@ def _entry_sl_question(question):
     # Replayed drafts remain immutable. A target-only clarification cannot
     # authorize a setup or impose a ratio on the analyst.
     return _ENTRY_SL_REVIEW if _TARGET_QUESTION.search(question) else question
+
+
+def _open_analysis_question(draft, answer, error, complete):
+    """Use an open question about the author's actual unresolved point.
+
+    Never convert a questionable CLARIFY into approval. A draft featuring
+    choices or a new trigger is not evidence that such a trigger exists.
+    """
+    if error == 'NEUROBRO_INPUT_UNREADABLE':
+        return 'Gunakan hanya chart 1H dan 15M. Bagian mana yang belum bisa kamu baca pada chart tersebut?'
+    topic = (r'\b(?:retest|breakout|reclaim|rejection|penolakan|konfirmasi|penutupan|candle|volume|wick|sapuan|'
+             r'swing high|swing low|divergensi|RSI|EMA|VWAP|ATR|15M|1H)\b')
+    if (re.fullmatch(r'(?:apa|bagaimana|mengapa|berapa|di mana|mana|kapan|seperti apa)\b[^?!\n\r]+\?', draft, re.I)
+            and not re.search(r'\b(?:atau|apakah|hold|long|short|pilih|sebaiknya|harus|wajib|pastikan|konfirmasikan)\b',
+                              draft, re.I)
+            and not _TARGET_QUESTION.search(draft)
+            and all(word.casefold() in answer.casefold() for word in re.findall(topic, draft, re.I))
+            and (error != 'NEUROBRO_SETUP_CONDITIONAL' or re.search(topic, draft, re.I))):
+        return draft
+    if error == 'NEUROBRO_SETUP_CONDITIONAL':
+        trigger = re.search(r'\b(?:rejection|penolakan|reclaim|breakout|penutupan candle|retest|candle)\b', answer, re.I)
+        detail = ' terkait ' + trigger.group() if trigger else ''
+        return f'Bagaimana status syarat konfirmasi ENTRY{detail} yang kamu sebutkan?'
+    if complete:
+        # An invalid request to reopen a complete answer may not become a
+        # new Send or authorize a directional setup without Mini approval.
+        raise ReplyIncomplete('NEUROBRO_CLARIFICATION_NO_PROGRESS')
+    if re.search(r'\b(?:sl|stop loss|invalidasi)\b', answer, re.I):
+        return 'Bagaimana letak invalidasi pada struktur yang kamu jelaskan?'
+    return 'Bagaimana keputusan akhir untuk analisis yang kamu jelaskan tadi?'
 
 
 def _same_text(left, right):
@@ -847,7 +877,8 @@ class DelegatedDOMBridge:
             natural_parsed = False
             screening_question = None
             try:
-                output = parse_reply_for_payload(answer, payload)
+                output = (parse_reviewed_analysis(observed_turns, payload)
+                          if advisory and phase == 'ANALYSIS' else parse_reply_for_payload(answer, payload))
                 natural_parsed = True
             except (ReplyIncomplete, KeyError) as error:
                 parse_error = str(error)
@@ -935,12 +966,10 @@ class DelegatedDOMBridge:
                     if parse_error == 'NEUROBRO_INPUT_UNREADABLE' else
                     'Ringkas COIN dan keputusan TAHAN/BATALKAN untuk order ini.'
                     if phase == 'PENDING_REVIEW' else FINAL_SETUP_JSON_REQUEST)
-                if review_top50 and entry_sl and phase == 'ANALYSIS' and parse_error == 'NEUROBRO_SETUP_CONDITIONAL':
+                if entry_sl and not advisory and phase == 'ANALYSIS' and parse_error == 'NEUROBRO_SETUP_CONDITIONAL':
                     # A valid JSON price does not establish whether a condition
                     # has been met. Keep Neurobro in charge of the decision.
-                    required_question = (
-                        'Apakah syarat konfirmasi ENTRY yang kamu sebutkan sudah terpenuhi sehingga '
-                        'LIMIT ENTRY berlaku sekarang, atau keputusanmu saat ini HOLD?')
+                    required_question = 'Bagaimana status syarat konfirmasi ENTRY yang kamu sebutkan?'
                 if (review_top50 and phase == 'ANALYSIS' and parse_error == 'NEUROBRO_INPUT_UNREADABLE'
                         and re.search(r'\b(?:tidak|belum)\s+ada\s+data\s+lampiran\s+yang\s+tervalidasi\b',
                                       answer, re.I)
@@ -956,8 +985,9 @@ class DelegatedDOMBridge:
             if (review_top50 and phase == 'ANALYSIS' and natural_parsed and complete
                     and parse_error is None and output.get('side') == 'HOLD' and action == 'CLARIFY'):
                 from .ranked_market_hold import answered_limit_hold
-                clear_market_hold = clear_market_hold or answered_limit_hold(
-                    observed_turns, expected_symbol, response['decision']['question'])
+                clear_market_hold = (clear_market_hold or advisory and author_market_hold(
+                    answer, expected_symbol, readable_hold_caveats=True) or answered_limit_hold(
+                        observed_turns, expected_symbol, response['decision']['question']))
             # A clear author market HOLD ends this coin's analysis. Keep the
             # actual Mini CLARIFY receipt intact; future setup/size questions
             # cannot turn Neurobro's present no-entry decision into a debate.
@@ -1006,7 +1036,13 @@ class DelegatedDOMBridge:
                 question = final_json_prompt(payload, question)
             if phase in ('ANALYSIS', 'PENDING_REVIEW'):
                 question = chart_only_question(question)
-            if entry_sl and phase == 'ANALYSIS':
+            if advisory and phase == 'ANALYSIS':
+                # A new chart or a different wording cannot reopen a question
+                # already posted for this operation, including after restart.
+                if any('?' in turn['text'].split('\n', 1)[0] for turn in observed_turns[2::2]):
+                    raise ReplyIncomplete('NEUROBRO_CLARIFICATION_NO_PROGRESS')
+                question = _open_analysis_question(question, answer, parse_error, complete)
+            elif entry_sl and phase == 'ANALYSIS':
                 question = _entry_sl_question(question)
             if (review_top50 and generic_attachment_question(question)
                     and any(generic_attachment_question(row.get('text')) for row in observed_turns[2::2])):

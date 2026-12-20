@@ -38,7 +38,7 @@ def observe(child, path, *, timeout=15):
     else:
         raise AssertionError('DIALOGUE_LIVENESS_UNVERIFIED')
     assert value['runtime_implemented'] is True
-    assert value['model']=='gpt-6.1-terra'
+    assert value['model']=='gpt-5.4-mini'
     assert value['uid']==10002
     assert value['state']=='BLOCKED' and value['model_key_state']=='MISSING'
     assert value['dialogue_ready'] is False and value['integration_verified'] is False
@@ -72,10 +72,10 @@ def main():
     assert not Path('/app/worker/order_gateway.py').exists()
     assert not Path('/app/worker/robot.py').exists()
     assert not Path('/app/worker/api_service.py').exists()
-    assert hashlib.sha256(Path('/app/agent/dialogue_service.py').read_bytes()).hexdigest()=='74c3f4772de372299a71c0671a2f652e0cc02c7891fdd88b165f017d0e813a3e'
-    assert hashlib.sha256(Path('/app/agent/llm.py').read_bytes()).hexdigest()=='f9e20c5daf4ce83632eefd358b8acc8c31c0892aaa6b4413b8da5d1a4ad5a2bf'
+    assert hashlib.sha256(Path('/app/agent/dialogue_service.py').read_bytes()).hexdigest()=='148582f048b32e6d047fd99ae51a46ff75d0bfd65fdeca6d007b33049d59fba3'
+    assert hashlib.sha256(Path('/app/agent/llm.py').read_bytes()).hexdigest()=='58c60080d0a3b462c2f5535ed323021a8c83fdd90f7371d3e2952dd1d308483d'
     assert hashlib.sha256(Path('/app/agent/native_prompt_composition.py').read_bytes()).hexdigest()=='530b47fcead2e77211634be7bad28b54fb1d1e384decdd3171d5cf345e940bd3'
-    assert hashlib.sha256(Path('/app/agent/native_status_bridge.py').read_bytes()).hexdigest()=='4d4fccf23fede2d0b5f6bc8f42fb20056eb87ca7858e32c078af5a85f84e94b0'
+    assert hashlib.sha256(Path('/app/agent/native_status_bridge.py').read_bytes()).hexdigest()=='5af993e8e6400e0263cc4566b7d8d02ffa52169938501e18b76ae8a526f701ae'
     assert not list(Path('/app/agent').glob('hermes*.py')), 'MINI_IMAGE_MUST_NOT_INCLUDE_HERMES_BRIDGES'
     assert importlib.util.find_spec('hermes_cli') is None
     assert importlib.util.find_spec('run_agent') is None
@@ -92,7 +92,7 @@ def main():
         assert not missing_key.exists()
         config=root/'dialogue.json'
         config.write_text(json.dumps({'schema_version':2,'mode':'NATIVE_DELEGATED_DIALOGUE',
-            'model':'gpt-6.1-terra','socket_path':str(path),'data_directory':str(data),
+            'model':'gpt-5.4-mini','socket_path':str(path),'data_directory':str(data),
             'dialogue_token_file':str(token),'openai_key_file':str(missing_key)}))
         config.chmod(0o600)
         command=[sys.executable,'-m','agent.dialogue_service','--socket',str(path),
@@ -123,7 +123,7 @@ def main():
                 print(json.dumps({'status':'ISOLATED_DELEGATED_DIALOGUE_IMAGE_SMOKE_VERIFIED',
                     'uid':os.geteuid(),'socket_gid':10001,'socket_mode':'0660',
                     'runtime_mode':'NATIVE_DELEGATED_DIALOGUE','model_key_state':'MISSING',
-                    'model':'gpt-6.1-terra','hermes_runtime_inherited':False,
+                    'model':'gpt-5.4-mini','hermes_runtime_inherited':False,
                     'health_live_verified':True,'health_ready':False,'model_operations':0,
                     'model_or_chat_calls':0,'orders':0,'production_contact':False,
                     'daemon_sigterm_clean':True,'daemon_restart_verified':True,

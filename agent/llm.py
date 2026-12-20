@@ -1,4 +1,4 @@
-"""GPT-6.1 Terra dialogue control using the OpenAI Responses API.
+"""GPT-5.4 Mini dialogue control using the OpenAI Responses API.
 
 The model has no tools or trading authority. It may discuss sourced levels in
 Indonesian; executable fields are parsed separately from Neurobro itself.
@@ -151,12 +151,12 @@ ENTRY_SL_QUESTION_DESCRIPTION = (
     'Perhatikan swing high/low, likuiditas, volatilitas, wick dan false breakout. '
     'Jangan ungkap anggaran risiko pribadi atau meminta quantity/ukuran posisi.')
 REVIEW_QUESTION_DESCRIPTION = (
-    'Kosongkan question untuk HOLD atau COMPLETE. Untuk CLARIFY, ajukan satu pertanyaan singkat '
-    'berakhiran tanda tanya. Gunakan nada netral. Fokus hanya pada satu penghambat keputusan '
-    'yang belum dijawab dalam percakapan. Jangan mengusulkan atau menyalin angka harga. '
-    'Biarkan Neurobro menyebutkan ENTRY dan SL. Jangan meminta target atau rasio imbalan. '
-    'Jangan membuka kembali HOLD final. Jangan ungkap anggaran risiko pribadi '
-    'atau meminta quantity/ukuran posisi.')
+    'Kosongkan question untuk HOLD atau COMPLETE. Untuk CLARIFY, ajukan satu pertanyaan terbuka '
+    'yang singkat dan berakhiran tanda tanya. Rujuk langsung rincian dari jawaban terakhir '
+    'yang masih menghalangi keputusan. Jangan meminta konfirmasi ya/tidak, memberikan pilihan '
+    'jawaban, menambahkan syarat, atau mengarahkan keputusan. Jangan mengusulkan atau menyalin angka harga. '
+    'Jangan meminta target atau rasio imbalan. Jangan membuka kembali keputusan yang sudah jelas. '
+    'Jangan ungkap anggaran risiko pribadi atau meminta quantity/ukuran posisi.')
 COMPOSE_TASK_HEADER = '\nTugas percakapan dari workflow pemilik:\n'
 PAID_DIALOGUE_PHASES = frozenset({'SCREENING','ANALYSIS','PENDING_REVIEW',
     'COMPOSE_SCREENING','COMPOSE_ANALYSIS','COMPOSE_PENDING_REVIEW'})
@@ -309,7 +309,7 @@ def dialogue_schema(phase, reply, *, context=None):
                "ANALYSIS": ["CLARIFY", "HOLD", "COMPLETE"],
                "PENDING_REVIEW": ["CLARIFY", "HOLD", "TAHAN", "BATALKAN"],
                "POST_TRADE_EVALUATION": ["CLARIFY", "COMPLETE"]}[phase]
-    # Match validate_decision's author check before asking Terra. A wait
+    # Match validate_decision's author check before asking Mini. A wait
     # condition on a directional setup cannot supply an absent HOLD.
     if phase == "ANALYSIS" and context is not None and not re.search(r"\bHOLD\b", reply, re.I):
         actions = ["CLARIFY", "COMPLETE"]
@@ -461,7 +461,7 @@ def read_api_key(path):
 
 
 class OpenAIDialogue:
-    model = "gpt-6.1-terra"
+    model = "gpt-5.4-mini"
     endpoint = "https://api.openai.com/v1/responses"
     cooldown_key = 'dialogue-model-http-cooldown:v1'
 
@@ -562,7 +562,7 @@ class OpenAIDialogue:
         Memory.operation owns the single STARTED claim and the eventual cache.
         The public browser request, transcript and reply ID never change.
         """
-        if (phase not in ('ANALYSIS','COMPOSE_ANALYSIS') or self.model != 'gpt-6.1-terra'
+        if (phase not in ('ANALYSIS','COMPOSE_ANALYSIS') or self.model != 'gpt-5.4-mini'
                 or not re.fullmatch(r'delegated-model:[a-f0-9]{64}',root)
                 or not re.fullmatch('[a-f0-9]{64}',request_hash)):
             return root
@@ -663,7 +663,7 @@ class OpenAIDialogue:
         if value is None:
             return fallback
         if (type(value) is not dict or type(value.get('schema_version')) is not int
-                or value['schema_version'] != 1 or value.get('model') not in (self.model, 'gpt-5-mini')
+                or value['schema_version'] != 1 or value.get('model') not in (self.model, 'gpt-5-mini', 'gpt-6.1-terra')
                 or type(value.get('active')) is not bool
                 or value.get('reason') not in ('MODEL_INSUFFICIENT_QUOTA','MODEL_RATE_LIMITED')
                 or type(value.get('failures')) is not int or not 0 <= value['failures'] <= 16
@@ -1003,7 +1003,9 @@ class OpenAIDialogue:
             explicit_hold_allowed = 'HOLD' in schema['properties']['action']['enum']
             instructions += (
                 '\nKHUSUS ANALYSIS: baca seluruh penjelasan, riwayat pertanyaan untuk koin ini, '
-                'kedua chart, snapshot candle saat dikirim dan JSON terbaru. Simbol sudah ditentukan. '
+                'penilaian Neurobro atas kedua chart, snapshot candle saat dikirim dan JSON terbaru. '
+                'Periksa semua paragraf termasuk syarat yang hanya ada di narasi. Bedakan keputusan '
+                'yang aktif dari contoh, alternatif, dan kutipan lama. Simbol sudah ditentukan. '
                 'Hormati keputusan Neurobro. Jangan mengulang hal yang sudah dijawab atau memaksa transaksi. '
                 'Integrasi menambahkan permintaan JSON final sesuai fase. Jangan menulis ulang formatnya.\n'
                 'Jika masalah data sudah teratasi, gunakan jawaban terbaru tanpa meminta lampiran lagi. '
@@ -1022,17 +1024,20 @@ class OpenAIDialogue:
                 'sudah berlaku meski harga belum menyentuh ENTRY. Jangan mencari alternatif harga, '
                 'meminta konfirmasi ulang, alasan tambahan atau JSON yang sudah ada. '
                 'Jangan pilih COMPLETE untuk setup bersyarat atau jawaban yang bertentangan. '
-                'Bedakan menunggu harga menyentuh limit dari syarat baru seperti penutupan candle.\n'
+                'Jika Neurobro menyebut syarat tambahan, tunggu bukti pemenuhannya dari Neurobro '
+                'meski JSON sudah berisi harga. Periksa juga syarat pada balasan sebelumnya. '
+                'JSON yang hanya mengulang harga belum membuktikan syarat itu terpenuhi. '
+                'Jangan menambahkan syarat yang tidak disebut Neurobro.\n'
                 'Utamakan SL pada titik invalidasi struktur. Nilai swing high/low, volatilitas, '
                 'wick dan area sapuan likuiditas dari bukti yang tersedia. Jika ada bukti konkret '
-                'SL di area sapuan sebelum invalidasi, jangan pilih COMPLETE. Tanyakan secara netral '
-                'letak invalidasi pada struktur itu. Risiko wick secara umum, jarak SL saja atau '
-                'penjelasan singkat tidak cukup untuk menolak setup. Jangan menuntut jaminan, '
-                'mengusulkan harga, meminta SL digeser atau memperlebar SL secara sembarang.\n'
-                'Gunakan CLARIFY hanya jika jawaban akan mengubah validitas keputusan, misalnya '
-                'ENTRY atau SL hilang, syarat aktivasi belum jelas, atau ada konflik nyata. '
-                'Ajukan satu pertanyaan singkat dan netral tentang hal terpenting yang belum terjawab. '
-                'Jangan menggiring ke HOLD, meminta target atau mengutip angka harga.\n')
+                'SL di area sapuan sebelum invalidasi, jangan pilih COMPLETE. Risiko wick secara umum, '
+                'jarak SL saja atau penjelasan singkat tidak cukup untuk membuka diskusi lagi. '
+                'Jangan menuntut jaminan, mengusulkan harga, meminta SL digeser atau memperlebar SL secara sembarang.\n'
+                'Gunakan CLARIFY hanya jika ada satu hal penting yang belum terjawab dan menghalangi '
+                'validasi. Ajukan satu pertanyaan terbuka yang merujuk langsung pada bagian itu '
+                'dalam jawaban Neurobro. Pertahankan istilah yang dipakai Neurobro. Jangan membuka '
+                'ulang setup yang jelas, meminta jawaban ya/tidak, menyodorkan pilihan jawaban, '
+                'menggiring ke HOLD maupun entry, meminta target atau mengutip angka harga.\n')
             if _after_analysis_question(history):
                 instructions += (
                     'Kamu sudah bertanya pada analisis ini. Cocokkan jawaban dengan pertanyaan tadi. '
