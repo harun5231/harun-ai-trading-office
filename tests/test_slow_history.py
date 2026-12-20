@@ -101,3 +101,47 @@ class SlowHistoryTests(unittest.TestCase):
         self.assertNotIn('analysis_history_absence', result['observation'])
         self.assertEqual(self.case.f.row('api_requests')['state'], 'NEEDS_REVIEW')
         self.assertEqual((c.raw.clicks, c.raw.fresh_calls), (0, 0))
+
+    def singleton(self, label, row_id='historical-1'):
+        c = self.case.browser
+        c.room.history.rooms[18] = ('Archived room', [
+            dict(role='assistant', text='An earlier conversation', complete=True, id=row_id)])
+        menu = c.room.history.rows
+        def dated_menu():
+            choices = menu()
+            choices[18]['label'] = label
+            return choices
+        c.room.history.rows = dated_menu
+        return c
+
+    def test_dated_single_assistant_only_counts_as_foreign_after_second_visit(self):
+        c = self.singleton('31 Okt 2026')
+        final = self.search()
+        self.assertGreaterEqual(c.room.history.selected.count('Archived room'), 2)
+        self.assertEqual(final['observation']['analysis_history_absence']['stable_count'], 22)
+        self.assertGreaterEqual(final['row_count'], 2)
+        self.assertEqual(final['last_loaded_row_role'], 'assistant')
+        self.assertTrue(final['last_loaded_reply_complete'])
+        self.assertFalse(final['same_loaded_room_verified'])
+        self.assertEqual(final['observation']['rows'], [])
+        recovery._retire_unknown_analysis(self.case.f.provider, final, now=final['observation']['finished_at']+1)
+        self.case.rank.check_restart_after_noexec('UNKNOWN_NOEXEC')
+        self.assertEqual((c.raw.clicks, c.raw.fresh_calls), (0, 0))
+
+    def test_relative_date_does_not_prove_prior_conversation(self):
+        self.singleton('Kemarin')
+        self.assertNotIn('analysis_history_absence', self.search()['observation'])
+
+    def test_missing_id_does_not_count_as_earlier_conversation(self):
+        self.singleton('31 Okt 2026', '')
+        self.assertNotIn('analysis_history_absence', self.search()['observation'])
+
+    def test_changing_id_cannot_close_a_gap(self):
+        c = self.singleton('31 Okt 2026')
+        select = c.room.history.select
+        def changed(row, **kw):
+            if row['text'] == 'Archived room':
+                c.room.history.rooms[18][1][0]['id'] += 'x'
+            return select(row, **kw)
+        c.room.history.select = changed
+        self.assertNotIn('analysis_history_absence', self.search()['observation'])

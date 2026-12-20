@@ -808,7 +808,7 @@ class DailyRoom:
                     if ((target is None or target_state is None) and observed != before
                             and stable >= 3 and rows and rows[-1].get('complete') is True):
                         disposition = 'FOREIGN_STABLE'
-                        if first_search is not None and first_search.foreign(rows):
+                        if first_search is not None and first_search.foreign(rows, row):
                             return rows  # Evidence only, never a matched room.
                         break  # Loaded another historical room; inspect no reply there.
                     self.bridge.page.wait_for_timeout(poll_milliseconds)
