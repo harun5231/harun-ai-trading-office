@@ -413,6 +413,105 @@ class DailyRoomStore:
             os.close(directory)
 
 
+def _absence_snapshot(root, day):
+    from .native_screening_recovery import _room_record
+    from .native_received_analysis import native_digest
+
+    record = _room_record(root, day, allow_sent=True)
+    snapshot = record.pop('_journal_snapshot')
+    need(snapshot['state'] == 'SENT' and record['anchors'] == [])
+    return 'initial-analysis-absence-' + native_digest(snapshot) + '.json', record
+
+
+def _initial_absence(root, record, pointer):
+    """Read the immutable observation. A navigation hint cannot retire a Send."""
+    from .native_chart_followup import _directory, _private_file, pairs
+    from .native_received_analysis import MAX_CAPTURE, digest, text_sha
+    from .native_analysis_terminal import ended_initial_wait
+    from .native_received_screening import read_ended_return
+
+    old = {key: pointer[key] for key in ('operation', 'request_sha256')}
+    pin = pointer['capture_sha256']
+    need(re.fullmatch('[a-f0-9]{64}', pin) and re.fullmatch('[a-f0-9]{64}', old['request_sha256'])
+        and record['marker'] == 'HARUN_' + text_sha(old['operation'])[:32])
+    folder = _directory(root)
+    try:
+        name = 'received-analysis-observation-' + digest(old)[:16] + '-' + pin + '.json'
+        raw = _private_file(folder, name, MAX_CAPTURE)
+    finally:
+        os.close(folder)
+    need(hashlib.sha256(raw).hexdigest() == pin)
+    proof = json.loads(raw, object_pairs_hook=pairs)
+    search = proof['analysis_history_absence']
+    ended = proof['analysis_ended_return']
+    prompt = proof['rendered_prompt_receipt']['rendered_prompt']
+    need(all(proof[key] == value for key, value in old.items()) and proof['room'] == record
+        and text_sha(prompt.strip()) == record['first_prompt_sha256']
+        and proof['stage'] == 'OBSERVED_WITHOUT_COMPLETION' and not proof['errors']
+        and proof['status'] == 'CONNECTED' and proof['stable_snapshot_reads'] == 4
+        and proof['room_initial_state'] == 'SENT' and proof['operation_completed'] is False
+        and ended_initial_wait(ended) and read_ended_return(root, old) == ended
+        and search['kind'] == 'NATIVE_INITIAL_ANALYSIS_EXHAUSTED_V1'
+        and search['sidebar_unchanged'] is search['actor_owned'] is True
+        and 0 < search['choices_count'] == search['selected_count'] == search['stable_count']
+        and search['target_matches'] == search['stamp_mentions'] == search['marker_mentions'] == 0)
+    return search, prompt.split('Waktu data: ', 1)[1].split('.', 1)[0]
+
+
+def retain_initial_absence(root, payload, record, capture):
+    """Index a saved search by the exact SENT preimage, without changing it."""
+    from .native_received_analysis import digest, native_digest
+    from .native_turn_batch import _write
+
+    name, current = _absence_snapshot(root, record['day'])
+    need(current == record and capture['payload_sha256'] == native_digest(payload))
+    pointer = dict(operation=payload['operation'], request_sha256=payload['request_sha256'],
+                   capture_sha256=digest(capture))
+    _initial_absence(root, record, pointer)
+    _write(root, name, pointer, replace=True)
+
+
+def _initial_successor(room, rows):
+    """Only a distinct, normally admitted Top 50 request can clear a foreign selection."""
+    from .native_analysis_terminal import _read_json, _analysis_cycle
+    from .native_received_analysis import validate, GENERIC_ACTION, native_digest
+    from .neurobro_reply import advisory_analysis
+
+    root = room.store.root
+    name, record = _absence_snapshot(root, room.day)
+    pointer = _read_json(root, name)
+    if pointer is None:
+        return False
+    cycle = _analysis_cycle(pointer['operation'])
+    new = validate(dict(action=GENERIC_ACTION, payload=room._payload))
+    need(cycle and cycle[:10] == room.day and _analysis_cycle(new['operation']) == cycle
+        and new['operation'] != pointer['operation'] and new['request_sha256'] != pointer['request_sha256']
+        and advisory_analysis(new) and room.room_id == record['room_id'] and room.bridge.page.url == record['url'])
+    search, stamp = _initial_absence(root, record, pointer)
+    need(not rows or (rows[-1].get('role') == 'assistant' and rows[-1].get('complete') is True
+        and all(record['marker'] not in row['text'] and stamp not in row['text'] for row in rows)))
+    room.composer()
+    choices = room.history.rows()
+    if not choices:
+        room.history.open_sidebar()
+        until = room.bridge._until(5)
+        while room.bridge.clock() < until:
+            need(room.bridge.status() == 'CONNECTED')
+            choices = room.history.rows()
+            if choices:
+                break
+            room.bridge.page.wait_for_timeout(100)
+    need(len(choices) == search['choices_count']
+        and native_digest([[row['text'], row['label']] for row in choices]) == search['choices_sha256']
+        and room.full_turns() == rows and room.bridge.page.url == record['url'])
+    room.composer()
+    room.offset, room.prefix = 0, []
+    room.original_fresh()
+    need(not room.full_turns() and _absence_snapshot(root, room.day) == (name, record))
+    room._analysis_terminal_successor = True  # Repeat the empty-prefix check before click.
+    return True
+
+
 class DailyRoom:
     def __init__(self, bridge, native, archive_root, *, wall_clock=time.time, history=None):
         self.bridge, self.native, self.wall_clock = bridge, native, wall_clock
@@ -577,7 +676,7 @@ class DailyRoom:
                 need(self.bridge.clock() < until)
             return status
 
-    def restore(self, anchors, binding, state, *, prefix_identity=None, target=None, check_status=None):
+    def restore(self, anchors, binding, state, *, prefix_identity=None, target=None, check_status=None, first_search=None):
         """Select owned history. A screening target can require more than room identity.
 
         The target returns True for an observed operation, False for a fully
@@ -614,7 +713,11 @@ class DailyRoom:
             occurrence = occurrences.get(key, 0)
             occurrences[key] = occurrence + 1
             ordered.append((row, occurrence))
-        ordered.sort(key=lambda item: item[0]['text'] not in hints)
+        if first_search is not None:
+            need(not anchors and state == 'BOUND' and target is None)
+            ordered = first_search.order(ordered)
+        else:
+            ordered.sort(key=lambda item: item[0]['text'] not in hints)
         for candidate, (row, occurrence) in enumerate(ordered):
             if target is not None and self.bridge.clock() >= self.bridge.operation_deadline:
                 raise DailyRoomUnavailable('NEUROBRO_DAILY_ROOM_HISTORY_DEADLINE')
@@ -624,6 +727,10 @@ class DailyRoom:
             samples = stable = 0; disposition = 'EXCEPTION'
             started = time.monotonic() if candidate == 0 else None
             try:
+                if first_search is not None:
+                    if self.bridge.clock() + 3 >= self.bridge.operation_deadline:
+                        raise DailyRoomUnavailable('NEUROBRO_DAILY_ROOM_HISTORY_DEADLINE')
+                    first_search.advance()
                 before = identities(self.full_turns())
                 self.history.select(row, occurrence=occurrence, **navigation)
                 selected = True
@@ -650,6 +757,8 @@ class DailyRoom:
                     need(status == 'CONNECTED')
                     rows = self.full_turns()
                     samples += 1
+                    if first_search is not None:
+                        first_search.check(rows)
                     matched = self.matches(rows, anchors, binding, state, archive_root=self.store.root,prefix_identity=prefix_identity)
                     target_state = target(rows) if target is not None else None
                     if matched and (target is None or target_state is True):
@@ -693,6 +802,8 @@ class DailyRoom:
                     if ((target is None or target_state is None) and observed != before
                             and stable >= 3 and rows and rows[-1].get('complete') is True):
                         disposition = 'FOREIGN_STABLE'
+                        if first_search is not None and first_search.foreign(rows):
+                            return rows  # Evidence only, never a matched room.
                         break  # Loaded another historical room; inspect no reply there.
                     self.bridge.page.wait_for_timeout(poll_milliseconds)
                 else:
@@ -707,6 +818,8 @@ class DailyRoom:
                     if target is not None and not complete_window:
                         raise DailyRoomUnavailable('NEUROBRO_DAILY_ROOM_HISTORY_DEADLINE')
             finally:
+                if first_search is not None and first_search.suspect:
+                    first_search.save()
                 if candidate == 0:
                     try:
                         self.retain_first_restore_candidate(row, occurrence, anchors, binding, state,
@@ -983,6 +1096,9 @@ class DailyRoom:
             anchors, self._binding = json.loads(encoded), json.loads(binding)
             need(type(anchors) is list and type(self._binding) is dict
                 and state in ('CLAIMED', 'PREPARED', 'SENT', 'BOUND'))
+            if state == 'SENT' and not anchors and _initial_successor(self, rows):
+                rows = []
+                state = 'PREPARED'
             if state == 'CLAIMED':
                 # No Send can precede PREPARED/SENT. Native New chat clears a
                 # selection only; it does not create a persisted chat. Resume

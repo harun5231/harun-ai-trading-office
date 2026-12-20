@@ -575,10 +575,65 @@ def _expired_analysis_observation(envelope,payload,created,now):
     return proof
 
 
+def _unbound_initial_absence(envelope,proof,payload,created,now):
+    """An exhausted native search can fence expiry, never prove non-delivery."""
+    from agent.native_analysis_material import CHART_KIND,prefix,validate_prepared
+    from .research_provider import validate_chart_evidence
+    search=proof['analysis_history_absence']
+    started=search['started_at'];finished=search['finished_at'];count=search['choices_count']
+    room=proof['room'];cache=proof['rendered_prompt_receipt'];rendered=cache['rendered_prompt']
+    ended=_analysis_posted_timeout(proof['analysis_ended_return'],payload,created,proof['observed_at'])
+    need(proof['kind']==KIND and proof['history_restore_attempted'] is True and proof['history_restored'] is False
+        and proof.get('analysis_posted_terminal') is None and not proof.get('room_recovery')
+        and proof['room_witness']==dict(native_room_matches=False,journal_url_matches=True,
+            initial_analysis_user_rows=[],followup_user_rows=[],same_loaded_room_verified=False)
+        and proof['operation_scope']==dict(verified=False,initial_user=None,latest_user=None,
+            user_rows=[],reply_row=None,unmatched_intents=[],reason='INITIAL_PROMPT_NOT_UNIQUE')
+        and proof['rows']==[] and proof['row_offset'] is None and proof['file_tiles']==[]
+        and type(envelope['row_count']) is int and envelope['row_count']>=2
+        and envelope['last_loaded_row_role']=='assistant' and envelope['last_loaded_reply_complete'] is True
+        and proof['receipt_files']=={} and proof['review_receipts']==[]
+        and not any(proof.get(k) for k in ('manual_context_receipts','manual_context_tail',
+            'continuation_not_sent','continuation_not_sent_error'))
+        and len(proof['prepared_materials'])==1)
+    need(_top50_mini_review(payload) and room['day']==payload['operation'][:10]
+        and room['day']==datetime.fromtimestamp(created,ZoneInfo('Asia/Jakarta')).date().isoformat()
+        and room['anchors']==[] and re.fullmatch('[a-f0-9]{32}',room['room_id'])
+        and room['url']==proof['page_url'] and room['url'].startswith('https://app.neurobro.ai/')
+        and room['marker']==payload['marker'] and room['first_prompt_sha256']==sha(rendered.replace('\r\n','\n').strip())
+        and cache['operation']==payload['operation'] and cache['payload_sha256']==digest(payload)
+        and cache['rendered_sha256']==sha(rendered) and analysis_prompt_bound(payload,rendered)
+        and len(re.findall(r'Waktu data: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} UTC\.',rendered))==1)
+    need(set(search)=={'kind','started_at','finished_at','choices_sha256','choices_count',
+            'selected_count','stable_count','target_matches','marker_mentions','stamp_mentions',
+            'actor_owned','sidebar_unchanged','observations_sha256'}
+        and search['kind']=='NATIVE_INITIAL_ANALYSIS_EXHAUSTED_V1'
+        and search['actor_owned'] is True and search['sidebar_unchanged'] is True
+        and all(type(search[k]) is int and search[k]==count for k in ('choices_count','selected_count','stable_count'))
+        and 0<count<=512 and all(type(search[k]) is int and search[k]==0
+            for k in ('target_matches','marker_mentions','stamp_mentions'))
+        and all(re.fullmatch('[a-f0-9]{64}',search[k]) for k in ('choices_sha256','observations_sha256'))
+        and finite(started) and finite(finished)
+        and max(created+NEW_OPERATION_SECONDS,ended)+45<=started<finished<=now<=finished+120
+        and proof['observed_at']<=finished<=proof['finished_at'] and now-started<=3600)
+    entry=proof['prepared_materials'][0];material=_entry(entry)
+    validate_prepared(material,payload)
+    need(entry['name']==prefix(payload)+entry['sha256']+'.json'
+        and material['kind']==CHART_KIND and material['original_request_matches_material'] is True
+        and material['rendered_prompt_sha256']==cache['rendered_sha256']
+        and finite(room['updated_at']) and created<=material['observed_at']<=room['updated_at']<=ended)
+    charts=material['chart_evidence']
+    _names(material['attachment_names'],charts,payload)
+    validate_chart_evidence(charts,payload['output_schema'],payload['context'],created,material['observed_at'],300)
+    need(not chart_windows_current(charts,int(finished*1000)))
+
+
 def _analysis_absence(envelope,payload,created,now):
     """Validate an owned history observation without claiming non-delivery."""
     from agent.native_analysis_material import validate_prepared
     proof=_expired_analysis_observation(envelope,payload,created,now)
+    if (proof.get('analysis_history_absence') or {}).get('kind')=='NATIVE_INITIAL_ANALYSIS_EXHAUSTED_V1':
+        return _unbound_initial_absence(envelope,proof,payload,created,now)
     operation=payload['operation'];observed=proof['observed_at']
     need(proof['history_restore_attempted'] is True and proof['history_restored'] is True
         and proof.get('analysis_posted_terminal') is None)

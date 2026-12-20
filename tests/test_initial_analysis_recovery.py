@@ -147,3 +147,60 @@ class InitialAnalysisRecoveryTests(unittest.TestCase):
                 with self.assertRaises((Review, ValueError)):
                     recovery._retire_unknown_analysis(self.f.provider, self.f.seal(result), now=now)
                 self.assertEqual(self.f.row('api_requests')['state'], 'NEEDS_REVIEW')
+
+    def search(self, choices):
+        c = self.browser
+        c.room.history.rooms = choices
+        with c.room.store.open() as db:
+            row = db.execute('SELECT binding FROM daily_rooms').fetchone()
+            binding = dict(json.loads(row[0]), history_titles=[])
+            db.execute('UPDATE daily_rooms SET binding=?, updated_at=?', (json.dumps(binding), ranked.NOW - 40))
+        ret = self.f.posted_terminal()['observation']['analysis_ended_return']
+        path = c.root / ret['name']
+        path.write_text(recovery.wire(ret['value'], ascii=True))
+        path.chmod(0o600)
+        select = c.room.history.select
+
+        def timed_select(*args, **kwargs):
+            c.raw.wait(22100)
+            return select(*args, **kwargs)
+
+        c.room.history.select = timed_select
+        clock = patch.object(observer.time, 'time', side_effect=lambda: ranked.NOW + 1000 + c.raw.current)
+        clock.start()
+        self.addCleanup(clock.stop)
+        return c
+
+    def test_restart_at_next_history_entry_without_titles(self):
+        c = self.search(self.old[:2] + [('Target', [self.user, self.reply])])
+        for _ in range(2):
+            turn = c.invoke()
+            self.assertFalse(turn['history_restored'])
+            self.assertNotIn('analysis_history_absence', turn['observation'])
+        final = c.invoke()
+        self.assertEqual(c.room.history.selected, ['Old 0','Old 1','Target'])
+        self.assertTrue(final['history_restored'])
+        self.assertEqual(final['observation']['room_recovery']['state'], 'SEALED')
+        self.assertEqual(c.raw.clicks, 0)
+
+    def test_no_expiry_when_a_foreign_chat_mentions_original_stamp(self):
+        old = copy.deepcopy(self.old[:2])
+        stamp = self.user['text'].split('Waktu data: ')[1].split(' UTC.')[0]
+        old[0][1][0]['text'] += ' ' + stamp
+        c = self.search(old)
+        for _ in range(4):
+            self.assertNotIn('analysis_history_absence', c.invoke()['observation'])
+
+    def test_complete_negative_search_is_nonexecuting_and_survives_restart(self):
+        c = self.search(self.old[:2])
+        self.assertNotIn('analysis_history_absence', c.invoke()['observation'])
+        final = c.invoke()
+        proof = final['observation']
+        self.assertEqual(proof['errors'], [])
+        self.assertFalse(final['history_restored'])
+        self.assertEqual(proof['analysis_history_absence']['stable_count'], 2)
+        self.assertEqual(proof['rows'], [])
+        recovery._retire_unknown_analysis(self.f.provider, final, now=proof['finished_at']+1)
+        self.assertIsNone(self.f.row('api_requests')['output'])
+        self.rank.check_restart_after_noexec('UNKNOWN_NOEXEC')
+        self.assertEqual((c.raw.fresh_calls, c.raw.clicks), (0, 0))
