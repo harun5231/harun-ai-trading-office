@@ -131,7 +131,66 @@ def _existing(co, table, key, value):
     return co.db.execute(f'SELECT * FROM {table} WHERE {key}=?', (value,)).fetchone()
 
 
-def _terminal(co, binding):
+def _validation_rejection(co, binding, candidate, api, historical):
+    """Prove a consumed, rejected direct answer after its chart window closes.
+
+    The generic validation code does not identify the original exception.
+    Never infer a HOLD, retry the Send, or construct a plan from these rows.
+    """
+    import re
+    import time
+    from .analysis_continuation import _body
+    from .analysis_response_recovery import _top50_mini_review, finite
+    from .analysis_technical_settlement import _journal, _no_intent, _rank
+    from .core import D, DYNAMIC_RISK_MODEL
+    from .neuroapi import setup
+    from .owner_source_protocol import WEBSITE_SOURCE, _instant, chart_windows_current
+    from .research_provider import BROWSER_SOURCE, source_evidence
+
+    db, op, symbol = co.db, binding['operation'], binding['symbol']
+    if (candidate['plan'] is not None or api['failure_code'] != 'VALIDATION_REJECTED'
+            or not _no_intent(db, op) or _journal(db, op)):
+        return False
+    # A closed continuation still belongs to its own recovery path.
+    if (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='analysis_continuation_grants'").fetchone()
+            and db.execute('SELECT 1 FROM analysis_continuation_grants WHERE operation=?', (op,)).fetchone()):
+        return False
+    cycle = _existing(co, 'robot_cycles', 'id', binding['cycle'])
+    if not cycle or cycle['state'] != 'ACTIVE':
+        return False
+    data = _data(co, cycle)
+    if (not isinstance(data.get('seen'), list) or data['seen'].count(symbol) != 1
+            or not isinstance(data.get('queue'), list) or symbol in data['queue']
+            or (not historical and data['queue'])):
+        return False
+    checked, _, cursor = _rank(db, cycle, op, pending=not historical, outcome='VALIDATION_REJECTED')
+    if checked != binding or (historical and cursor < binding['rank']):
+        return False
+    payload, current = _body(co.neuro, op)
+    ctx = payload['context']
+    source = source_evidence(db, op)
+    if (current != dict(api) or not _top50_mini_review(payload) or ctx.get('symbol') != symbol
+            or payload['prompt'] != prompt(symbol) or ctx.get('risk_constraints', {}).get('risk_model') != DYNAMIC_RISK_MODEL
+            or source.get('source_type') != BROWSER_SOURCE
+            or not re.fullmatch('[a-f0-9]{64}', str(source.get('provider_evidence_sha256')))):
+        return False
+    signal = setup(json.loads(api['output'], parse_float=D), symbol,
+                   require_declared_rr=False, require_gross_rr=False)
+    if signal.side == 'HOLD':
+        return False
+    receipt = _existing(co, 'research_browser_responses', 'operation', op)
+    received, now = receipt['received_at'], time.time()
+    charts = json.loads(receipt['chart_evidence'])
+    # The same 15m and 1h pair was current at receipt. A later 15m close
+    # makes it ineligible even if the original validator failure was transient.
+    return (finite(api['created']) and finite(received) and finite(now)
+            and 0 < api['created'] <= received <= now and received // 900 < now // 900
+            and chart_windows_current(charts, int(received * 1000))
+            and all(c['source'] == WEBSITE_SOURCE and c['symbol'] == symbol
+                    and api['created'] - 5 <= _instant(c['captured_at']) <= received for c in charts))
+
+
+def _terminal(co, binding, *, historical=False):
     from .analysis_response_recovery import TERMINAL, UNKNOWN_TERMINAL, ranked_nonexecution
     operation = binding['operation']
     candidate = _existing(co, 'robot_candidates', 'id', operation)
@@ -162,6 +221,9 @@ def _terminal(co, binding):
             raise Review('TOP50_UNKNOWN_NOEXEC_UNVERIFIED')
         return outcome
     if (candidate and job and api and job['state'] == api['state'] == 'COMPLETE'):
+        if (candidate['status'] == 'REJECTED' and candidate['failure_code'] == 'VALIDATION_REJECTED'
+                and _validation_rejection(co, binding, candidate, api, historical)):
+            return 'VALIDATION_REJECTED'
         if (candidate['status']=='REJECTED' and candidate['failure_code'] in {
                 'INVALID_RISK_REWARD','RISK_REWARD_BELOW_2','NET_RISK_REWARD_BELOW_2',
                 'NO_LEGAL_NET_RR_TP','NO_LEGAL_MAX_RISK_QUANTITY','NET_RISK_REWARD_NOT_TARGET_2'}
@@ -227,7 +289,8 @@ def _settled(co, binding, outcome):
         # A validated intent can subsequently have filled, closed or been
         # cancelled. The normal execution and ownership checks still run.
         return candidate['status'] in VALIDATED or candidate['status'] == 'REJECTED'
-    return outcome in ('HOLD', 'RISK_REJECTED') and _terminal(co, binding) == outcome
+    return outcome in ('HOLD', 'RISK_REJECTED', 'VALIDATION_REJECTED') and (
+        _terminal(co, binding, historical=True) == outcome)
 
 
 def _fresh_analysis_due(co, binding):
