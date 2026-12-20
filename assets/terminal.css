@@ -78,3 +78,40 @@ button:focus-visible{outline:2px solid var(--green);outline-offset:3px}
 .terminal th,.terminal td{padding:3px;overflow-wrap:break-word}.terminal td[colspan]{color:var(--muted)}
 .terminal-history{max-height:clamp(100px,30vw,200px)}.terminal-history li{padding:4px 0}.terminal-history time{display:inline-block;margin-right:4px}
 @media(max-width:480px){.terminal-readouts .terminal-details dd{text-align:left}.terminal-readouts .terminal-details div{display:block}}
+
+/* Overlay only the current job. Keep the original grid, palette and hit areas. */
+@media (prefers-reduced-motion:no-preference) {
+  .terminal-role[data-active=true] i{animation:office-signal 1.55s ease-in-out infinite}
+  @keyframes office-signal {
+    0%,100%{box-shadow:0 0 0 transparent}
+    50%{box-shadow:0 0 9px currentColor;text-shadow:0 0 4px currentColor}
+  }
+
+  .terminal-flow li,.terminal-flow li span{position:relative}
+  .terminal-flow [data-stage=top50][data-active=true] path{
+    transform-box:fill-box;transform-origin:bottom;animation:office-screen 1.6s ease-in-out infinite
+  }
+  @keyframes office-screen {0%,100%{transform:scaleY(1)}50%{transform:scaleY(.66)}}
+
+  /* The track is the gap between the previous and current orbs. */
+  .terminal-flow li[data-active=true]:not(:first-child)::before{
+    content:"";position:absolute;pointer-events:none;
+    left:calc(-50% + var(--orb)/2 - 2px);top:calc(var(--orb)/2 - 2px);
+    width:calc(100% - var(--orb) - 2px);height:4px;
+    background:radial-gradient(circle,currentColor 1.5px,transparent 2px) left center/4px 4px no-repeat;
+    animation:office-route 1.6s linear infinite
+  }
+  @keyframes office-route {
+    0%{transform:translateX(0);opacity:0}
+    10%,80%{opacity:1}
+    100%{transform:translateX(100%);opacity:0}
+  }
+
+  /* A read-only recovery stays on the analysis node. No outbound signal. */
+  .terminal-flow [data-recovering=true] span::after{
+    content:"";position:absolute;inset:-4px;border:2px solid transparent;
+    border-top-color:currentColor;border-radius:50%;pointer-events:none;
+    animation:office-check 2.1s linear infinite
+  }
+  @keyframes office-check {to{transform:rotate(1turn)}}
+}

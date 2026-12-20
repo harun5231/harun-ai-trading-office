@@ -398,6 +398,8 @@
     const detail = {
       source: 'BINANCE_FUTURES', schema_version: 2, status: online ? snapshot?.robot.bot_status ?? 'WAITING' : 'OFFLINE',
       robot_on: online ? snapshot?.robot.robot_on ?? null : null,
+      wait_reason: online && !snapshot?.robot.failure_code ? snapshot?.robot.wait_reason ?? null : null,
+      analysis_blocked: Boolean(researchOwnerNotice) || !['CONNECTED', 'BUSY'].includes(researchState().status),
       robot_checked_at: online ? snapshot?.robot.checked_at ?? null : null,
       account_checked_at: account?.checked_at ?? null,
       reports_checked_at: reports?.checked_at ?? null,

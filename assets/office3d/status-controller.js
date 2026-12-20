@@ -72,6 +72,8 @@ export function createStatusController({ onChange } = {}) {
       { connected: typeof gateway.connected === 'boolean' ? gateway.connected : null, status: text(gateway.status, 64), failure_code: text(gateway.failure_code, 80) } :
       null;
     return { status, generatedAt, phaseAt, accountAt, reportsAt, receivedAt, employees, events,
+      waitReason: status === 'WAITING' ? text(payload.wait_reason, 80) : null,
+      analysisBlocked: payload.analysis_blocked === true,
       robotOn: typeof payload.robot_on === 'boolean' ? payload.robot_on : null,
       positions: count(payload.active_positions), pendingOrders: count(payload.pending_orders),
       executionGateway, fillsAt: time(payload.fills_checked_at),
@@ -204,7 +206,8 @@ export function createStatusController({ onChange } = {}) {
       fills_checked_at: fillsFresh ? iso(snapshot.fillsAt) : null, recent_fills: fillsFresh ? snapshot.fills : [],
       protection_observations: phaseFresh ? snapshot.protections : [],
       risk_observations: phaseFresh ? snapshot.risks.filter(row => fresh(time(row.observed_at), now, PHASE_FRESH_MS)) : [],
-      waitReason: null
+      waitReason: robotRunning ? snapshot.waitReason : null,
+      analysisBlocked: !robotRunning || snapshot.analysisBlocked
     };
     roles = nextRoles; telemetry = nextTelemetry;
     schedule([
