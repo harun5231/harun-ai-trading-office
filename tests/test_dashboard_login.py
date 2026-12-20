@@ -76,6 +76,31 @@ await refresh(); assert.equal(alerts,2);
 assert.equal(calls.filter(c=>c.method==='POST').length,0);
 """)
 
+    def test_login_menu_retains_verified_incident_as_passive_help_until_recovery(self):
+        self.run_dom(r"""
+const banner=make('p','neurobroOwnerNotice');root.append(banner);
+const label=()=>document.getElementById('neurobroMenuStatus').textContent;
+const help=()=>document.getElementById('neurobroVerifyHelp');
+const refresh=async state=>{clock+=5000; data.research.checked_at=now(); data.research.status=state;
+  [...intervals.values()][0](); await flush();};
+data.research.status='UNAVAILABLE';
+data.research_owner_action={action:'VERIFY',requires_owner:true,incident_id:'a'.repeat(64),checked_at:now(),notify:false};
+await connect(); open('neurobro');
+assert.equal(banner.attributes.role,'note');
+assert.match(label(),/Verifikasi manusia diperlukan/);
+assert.equal(help().attributes.role,'note');
+assert.match(help().textContent,/LOGIN NEURO.*BUKA BROWSER LOGIN.*browser VPS.*SELESAI LOGIN/);
+await refresh('LOGIN_IN_PROGRESS');
+assert.match(help().textContent,/Kembali ke tab browser VPS/);
+assert.equal(document.getElementById('neurobroLogin'),null);
+await refresh('UNAVAILABLE');assert.match(label(),/Verifikasi manusia/);
+delete data.research_owner_action;await refresh('CONNECTED');
+assert.equal(help(),null);assert.equal(label(),'Terhubung');assert.equal(banner.hidden,true);
+await refresh('UNAVAILABLE');assert.equal(help(),null);
+assert.doesNotMatch(label(),/Verifikasi/);
+assert.equal(calls.filter(c=>c.method==='POST').length,0);
+""")
+
     def test_stale_or_incomplete_evidence_never_announces(self):
         self.run_dom(r"""
 const banner=make('p','neurobroOwnerNotice'); root.append(banner);
