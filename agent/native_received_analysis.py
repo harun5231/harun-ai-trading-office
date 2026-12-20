@@ -1083,6 +1083,7 @@ class _FirstAnalysisHistory:
         from .native_received_screening import read_ended_return
         self.room, self.payload, self.record = room, payload, record
         self.root = room.store.root
+        self.observed_at = capture['observed_at']
         self.key = native_digest([payload['request_sha256'], record])
         self.name = 'initial-analysis-history-' + self.key + '.json'
         self.prompt = capture['rendered_prompt_receipt']['rendered_prompt']
@@ -1128,6 +1129,14 @@ class _FirstAnalysisHistory:
             keys = {str(i) for i in range(self.count)}
             need(all(k in keys and re.fullmatch('[0-9a-f]{64}', v)
                      for k,v in self.seen.items()))
+            # Give an unfinished selection a full window on the next tick.
+            # Keep the rotation among gaps so a slow one cannot starve others.
+            if len(self.seen) < self.count:
+                for step in range(self.count):
+                    candidate = (self.index + step) % self.count
+                    if str(candidate) not in self.seen:
+                        self.index = candidate
+                        break
         return ordered[self.index:] + ordered[:self.index]
 
     def save(self):
@@ -1142,11 +1151,54 @@ class _FirstAnalysisHistory:
         self.index = (self.index + 1) % self.count
         self.save()
 
-    def foreign(self, rows):
-        if (not self.allowed or self.suspect or self.room.bridge.page.url != self.record['url']
-                or len(rows) < 2 or rows[-2].get('role') != 'user'
-                or rows[-1].get('role') != 'assistant' or rows[-1].get('complete') is not True
-                or not all(row.get('text') for row in rows[-2:])):
+    def _older_singleton(self, rows, choice):
+        """Classify a historical sidebar entry, never an answer to this request.
+
+        Some older chats show only one assistant row. Require an explicit
+        prior calendar date and the same stable native identity on separate
+        visits, both reached by an actual change from another conversation.
+        """
+        from datetime import date
+        from .native_analysis_terminal import _read_json
+        from .native_turn_batch import _write
+        if (len(rows) != 1 or rows[0].get('role') != 'assistant'
+                or rows[0].get('complete') is not True or not rows[0].get('text', '').strip()
+                or type(rows[0].get('id')) is not str or not rows[0]['id'].strip()
+                or len(rows[0]['id']) > 256 or self.count < 2):
+            return False
+        # Do not infer a year or a timezone from a relative heading.
+        parts = re.fullmatch(r'(\d{1,2}) ([A-Za-z]+) (\d{4})', choice['label'])
+        if not parts:
+            return False
+        months = ('jan january januari', 'feb february februari', 'mar march maret',
+                  'apr april', 'may mei', 'jun june juni', 'jul july juli',
+                  'aug august agu agt agustus', 'sep sept september', 'oct october okt oktober',
+                  'nov november', 'dec december des desember')
+        month = next((n for n, names in enumerate(months, 1) if parts[2].lower() in names.split()), 0)
+        try:
+            previous = date(int(parts[3]), month, int(parts[1]))
+        except ValueError:
+            return False
+        if (date.fromisoformat(self.record['day']) - previous).days < 2:
+            return False
+        # The title cannot establish authorship. Bind its position and the
+        # whole menu to a content + ID fingerprint, never a DOM button number.
+        witness = native_digest([self.key, self.titles, self.current, choice['label'],
+                                 choice['text'], identities(rows)])
+        name = 'analysis-prior-turn-' + self.key + '-' + self.current + '.json'
+        saved = _read_json(self.root, name)
+        if saved is None or saved.get('witness') != witness or saved['at'] < self.started:
+            _write(self.root, name, dict(at=time.time(), witness=witness), replace=True)
+            return False
+        return self.started <= saved['at'] <= self.observed_at - 1
+
+    def foreign(self, rows, choice):
+        if not self.allowed or self.suspect or self.room.bridge.page.url != self.record['url']:
+            return False
+        pair = (len(rows) >= 2 and rows[-2].get('role') == 'user'
+                and rows[-1].get('role') == 'assistant' and rows[-1].get('complete') is True
+                and all(row.get('text') for row in rows[-2:]))
+        if not pair and not self._older_singleton(rows, choice):
             return False
         # Ignore presentation-only ID changes. The same content seen under
         # two different sidebar buttons cannot account for two conversations.
@@ -1155,7 +1207,9 @@ class _FirstAnalysisHistory:
             self.seen.clear()
         self.seen[self.current] = token
         self.save()
-        self.complete = len(set(self.seen.values())) == self.count
+        # The final bounds and stability check must still be made on a
+        # complete user/assistant pair, also enforced by the worker.
+        self.complete = pair and len(set(self.seen.values())) == self.count
         return self.complete
 
     def seal(self, actor, capture):

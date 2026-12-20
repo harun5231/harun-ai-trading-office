@@ -735,7 +735,13 @@ class DailyRoom:
                 self.history.select(row, occurrence=occurrence, **navigation)
                 selected = True
                 started_wait = self.bridge.clock()
-                until = self.bridge._until(5)
+                # Reading four stable native snapshots of a long transcript
+                # can outlast five seconds. Preserve the overall actor deadline
+                # and reserve time for the final session and identity checks.
+                budget = 5
+                if first_search is not None and first_search.current not in first_search.seen:
+                    budget = min(12, max(1, self.bridge.operation_deadline - started_wait - 4))
+                until = self.bridge._until(budget)
                 complete_window = until >= started_wait + 5
                 previous, stable = None, 0
                 older_attempted = False
@@ -802,7 +808,7 @@ class DailyRoom:
                     if ((target is None or target_state is None) and observed != before
                             and stable >= 3 and rows and rows[-1].get('complete') is True):
                         disposition = 'FOREIGN_STABLE'
-                        if first_search is not None and first_search.foreign(rows):
+                        if first_search is not None and first_search.foreign(rows, row):
                             return rows  # Evidence only, never a matched room.
                         break  # Loaded another historical room; inspect no reply there.
                     self.bridge.page.wait_for_timeout(poll_milliseconds)
