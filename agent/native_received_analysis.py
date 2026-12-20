@@ -1035,7 +1035,11 @@ def _validate_expired_sent_lookup(room, payload, current, saved, snapshot, prior
              'EXPIRED_SENT_PREFIX_CHANGED')
         user, answer = rows[end:]
         identifiers = [r['id'] for r in rows if r['role'] == 'assistant']
-        need(user.get('role') == 'user' and user.get('attachments', []) == []
+        # _turns reports ['UNCONFIRMED'] for a bubble that cannot be
+        # matched to the uploader's current list. This later, unowned row
+        # supplies no attachment or decision evidence. The original chart
+        # witnesses at start and start+2 remain mandatory and unchanged.
+        need(user.get('role') == 'user' and user.get('attachments', []) in ([], ['UNCONFIRMED'])
              and type(user.get('text')) is str and user['text'].strip()
              and payload['marker'] not in user['text']
              and all(r['text'] not in user['text'] for r in prior['rows'][start::2])

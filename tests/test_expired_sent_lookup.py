@@ -78,11 +78,24 @@ class ArchivedRoomTests(TestCase):
         self.assertNotIn('Balasan lain', str(result))
         self.assertEqual(self.fixture.journal(), ('SENT', self.fixture.before))
 
+    def test_unconfirmed_later_media_never_supplies_chart_or_reply_evidence(self):
+        def extra(doc):
+            doc['rows'][-2]['attachments'] = ['UNCONFIRMED']
+        self.later_capture(extra)
+        result = self.missing()
+        self.assertEqual(result['expired_sent_history']['owned_end'], len(self.fixture.before) + 4)
+        del result['expired_sent_history'], result['expired_sent_lookup']
+        self.assertEqual(result, self.original)
+        self.assertNotIn('Balasan lain', str(result))
+        self.assertEqual(self.c.raw.clicks, 0)
+
     def test_changed_prefix_or_possible_owned_followup_blocks_expiry(self):
         for change in (lambda d: d['rows'][-3].update(text='Revisi isi sebelumnya'),
                        lambda d: d['rows'][-2].update(text=d['rows'][-4]['text']),
                        lambda d: d['rows'][-2].update(text=self.fixture.payload['marker']),
                        lambda d: d['rows'][-2].update(attachments=['new.png']),
+                       lambda d: d['rows'][-2].update(attachments=['UNCONFIRMED', 'new.png']),
+                       lambda d: d['rows'][-2].update(attachments=['UNCONFIRMED'],text=self.fixture.payload['marker']),
                        lambda d: d['rows'][-1].update(id=d['rows'][-3]['id']),
                        lambda d: d['rows'][-1].update(complete=False),
                        lambda d: d['rows'].pop(),
