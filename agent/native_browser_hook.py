@@ -69,6 +69,22 @@ def _open_analysis_question(draft, answer, error, complete):
         return 'Gunakan hanya chart 1H dan 15M. Bagian mana yang belum bisa kamu baca pada chart tersebut?'
     topic = (r'\b(?:retest|breakout|reclaim|rejection|penolakan|konfirmasi|penutupan|candle|volume|wick|sapuan|'
              r'swing high|swing low|divergensi|RSI|EMA|VWAP|ATR|15M|1H)\b')
+    # A context-first draft may fail the open-question grammar even when
+    # Mini identified one concrete gap. Rephrase only a shared observation,
+    # never send a new trigger, a menu of answers or a price suggestion.
+    if (complete and error is None and draft.count('?') == 1
+            and not re.search(r'\b(?:atau|hold|pilih|harus|wajib|pastikan|konfirmasikan)\b', draft, re.I)
+            and not _TARGET_QUESTION.search(draft)
+            and (not re.match(r'^(?:apa|bagaimana|mengapa|berapa|di mana|mana|kapan|seperti apa)\b', draft, re.I)
+                 or re.search(r'\bsyarat\b', draft, re.I) and not re.search(r'\bsyarat\b', answer, re.I))):
+        focus = {m.group().casefold() for m in re.finditer(r'\b(?:entry|sl|stop loss)\b', draft, re.I)}
+        shared = {m.group().casefold() for m in re.finditer(topic, draft, re.I)}
+        anchors = shared - {'15m', '1h', 'candle', 'konfirmasi'}
+        if (len(focus) == len(anchors) == 1 and all(
+                re.search(r'\b' + re.escape(term) + r'\b', answer, re.I) for term in focus | shared)):
+            anchor = next(iter(anchors))
+            subject = next(iter(focus)).upper()
+            return f'Bagaimana kaitan {anchor} yang kamu sebutkan dengan {subject} pada setup ini?'
     if (re.fullmatch(r'(?:apa|bagaimana|mengapa|berapa|di mana|mana|kapan|seperti apa)\b[^?!\n\r]+\?', draft, re.I)
             and not re.search(r'\b(?:atau|apakah|hold|long|short|pilih|sebaiknya|harus|wajib|pastikan|konfirmasikan)\b',
                               draft, re.I)
