@@ -39,7 +39,7 @@ def _pending_contract(symbol):
 
 
 def _pending_time(payload):
-    """Only the native five-hour review has these fields and operation binding."""
+    """Only the native pending LIMIT review has these fields and operation binding."""
     context = payload.get('context')
     if type(context) is not dict or context.get('material_contract') != 'OWNER_MATERIALS_V4':
         return None
@@ -167,7 +167,18 @@ def final_json_prompt(payload, rendered, *, entry_sl_followup=False, advisory_fo
     suffix = contract + '\n' + FINAL_JSON_REQUEST_ENDING
     result = rendered if rendered.endswith(suffix) else rendered.rstrip() + '\n\n' + suffix
     if fields == {'symbol', 'order_ref', 'decision'} and stamp:
-        _need(dated_pending_prompt(result, payload))
+        if not dated_pending_prompt(result, payload):
+            # A composed draft can contain a private reference or an RR reminder.
+            # Replace only its prose, before archival. Never repair a different
+            # symbol, missing attachments, stale receipt or malformed footer.
+            footer = '\n\n' + chart_footer(symbol) + '\n\n' + stamp
+            source = payload.get('prompt')
+            _need(rendered.endswith(footer) and type(source) is str and source.strip()
+                  and source != rendered[:-len(footer)] and web_prompt_allowed(source)
+                  and chart_only_question(source) == source and symbol in source
+                  and not source.endswith(FINAL_JSON_REQUEST_ENDING))
+            result = source + footer + '\n\n' + suffix
+            _need(dated_pending_prompt(result, payload))
     marker = payload.get('marker')
     _need(len(result.encode('utf-8')) <= MAX_PROMPT_BYTES and web_prompt_allowed(result)
         and (type(marker) is not str or result.count(marker) == rendered.count(marker)))
