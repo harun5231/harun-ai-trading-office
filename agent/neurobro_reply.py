@@ -287,8 +287,11 @@ def analysis_input_unreadable(reply, *, readable_hold_caveats=False):
 
 def confirmed_readable_market_hold(reply, requested):
     """A same-coin present market HOLD after readability, not unresolved price/RR."""
-    return (isinstance(reply, str) and isinstance(requested, str)
-        and _READABLE_ANALYSIS_INPUT.search(clean(reply)) is not None
+    if not isinstance(reply, str) or not isinstance(requested, str):
+        return False
+    if _current_hold_with_future_trades(reply, requested):
+        return True
+    return (_READABLE_ANALYSIS_INPUT.search(clean(reply)) is not None
         and _WAITING_MARKET_CONFIRMATION.search(clean(reply)) is not None
         and not analysis_input_unreadable(reply, readable_hold_caveats=True)
         and author_market_hold(reply, requested, readable_hold_caveats=True))
@@ -683,6 +686,44 @@ def _screening_description_scope(scope, selected):
     return prefix + separator + re.sub(r'\balternatif\b', '', line, flags=re.I)
 
 
+def _ranked_hold_conditions(scope):
+    """Distinguish a conditional HOLD from possible future trades in its rationale."""
+    # This path is restricted to an explicit final HOLD with no trade levels.
+    # It cannot make a pending LONG or SHORT executable.
+    clauses = [part.strip() for part in re.split(r'[;|\n]|[.!?](?=\s|$)', scope) if part.strip()]
+    trigger = r'\b(?:jika|apabila|asalkan|bersyarat|alternatif|skenario|if|provided|assuming)\b'
+    future_trade = False
+    for clause in clauses:
+        if not re.search(trigger, clause, re.I) or _future_reassessment_clause(clause):
+            continue
+        if re.search(r'\bHOLD\b', clause, re.I) or clause.endswith(':'):
+            return False
+        if re.search(r'\b(?:LONG|SHORT|entry|entri|beli|jual)\b', clause, re.I):
+            future_trade = True
+        elif clause == clauses[-1]:
+            return False
+    return future_trade
+
+
+def _current_hold_with_future_trades(reply, requested):
+    """Recognize a present no-entry decision followed by possible future trades."""
+    try:
+        tail = _public_json_tail(reply, 'ANALYSIS', readable_hold_caveats=True)
+        if not tail or not _analysis_hold_summary(tail[0]):
+            return False
+        scope = _explanation_scope(tail[1], analysis_hold=True)
+        if not (_ranked_hold_conditions(scope) and re.search(
+                r'(?im)(?:^|\b(?:saat ini|sekarang|tetap|keputusan(?: akhir)?|arah)\s*[:=]?\s*)HOLD\b', scope)):
+            return False
+        if re.search(r'\b(?:(?:entry|eksekusi|ambil|buka|pasang)\s+(?:posisi\s+)?(?:LONG|SHORT)'
+                     r'|(?:LONG|SHORT)\s+(?:sekarang|langsung))\b',
+                     scope, re.I):
+            return False
+        return parse_analysis_reply(reply, requested, readable_hold_caveats=True)['side'] == 'HOLD'
+    except ReplyIncomplete:
+        return False
+
+
 def _final_json_analysis(reply, *, readable_hold_caveats=False, entry_sl=False):
     """Project an authored final public summary into the established ABI."""
     tail = _public_json_tail(reply, 'ANALYSIS', readable_hold_caveats=readable_hold_caveats)
@@ -729,7 +770,9 @@ def _final_json_analysis(reply, *, readable_hold_caveats=False, entry_sl=False):
             if prior_direction != direction:
                 raise ReplyIncomplete('NEUROBRO_DECISION_CONFLICT')
         if (entry_sl and direction != 'HOLD' and _pending_trigger(scope)
-                or _conditional_json_intro(scope, ('LONG', 'SHORT', 'HOLD'))):
+                or _conditional_json_intro(scope, ('LONG', 'SHORT', 'HOLD'))
+                and not (readable_hold_caveats and _analysis_hold_summary(value)
+                         and _ranked_hold_conditions(scope))):
             raise ReplyIncomplete('NEUROBRO_SETUP_CONDITIONAL')
     if direction == 'HOLD':
         if not compact_hold and any(value[key] is not None for key in keys):
