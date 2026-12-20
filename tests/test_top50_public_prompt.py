@@ -168,6 +168,41 @@ class PublicRankedPromptTests(unittest.TestCase):
         with self.assertRaises(ReplyIncomplete):
             parse_reply_for_payload(json.dumps(dict(decision, COIN='USDT')), body)
 
+    def test_rejected_limit_draft_uses_only_bound_worker_question_once(self):
+        for token in ('Rasio 1:2', 'Acuan percakapan', 'Referensi percakapan'):
+            with self.subTest(token=token), TemporaryDirectory() as directory:
+                root = Path(directory)
+                body = request(review=True)
+                source = body['prompt']
+                first = cache(root)
+                text = _store_new_composed_prompt(first, body, token+' masih berlaku?', 'b'*64)
+                self.assertTrue(text.startswith(source+'\n\n'))
+                self.assertTrue(dated_pending_prompt(text, body))
+                self.assertNotIn(token, text)
+                self.assertEqual(text.count(FINAL_JSON_REQUEST_ENDING), 1)
+                self.assertEqual(text.count('Lampiran: chart asli 1H/15M.'), 1)
+                self.assertEqual(_store_new_composed_prompt(cache(root), body,
+                    'Pertanyaan lain?', 'b'*64), text)
+                self.assertEqual(body['prompt'], source)
+
+    def test_limit_fallback_does_not_repair_bad_binding_or_private_source(self):
+        with TemporaryDirectory() as directory:
+            body = request(review=True)
+            draft = dict(body, prompt='Apakah rasio 1:2 masih sesuai?')
+            rendered = cache(Path(directory)).original(draft)
+            for bad in (rendered.replace('OUSDT —', 'BTCUSDT —'),
+                        rendered.replace('1H/15M', '4H'), rendered.replace(body['marker'], '')):
+                with self.assertRaises(ValueError):
+                    final_json_prompt(body, bad)
+            with self.assertRaises(ValueError):
+                final_json_prompt(dict(body, prompt='Referensi percakapan privat OUSDT'), rendered)
+            for question in ('Bagaimana BTCUSDT?', 'Cek CSV OUSDT', draft['prompt']):
+                with self.assertRaises(ValueError):
+                    final_json_prompt(dict(body, prompt=question), rendered)
+            clean = dict(body, prompt='Bagaimana struktur OUSDT saat ini?')
+            self.assertTrue(final_json_prompt(body, cache(Path(directory)).original(clean))
+                            .startswith(clean['prompt']))
+
     def test_native_pending_review_private_marker_and_matching_schema(self):
         pending_body = request(review=True)
         with patch('agent.native_pending_protocol.time.time', return_value=NOW):
