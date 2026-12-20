@@ -197,7 +197,7 @@ class Controller:
         reference = hashlib.sha256(cycle["order_id"].encode()).hexdigest()
         symbol = cycle["active"]
         text = (f"PENDING_REVIEW symbol={symbol}\norder_ref: {reference}\n"
-                f"Evaluasi LIMIT {symbol} yang belum terisi penuh selama 5 jam. "
+                f"Evaluasi LIMIT {symbol} yang belum terisi penuh setelah 2 jam. "
                 "Berdasarkan chart dan data terbaru, Neurobro pilih TAHAN atau BATALKAN sisa pending. "
                 "Jangan ubah posisi yang telah terisi. Jawab keputusan eksplisit dan alasan singkat.")
         return text if question is None else text + "\nPertanyaan lanjutan: " + question
@@ -241,7 +241,7 @@ class Controller:
     def _new_cycle(self, account):
         reviews = self.memory.get("pending_reviews", {})
         due = sorted((p for p in account.pending if p.owned and p.quantity > p.executed_quantity and
-            self.clock() >= reviews.get(p.order_id, p.created_at) + 5 * 3600), key=lambda p: p.created_at)
+            self.clock() >= reviews.get(p.order_id, p.created_at) + 2 * 3600), key=lambda p: p.created_at)
         if due:
             order = due[0]
             cycle = {"id": uuid.uuid4().hex, "day": account.jakarta_day, "kind": "PENDING",

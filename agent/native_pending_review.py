@@ -1,4 +1,4 @@
-"""Five-hour reviews inside the existing native Coordinator and LIVE gateway.
+"""Two-hour reviews inside the existing native Coordinator and LIVE gateway.
 
 This module never runs a second coordinator or implements an exchange client.
 The native plan verifier, browser receipt verifier, order reconciliation,
@@ -34,7 +34,7 @@ from .native_pending_protocol import (OPERATION_PATTERN, review_schema,
     _context_valid, _utc_instant, _number, closed_review_materials)
 
 
-REVIEW_SECONDS = 5 * 60 * 60
+REVIEW_SECONDS = 2 * 60 * 60
 RETRY_SECONDS = 60
 JOURNAL_NAME = 'agent-pending-reviews.sqlite3'
 _UNRESOLVED = ('REVIEWING', 'CANCEL_PREPARED', 'NEEDS_REVIEW')
@@ -369,6 +369,26 @@ def _set_state(journal, operation, state, *, decision=None, next_due=None,
         'result=COALESCE(?,result) WHERE operation=?',
         (state, decision, next_due, source_sha256,
          None if result is None else _json(result), operation))
+
+
+def _review_due(db, latest, accepted, now):
+    """Shorten only an exact, receipted legacy TAHAN. Leave the journal intact."""
+    if latest is None:
+        return accepted + REVIEW_SECONDS
+    due = latest['next_due']
+    if (latest['state'] != 'COMPLETE' or latest['decision'] != 'TAHAN'
+            or not _finite(due) or due <= now or not latest['result']):
+        return due
+    receipt = json.loads(latest['result'])
+    decided = receipt.get('decision_at') if type(receipt) is dict else None
+    if (not _finite(decided) or due != decided + 5 * 3600
+            or decided < latest['created'] or decided + REVIEW_SECONDS > now):
+        return due
+    # Never accelerate an unverified receipt, a pause or a cancellation.
+    proof = _decision_receipt(db, latest['operation'], now=now)
+    if any(receipt.get(k) != proof[k] for k in ('decision_at', 'assistant_sha256', 'reason')):
+        raise PendingReviewUnavailable('PENDING_REVIEW_DECISION_RECEIPT_UNVERIFIED')
+    return decided + REVIEW_SECONDS
 
 
 def _accepted_at(row, entry=None, *, now=None):
@@ -706,7 +726,7 @@ _RECEIVED_DECISION_CLAIMS = ("state='REVIEWING' OR (state='PAUSED' AND decision=
 def _recover_completed_decisions(coordinator, journal, native, now):
     """Drain completed replies without replaying their browser operations.
 
-    A retained TAHAN keeps its original five-hour clock. A cancellation that
+    A retained TAHAN keeps its original decision timestamp. A cancellation that
     was never prepared is not blindly applied after an interruption: one new
     current-order review may discuss that recorded decision with fresh charts.
     CANCEL_PREPARED ambiguity remains under the original gateway reconciliation.
@@ -1024,7 +1044,7 @@ def review_then_advance(coordinator, account, today):
                     if str(error) != 'PENDING_REVIEW_ACCEPTED_AT_UNAVAILABLE':
                         raise
                     accepted = created
-                next_due = latest['next_due'] if latest is not None else accepted + REVIEW_SECONDS
+                next_due = _review_due(coordinator.db, latest, accepted, now)
                 if not _finite(next_due):
                     raise PendingReviewUnavailable('PENDING_REVIEW_CHECKPOINT_UNVERIFIED')
                 if created <= now - REVIEW_SECONDS and next_due <= now:
@@ -1069,7 +1089,7 @@ def review_then_advance(coordinator, account, today):
             return coordinator.advance_execution(account, today)
         # Only a verified pending entry remainder needs a new conversation.
         # A fully filled protected position must not starve existing response
-        # recovery merely because its acceptance time is more than five hours old.
+        # recovery merely because its review deadline has passed.
         # A prior native browser send with unknown outcome must not be
         # overlapped by a new pending-review conversation. Monitoring continues.
         phase = 'CHECK_UNRESOLVED_RESEARCH'

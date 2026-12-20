@@ -1,4 +1,4 @@
-"""Offline tests of the native five-hour lifecycle; no HTTP, browser or orders."""
+"""Offline tests of the native two-hour lifecycle; no HTTP, browser or orders."""
 import ast
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -315,7 +315,50 @@ class PendingReviewTests(unittest.TestCase):
         self.assertEqual(self.coordinator.ask_count, 0)
         self.assertFalse((self.root / pending.JOURNAL_NAME).exists())
 
-    def test_tahan_uses_bound_request_and_retains_previous_day_pending_for_five_more_hours(self):
+    def test_two_hour_boundary_uses_exchange_time_not_older_intent(self):
+        start = int(self.now) - 7200
+        self.accepted = datetime.fromtimestamp(start, timezone.utc).isoformat()
+        with patch.object(pending.time, 'time', return_value=start + 7199):
+            self.assertEqual(self.run_tick()['bot_status'], 'ORIGINAL_ADVANCE_UNCHANGED')
+            self.assertEqual(self.coordinator.ask_count, 0)
+        with patch.object(pending.time, 'time', return_value=start + 7200):
+            self.assertEqual(self.run_tick()['bot_status'], 'ENTRY_PENDING')
+            self.assertEqual(self.claims()[0]['next_due'], start + 14400)
+            self.run_tick()
+            self.assertEqual(self.coordinator.ask_count, 1)
+            self.assertEqual(self.coordinator.gateway.cancel_count, 0)
+
+    def test_legacy_tahan_reuses_receipt_once_at_two_hours_without_rewriting_history(self):
+        with patch.object(pending.time, 'time', return_value=self.now):
+            self.run_tick()
+        with pending._journal(self.db, create=True) as journal:
+            journal.execute('UPDATE pending_reviews SET next_due=?', (self.now + 18000,))
+        original = self.claims()[0]
+        for offset, count in ((7199, 1), (7200, 2), (7201, 2)):
+            now = self.now + offset
+            self.today = datetime.fromtimestamp(now, ZoneInfo('Asia/Jakarta')).date().isoformat()
+            with patch.object(pending.time, 'time', return_value=now):
+                self.run_tick()
+                self.assertEqual(self.coordinator.ask_count, count)
+        self.assertEqual(self.claims()[0], original)
+        self.assertEqual(self.claims()[1]['next_due'], self.now + 14400)
+        self.assertEqual(self.coordinator.gateway.cancel_count, 0)
+
+    def test_legacy_due_change_never_accelerates_retry_or_unverified_decision(self):
+        with patch.object(pending.time, 'time', return_value=self.now):
+            self.run_tick()
+        claim = self.claims()[0]
+        claim['next_due'] = self.now + 18000
+        now = self.now + 7200
+        for fields in ({'state': 'PAUSED'}, {'state': 'UNSENT'}, {'decision': 'BATALKAN'},
+                       {'next_due': self.now + 18001}):
+            row = {**claim, **fields}
+            self.assertEqual(pending._review_due(self.db, row, self.now, now), row['next_due'])
+        self.db.execute('DELETE FROM research_browser_responses')
+        with self.assertRaises(pending.PendingReviewUnavailable):
+            pending._review_due(self.db, claim, self.now, now)
+
+    def test_tahan_uses_bound_request_and_retains_previous_day_pending_for_two_more_hours(self):
         result = self.run_tick()
         self.assertEqual(result['bot_status'], 'ENTRY_PENDING')
         self.assertEqual(self.coordinator.ask_count, 1)

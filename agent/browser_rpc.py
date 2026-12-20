@@ -251,7 +251,7 @@ class BrowserRPCService:
                     header = PENDING_HEADER.match(request_text)
                     if header:
                         symbol, order_ref = header.groups()
-                        template = (f"Evaluasi LIMIT {symbol} yang belum terisi penuh selama 5 jam. "
+                        template = (f"Evaluasi LIMIT {symbol} yang belum terisi penuh setelah 2 jam. "
                             "Berdasarkan chart dan data terbaru, Neurobro pilih TAHAN atau BATALKAN sisa pending. "
                             "Jangan ubah posisi yang telah terisi. Jawab keputusan eksplisit dan alasan singkat.")
                         remainder = request_text[header.end():]

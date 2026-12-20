@@ -85,7 +85,7 @@ class ExistingBackendAdapterTests(unittest.TestCase):
             "message_id": "pending-message1", "symbol": "BTCUSDT", "phase": "PENDING_REVIEW",
             "order_ref": order_ref, "request_id": "f"*64,
             "request_text": "PENDING_REVIEW symbol=BTCUSDT\norder_ref: " + order_ref + "\n"
-                "Evaluasi LIMIT BTCUSDT yang belum terisi penuh selama 5 jam. "
+                "Evaluasi LIMIT BTCUSDT yang belum terisi penuh setelah 2 jam. "
                 "Berdasarkan chart dan data terbaru, Neurobro pilih TAHAN atau BATALKAN sisa pending. "
                 "Jangan ubah posisi yang telah terisi. Jawab keputusan eksplisit dan alasan singkat.",
             "text": "BATALKAN", "response_sha256": hashlib.sha256(b"BATALKAN").hexdigest(),
