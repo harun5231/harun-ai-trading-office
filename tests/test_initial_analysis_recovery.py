@@ -12,7 +12,7 @@ from agent.neurobro_reply import public_analysis_prompt
 from tests import test_native_received_analysis as native, test_top50_release as ranked
 from worker import analysis_response_recovery as recovery
 from worker.core import Review
-from worker.screening_response_recovery import ANALYSIS_HOLD_ENDED_RETURN_HOOK
+from worker.screening_response_recovery import ANALYSIS_HOLD_ENDED_RETURN_HOOK, TOP50_OPEN_ENDED_RETURN_HOOK
 
 
 class InitialAnalysisRecoveryTests(unittest.TestCase):
@@ -95,10 +95,10 @@ class InitialAnalysisRecoveryTests(unittest.TestCase):
         value = receipt['value']
         outer, inner = value['chain']
         hook = '/app/agent/native_browser_hook.py'
-        outer['frames'][0]['line'] = 1227
+        outer['frames'][0]['line'] = 1243
         inner['frames'] = [dict(file='/app/browser_runtime/dom.py', function='ask', line=522),
-                           dict(file=hook, function='delegated_answer', line=1091),
-                           dict(file=hook, function='unknown', line=340)]
+                           dict(file=hook, function='delegated_answer', line=1103),
+                           dict(file=hook, function='unknown', line=348)]
         path = c.root / receipt['name']
         path.write_text(recovery.wire(value, ascii=True))
         path.chmod(0o600)
@@ -119,6 +119,21 @@ class InitialAnalysisRecoveryTests(unittest.TestCase):
         result, now = self.posted()
         recovery._retire_unknown_analysis(self.f.provider, result, now=now)
         self.assertIsNone(self.f.row('api_requests')['output'])
+        self.rank.check_restart_after_noexec('UNKNOWN_NOEXEC')
+
+    def test_previous_hook_still_requires_its_own_deadline_frames(self):
+        result, now = self.posted()
+        entry = result['observation']['analysis_ended_return']
+        entry['hook_source_sha256'] = TOP50_OPEN_ENDED_RETURN_HOOK
+        with self.assertRaises((Review, ValueError)):
+            recovery._retire_unknown_analysis(self.f.provider, self.f.seal(result), now=now)
+        value = entry['value']
+        outer,inner = value['chain']
+        outer['frames'][0]['line'] = 1227
+        inner['frames'][1]['line'] = 1091
+        inner['frames'][2]['line'] = 340
+        entry.update(sha256=recovery.digest(value), bytes=len(recovery.wire(value,ascii=True).encode()))
+        recovery._retire_unknown_analysis(self.f.provider, self.f.seal(result), now=now)
         self.rank.check_restart_after_noexec('UNKNOWN_NOEXEC')
 
     def test_timeout_alone_or_changed_evidence_cannot_retire(self):

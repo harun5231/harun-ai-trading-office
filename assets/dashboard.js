@@ -414,6 +414,8 @@
       balance: account?.usdt_wallet_balance ?? null, usdt_wallet_balance: account?.usdt_wallet_balance ?? null,
       active_positions: account?.active_positions ?? null, pnl_today: reports?.pnl_today_usdt ?? null,
       trades_today: reports?.trades_today ?? null, generated_at: online ? snapshot?.generated_at : new Date().toISOString(),
+      office_live: online ? snapshot?.office_live ?? null : null,
+      position_symbols: account?.positions?.map(row => row?.symbol) ?? [],
       events: online ? snapshot?.activity ?? [] : [], trades: [],
       employees: online ? snapshot?.employees ?? [] : [], execution_gateway: online ? snapshot?.robot.execution_gateway ?? null : null,
       // Office screens consume the existing snapshot only. Symbol counts are not order counts.
@@ -886,6 +888,16 @@
     if (!response.ok) throw Object.assign(Error('Worker HTTP '+response.status), { status: response.status });
     return response.json();
   }
+  // Only a visible dashboard with live worker support needs the faster cadence.
+  // Keep a single in-flight authenticated GET, including during a settings save.
+  let fastOffice = false;
+  function updateCadence() {
+    const fast = Boolean(online && !document.hidden && snapshot?.robot.robot_on && snapshot.office_live?.checked_at);
+    if (timer === null || fastOffice === fast) return;
+    fastOffice = fast;
+    clearInterval(timer);
+    timer = setInterval(poll, fast ? 1000 : 5000);
+  }
   async function poll() {
     if (!origin || polling || saving) return;
     const currentGeneration = generation, currentRevision = revision; polling = true;
@@ -916,7 +928,7 @@
       online = false; message = error.message+'. Data terakhir bukan pembaruan terkini.'; publish(); paint();
     } finally {
       if (currentGeneration === generation) {
-        polling = false;
+        polling = false; updateCadence();
         if (refreshRequested && !saving) { refreshRequested = false; poll(); }
       }
     }
@@ -940,7 +952,7 @@
   }
   function disconnect() {
     clearLoginAccess();
-    generation++; revision++; clearInterval(timer); timer = null; token = ''; origin = ''; snapshot = null;
+    generation++; revision++; fastOffice = false; clearInterval(timer); timer = null; token = ''; origin = ''; snapshot = null;
     researchOwnerNotice = null; pendingAnnouncement = null; failedAccessStatus = null; syncOwnerNotice();
     billingMonth = billingRecord = billingDraft = billingHistory = null; billingEditing = null; billingScheduleDrafts = {}; billingBusy = false; billingMessage = '';
     polling = false; saving = false; refreshRequested = false; online = false;
@@ -955,7 +967,7 @@
     if (view === 'billing' && !billingRecord) loadBilling();
   }));
   document.getElementById('panelClose').addEventListener('click', () => { panel.hidden = true; });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { publish(); paint(); poll(); } });
+  document.addEventListener('visibilitychange', () => { updateCadence(); if (!document.hidden) { publish(); paint(); poll(); } });
   window.addEventListener('pagehide', () => { disconnect(); });
   paintStats();
 })();

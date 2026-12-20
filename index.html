@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Trading Terminal</title>
 <link rel="stylesheet" href="assets/workflow.css?v=e2eedc89c974">
-<link rel="stylesheet" href="assets/terminal.css?v=3">
+<link rel="stylesheet" href="assets/terminal.css?v=4">
 </head>
 <body>
 <main class="terminal" aria-label="Dashboard trading">
@@ -25,12 +25,11 @@
   <button id="neurobroMenu" data-view="neurobro" class="menu-item neurobro-menu">◈ <span>LOGIN NEURO<small id="neurobroMenuStatus">Status belum tersedia</small></span></button>
 </div>
       </div>
-      <section class="terminal-roles" aria-labelledby="roleTitle">
-        <h2 id="roleTitle">Aktivitas Office</h2>
-        <div class="terminal-role" data-role="agent"><i aria-hidden="true">◉</i><strong>Agent</strong><small>Pemahaman balasan</small><span data-role-label>Belum diketahui</span></div>
-        <div class="terminal-role" data-role="neuro"><i aria-hidden="true">◈</i><strong>Neurobro</strong><small>Analisis chart</small><span data-role-label>Belum diketahui</span></div>
-        <div class="terminal-role" data-role="risk"><i aria-hidden="true">◇</i><strong>Risk Manager</strong><small>Validasi risiko</small><span data-role-label>Belum diketahui</span></div>
-        <div class="terminal-role" data-role="binance"><i aria-hidden="true">ϟ</i><strong>Binance</strong><small>Eksekusi dan proteksi</small><span data-role-label>Belum diketahui</span></div>
+      <section class="terminal-roles" aria-label="Tim trading">
+        <div class="terminal-role" data-role="agent"><i aria-hidden="true">◉</i><strong>Agent</strong><span data-role-label>Tidak Aktif</span></div>
+        <div class="terminal-role" data-role="neuro"><i aria-hidden="true">◈</i><strong>Neurobro</strong><span data-role-label>Tidak Aktif</span></div>
+        <div class="terminal-role" data-role="risk"><i aria-hidden="true">◇</i><strong>Risk Manager</strong><span data-role-label>Tidak Aktif</span></div>
+        <div class="terminal-role" data-role="binance"><i aria-hidden="true">ϟ</i><strong>Binance</strong><span data-role-label>Tidak Aktif</span></div>
       </section>
     </aside>
     <div class="terminal-stream">
@@ -73,8 +72,8 @@
         </section>
       <section class="terminal-panel">
         <h2>Ranking Top 50</h2>
-        <table><thead><tr><th scope="col">Rank</th><th scope="col">Simbol</th><th scope="col">Status</th></tr></thead>
-        <tbody id="terminalRanking"><tr><td colspan="3">Ranking belum tersedia di status worker.</td></tr></tbody></table>
+        <table aria-label="Lima keputusan terakhir Neurobro"><thead><tr><th scope="col">Rank</th><th scope="col">Simbol</th><th scope="col">Status</th></tr></thead>
+        <tbody id="terminalRanking"><tr><td colspan="3">Belum ada keputusan terverifikasi.</td></tr></tbody></table>
       </section>
     </div>
   </div>
@@ -84,7 +83,7 @@
 <p>Hubungkan worker untuk membaca akun dan status robot.</p>
 </div></div>
 
-<script type="module" src="assets/terminal.mjs?v=2"></script>
-<script src="assets/dashboard.js?v=terminal-motion-1"></script>
+<script type="module" src="assets/terminal.mjs?v=3"></script>
+<script src="assets/dashboard.js?v=office-live-1"></script>
 </body>
 </html>

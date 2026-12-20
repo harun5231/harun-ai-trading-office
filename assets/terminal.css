@@ -7,7 +7,7 @@ button:focus-visible{outline:2px solid var(--green);outline-offset:3px}
 .stats,.terminal-layout,.terminal-pair,.terminal-summary{display:grid;gap:12px}
 .stats,.terminal-summary{grid-template-columns:repeat(3,minmax(0,1fr))}
 .stat,.terminal-sidebar,.terminal-panel,.info-panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:15px;min-width:0}
-.stat span,.terminal dt,.terminal-caption,.terminal-role small,.terminal-role span{color:var(--muted);font-size:.8rem}
+.stat span,.terminal dt,.terminal-caption,.terminal-role span{color:var(--muted);font-size:.8rem}
 .stat b{display:block;margin-top:7px;font-size:clamp(.84rem,2.2vw,1.4rem);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .positive{color:var(--green)}.stat:nth-child(2) b:not(.positive){color:#f4adbb}
 .terminal-layout{grid-template-columns:minmax(175px,30%) minmax(0,1fr);margin-top:12px}
@@ -18,11 +18,11 @@ button:focus-visible{outline:2px solid var(--green);outline-offset:3px}
 .menu-toggle,.menu-item,.panel-close{min-height:44px;background:#103429;border:1px solid var(--line);border-radius:8px;padding:8px 10px;color:var(--ink)}
 .menu-toggle,.menu-item{display:block;text-align:left;width:100%}.menu-drawer{margin-top:8px;display:grid;gap:6px}
 .menu-item.active{border-color:#5a957c}.menu-item small{display:block;color:var(--muted);font-size:.77rem}
-.terminal-roles{display:grid;gap:9px}.terminal-roles h2{margin-bottom:2px}
+.terminal-roles{display:grid;gap:9px}
 .terminal-role{--accent:var(--green);border:1px solid var(--line);border-radius:9px;padding:10px;background:#0b2a21;transition:border-color .22s, background .22s}
 .terminal-role[data-role=neuro]{--accent:#c5acff}.terminal-role[data-role=risk]{--accent:#f6cb85}.terminal-role[data-role=binance]{--accent:#87dcfa}
 .terminal-role strong{text-transform:uppercase;font-size:.83rem;color:var(--accent);display:block}
-.terminal-role small,.terminal-role span{display:block;margin-top:5px}
+.terminal-role span{display:block;margin-top:5px}
 .terminal-role[data-active=true]{border-color:var(--accent);box-shadow:inset 3px 0 var(--accent);background:#143e2f}
 .terminal-ticker{display:flex;gap:7px;overflow:auto;padding:1px 1px 6px;scrollbar-width:thin;min-height:31px}
 .terminal-chip{flex:none;padding:4px 8px;border:1px solid var(--line);border-radius:6px;color:var(--muted);font-size:.74rem}
@@ -48,7 +48,7 @@ button:focus-visible{outline:2px solid var(--green);outline-offset:3px}
 .stats,.terminal-layout,.terminal-stream,.terminal-pair,.terminal-summary{gap:var(--g)}
 .terminal-layout{grid-template-columns:minmax(0,29%) minmax(0,1fr);margin-top:var(--g)}
 .stat,.terminal-panel,.terminal-sidebar{padding:var(--pad);border-radius:6px}
-.stat span,.terminal dt,.terminal-caption,.terminal-role small,.terminal-role span{font-size:var(--micro);line-height:1.3}
+.stat span,.terminal dt,.terminal-caption,.terminal-role span{font-size:var(--micro);line-height:1.3}
 .stat b{margin-top:2px;font-size:clamp(.77rem,3.4vw,1.15rem)}
 .terminal h2{font-size:clamp(.65rem,2.6vw,.86rem);line-height:1.15;margin:0 0 var(--g);letter-spacing:0}
 .terminal-sidebar{display:flex;flex-direction:column;gap:var(--g);background:#091f18}
@@ -56,12 +56,20 @@ button:focus-visible{outline:2px solid var(--green);outline-offset:3px}
 .terminal-menu .menu-toggle{min-height:44px;padding:4px 6px;border-radius:4px;font-size:var(--micro)}
 .terminal-menu .menu-drawer{position:absolute;top:100%;left:0;z-index:6;width:min(250px,85vw);background:#0b241d;border:1px solid var(--line);border-radius:6px;padding:5px;box-shadow:0 8px 18px #0008}
 .terminal-roles{gap:var(--g);grid-auto-rows:min-content}
-.terminal-roles h2{margin:0;color:var(--muted)}
+/* Keep the original rail and card footprints after removing the captions. */
+.terminal-roles::before{content:"";font-size:clamp(.65rem,2.6vw,.86rem);height:1.15em}
+.terminal-role{--space:1.3em}
+@media(max-width:560px){.terminal-roles::before{height:2.3em}}
+@media(max-width:605px){.terminal-role[data-role=binance]{--space:2.6em}}
+@media(max-width:548px){.terminal-role[data-role=agent]{--space:2.6em}}
+@media(max-width:505px){.terminal-role[data-role=risk]{--space:2.6em}}
+@media(max-width:402px){.terminal-role[data-role=neuro]{--space:2.6em}}
+@media(max-width:348px){.terminal-role[data-role=binance]{--space:3.9em}}
 .terminal-role{display:grid;grid-template-columns:1.3em minmax(0,1fr);align-items:center;gap:2px 4px;padding:var(--pad);border-radius:5px;font-size:var(--micro);line-height:1.25;min-width:0}
 .terminal-role strong{font-size:inherit;overflow-wrap:normal}
 .terminal-role i{display:grid;place-items:center;color:var(--accent);font-style:normal;background:#133a2e;border-radius:4px;min-height:1.35em}
-.terminal-role small,.terminal-role span{grid-column:1/-1;margin:1px 0 0;overflow-wrap:break-word}
-.terminal-role small{color:var(--ink)}.terminal-role[data-active=true]{box-shadow:inset 2px 0 var(--accent),0 0 10px color-mix(in srgb,var(--accent) 18%,transparent)}
+.terminal-role span{grid-column:1/-1;margin:calc(var(--space) + 4px) 0 0;overflow-wrap:break-word}
+.terminal-role[data-active=true]{box-shadow:inset 2px 0 var(--accent),0 0 10px color-mix(in srgb,var(--accent) 18%,transparent)}
 .terminal-caption{margin:0 0 var(--g)}
 .terminal-ticker{gap:var(--g);padding:0 1px 2px;min-height:1.65rem}
 .terminal-chip{font-size:var(--micro);padding:2px 5px;border-radius:4px}
@@ -84,7 +92,7 @@ button:focus-visible{outline:2px solid var(--green);outline-offset:3px}
   .terminal-role[data-active=true] i{animation:office-signal 1.55s ease-in-out infinite}
   @keyframes office-signal {
     0%,100%{box-shadow:0 0 0 transparent}
-    50%{box-shadow:0 0 9px currentColor;text-shadow:0 0 4px currentColor}
+    50%{transform:scale(1.12);box-shadow:0 0 9px currentColor;text-shadow:0 0 4px currentColor}
   }
 
   .terminal-flow li,.terminal-flow li span{position:relative}
@@ -101,6 +109,9 @@ button:focus-visible{outline:2px solid var(--green);outline-offset:3px}
     background:radial-gradient(circle,currentColor 1.5px,transparent 2px) left center/4px 4px no-repeat;
     animation:office-route 1.6s linear infinite
   }
+  .terminal-flow li[data-active=true][data-returning=true]::before{animation-direction:reverse}
+  .terminal-flow li[data-active=true]:not(:first-child) svg{animation:office-work 1.55s ease-in-out infinite}
+  @keyframes office-work{50%{transform:translateY(-6%) scale(1.08)}}
   @keyframes office-route {
     0%{transform:translateX(0);opacity:0}
     10%,80%{opacity:1}

@@ -169,7 +169,7 @@ class DurableEvaluationTests(unittest.TestCase):
         module = self.module()
         source = Path(__file__).resolve().parents[1] / 'vps_native/worker/api_service.py'
         node = next(node for node in ast.parse(source.read_bytes()).body if isinstance(node, ast.FunctionDef) and node.name == 'office_snapshot')
-        scope = dict(__package__='worker', robot_snapshot=lambda c, r: r, session_status=lambda: {})
+        scope = dict(__package__='worker', robot_snapshot=lambda c, r: r, office_research=lambda result: {})
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), 'exec'), scope)
         import threading
         controller = SimpleNamespace(directory=self.path, lock=threading.Lock(),

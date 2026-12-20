@@ -32,8 +32,31 @@ function decimal(value) {
 function count(value) { return Number.isInteger(value) && value >= 0 && value <= 10000 ? value : null; }
 function fresh(at, now, ttl) { return at !== null && now >= at && now - at < ttl; }
 function iso(at) { return at === null ? null : new Date(at).toISOString(); }
+const OFFICE_TTL = 7500;
+const coin = symbol => typeof symbol === 'string' && /^[A-Z0-9]{1,24}USDT$/.test(symbol);
+const rank = n => Number.isInteger(n) && n >= 1 && n <= 50 ? n : null;
+function officeData(value) {
+  if (!value || typeof value !== 'object') return null;
+  const item = row => coin(row?.symbol) ? {symbol:row.symbol,rank:rank(row.rank)} : null;
+  const seen = new Set();
+  const rankings = [];
+  for (const row of Array.isArray(value.rankings) ? value.rankings.slice(0, 50) : []) {
+    const candidate = item(row);
+    if (!candidate?.rank || seen.has(row.symbol) || !['HOLD','LONG','SHORT'].includes(row.status)) continue;
+    seen.add(row.symbol);
+    rankings.push({...candidate,status:row.status});
+    if (rankings.length === 5) break;
+  }
+  const tasks = (Array.isArray(value.tasks) ? value.tasks.slice(0, 2) : []).flatMap(row =>
+    item(row) && ['COMPOSE','SEND','ANALYZE','REVIEW','VALIDATE','EXECUTE','PROTECT'].includes(row.phase)
+      ? [{...item(row),phase:row.phase}] : []);
+  return {at:time(value.checked_at),focus:item(value.focus),tasks,rankings:rankings.sort((a,b)=>a.rank-b.rank)};
+}
 function copyTelemetry(value) {
-  return { ...value, events: (value.events ?? []).map(event => ({ ...event })),
+  return { ...value, office: value.office ? { ...value.office,
+      focus: value.office.focus ? {...value.office.focus} : null,
+      tasks: value.office.tasks.map(row=>({...row})), rankings: value.office.rankings.map(row=>({...row})) } : null,
+    positionSymbols: [...(value.positionSymbols ?? [])], events: (value.events ?? []).map(event => ({ ...event })),
     trades: [], recent_fills: (value.recent_fills ?? []).map(row => ({ ...row })), pending_entry_symbols: value.pending_entry_symbols ? [...value.pending_entry_symbols] : null,
     protection_observations: (value.protection_observations ?? []).map(row => ({ ...row })),
     risk_observations: (value.risk_observations ?? []).map(row => ({ ...row })), employees: (value.employees ?? []).map(employee => ({ ...employee })),
@@ -72,6 +95,8 @@ export function createStatusController({ onChange } = {}) {
       { connected: typeof gateway.connected === 'boolean' ? gateway.connected : null, status: text(gateway.status, 64), failure_code: text(gateway.failure_code, 80) } :
       null;
     return { status, generatedAt, phaseAt, accountAt, reportsAt, receivedAt, employees, events,
+      office: officeData(payload.office_live),
+      positionSymbols: Array.isArray(payload.position_symbols) ? payload.position_symbols.slice(0, 20).filter(coin) : [],
       waitReason: status === 'WAITING' ? text(payload.wait_reason, 80) : null,
       analysisBlocked: payload.analysis_blocked === true,
       robotOn: typeof payload.robot_on === 'boolean' ? payload.robot_on : null,
@@ -116,7 +141,11 @@ export function createStatusController({ onChange } = {}) {
     if (disposed) return;
     const now = Date.now();
     const transportFresh = Boolean(snapshot && snapshot.status !== 'OFFLINE' && fresh(snapshot.receivedAt, now, PHASE_FRESH_MS));
-    const phaseFresh = transportFresh && fresh(snapshot.phaseAt, now, PHASE_FRESH_MS);
+    const office = transportFresh && snapshot.office;
+    const observing = office && fresh(office.at, now, OFFICE_TTL);
+    // A browser dialogue may take longer than the last coordinator heartbeat.
+    const phaseFresh = transportFresh && (fresh(snapshot.phaseAt, now, PHASE_FRESH_MS) ||
+      Boolean(observing && office.tasks.length && snapshot.robotOn));
     const accountFresh = transportFresh && fresh(snapshot.accountAt, now, ACCOUNT_FRESH_MS);
     const fillsFresh = transportFresh && fresh(snapshot.fillsAt, now, PHASE_FRESH_MS);
     const reportsFresh = transportFresh && fresh(snapshot.reportsAt, now, PHASE_FRESH_MS);
@@ -196,6 +225,12 @@ export function createStatusController({ onChange } = {}) {
       status, robotOn: phaseFresh ? snapshot.robotOn : null, robot_on: phaseFresh ? snapshot.robotOn : null,
       connected: transportFresh, stale: Boolean(snapshot && (!phaseFresh || !transportFresh)),
       receivedAt: snapshot ? iso(snapshot.receivedAt) : null, updatedAt: phaseFresh ? iso(snapshot.phaseAt) : null,
+      positionSymbols: accountFresh ? snapshot.positionSymbols : [],
+      office: office ? {rankings: fresh(office.at, now, PHASE_FRESH_MS) ? office.rankings : [],
+        focus: observing && robotRunning ? office.focus : null,
+        tasks: observing && robotRunning ? office.tasks.filter(({phase}) =>
+          ['EXECUTE','PROTECT'].includes(phase) ? !blocked && gateway?.connected === true
+            : phase === 'VALIDATE' || !snapshot.analysisBlocked) : []} : null,
       events: transportFresh ? snapshot.events : [], trades: [],
       employees: phaseFresh ? snapshot.employees.map(({ id, name, status }) => ({ id, name, status: !nextRoles[id].known ? 'UNKNOWN' : robotOff ? 'OFF' : status })) : [],
       execution_gateway: phaseFresh ? gateway : null,
@@ -213,6 +248,8 @@ export function createStatusController({ onChange } = {}) {
     schedule([
       transportFresh ? snapshot.receivedAt + PHASE_FRESH_MS : null,
       ...snapshot?.risks.map(row => time(row.observed_at) + PHASE_FRESH_MS) ?? [],
+      observing ? office.at + OFFICE_TTL : null,
+      office && fresh(office.at, now, PHASE_FRESH_MS) ? office.at + PHASE_FRESH_MS : null,
       phaseFresh ? snapshot.phaseAt + PHASE_FRESH_MS : null,
       accountFresh ? snapshot.accountAt + ACCOUNT_FRESH_MS : null,
       reportsFresh ? snapshot.reportsAt + PHASE_FRESH_MS : null,

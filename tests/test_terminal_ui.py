@@ -28,12 +28,13 @@ class Item {
   querySelector(){return this.badge??=new Item();}
 }
 const make = key => elements.get(key) ?? (elements.set(key,new Item()),elements.get(key));
+const agent = make('agentCard'); agent.dataset.role='agent';
 const card = make('neuroCard'); card.dataset.role='neuro';
 const trade = make('tradeCard'); trade.dataset.role='binance';
 const risk = make('riskCard'); risk.dataset.role='risk';
 const exec = make('execRing'); exec.dataset.stage='execution';
 const ring=make('analysisRing'); ring.dataset.stage='analysis';
-globalThis.document={getElementById:make,createElement:()=>new Item(),querySelectorAll:key=>key.includes('data-role')?[card,trade,risk]:key.includes('data-stage')?[ring,exec]:[make('balance')]};
+globalThis.document={getElementById:make,createElement:()=>new Item(),querySelectorAll:key=>key.includes('data-role')?[card,trade,risk,agent]:key.includes('data-stage')?[ring,exec]:[make('balance')]};
 globalThis.window={matchMedia:()=>media,addEventListener:(name,cb)=>add.set(name,cb)};
 const link=(data)=>'data:text/javascript;base64,'+Buffer.from(data).toString('base64');
 const bridge=link(fs.readFileSync('assets/office3d/status-controller.js','utf8'));
@@ -124,4 +125,38 @@ data.last_decision={symbol:'ETHUSDT',status:'HOLD'};
 emit();make('balance').textContent='11';await Promise.resolve();
 assert.equal(make('terminalLastCoin').textContent,'ETHUSDT');
 assert.equal(animations.length,5);
+""")
+
+    def test_live_status_moves_just_the_current_role_and_replaces_rows(self):
+        self.run_terminal(r"""
+data.execution_gateway={connected:true};
+const office=data.office_live={checked_at:now,rankings:[],tasks:[],focus:null};
+const item={symbol:'SOLUSDT',rank:3};
+office.rankings=[{...item,status:'LONG'},{symbol:'ETHUSDT',rank:2,status:'HOLD'},
+    {symbol:'ZECUSDT',rank:6,status:'SHORT'}, {symbol:'UNVERIFIEDUSDT',rank:4,status:'NOEXEC'},
+    {symbol:'BTCUSDT',rank:1,status:'HOLD'}, {symbol:'XRPUSDT',rank:7,status:'HOLD'}];
+for (const [phase,role] of [['COMPOSE',agent],['SEND',agent],['ANALYZE',card],['REVIEW',agent],['VALIDATE',risk],['EXECUTE',trade],['PROTECT',trade]]) {
+  office.tasks=[{...item,phase}];emit();
+  for (const current of [agent,card,risk,trade]) {
+    assert.equal(current.dataset.active,String(current===role));
+    assert.equal(current.badge.textContent,current===role?'Aktif':'Tidak Aktif');
+  }
+  assert.equal(ring.dataset.returning,String(phase==='REVIEW'));
+  assert.equal(make('terminalCoin').textContent,'SOLUSDT');
+  assert.equal(String(make('terminalRank').textContent),'3');
+}
+const ranking=make('terminalRanking');
+assert.deepEqual(ranking.children.map(tr=>tr.children[1].textContent),['BTCUSDT','ETHUSDT','SOLUSDT','ZECUSDT','XRPUSDT']);
+office.rankings[3]={symbol:'ENAUSDT',rank:8,status:'LONG'};
+office.rankings.shift();
+office.tasks=[{...item,phase:'REVIEW'},{symbol:'XRPUSDT',rank:7,phase:'PROTECT'}];emit();
+assert.equal(agent.dataset.active,'true');assert.equal(trade.dataset.active,'true');
+assert.equal(ranking.children[4].children[1].textContent,'ENAUSDT');
+office.checked_at=new Date(Date.now()-10000).toISOString();emit();
+assert.equal(trade.dataset.active,'false');assert.equal(agent.dataset.active,'false');
+assert.equal(make('terminalCoin').textContent,'—');
+office.checked_at=now;office.tasks=[];office.focus=item;data.status='POSITION_PROTECTED';emit();
+assert.equal(make('terminalCoin').textContent,'SOLUSDT');assert.equal(trade.dataset.active,'false');
+data.status='OFFLINE';emit();
+assert.equal(make('terminalCoin').textContent,'—');assert.equal(ranking.children.length,1);
 """)
