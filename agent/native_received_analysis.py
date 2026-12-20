@@ -1073,6 +1073,119 @@ def _validate_expired_sent_lookup(room, payload, current, saved, snapshot, prior
     return result
 
 
+class _FirstAnalysisHistory:
+    """Continue the bounded search for a first, unanchored SENT analysis.
+
+    A cursor only changes search order. An expiry witness additionally needs
+    every distinct, settled foreign conversation in the unchanged sidebar.
+    """
+    def __init__(self, room, payload, record, capture):
+        from .native_received_screening import read_ended_return
+        self.room, self.payload, self.record = room, payload, record
+        self.root = room.store.root
+        self.key = native_digest([payload['request_sha256'], record])
+        self.name = 'initial-analysis-history-' + self.key + '.json'
+        self.prompt = capture['rendered_prompt_receipt']['rendered_prompt']
+        self.stamps = re.findall(r'Waktu data: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\.\d{3} UTC\.', self.prompt)
+        self.ended = read_ended_return(self.root, payload)
+        self.complete = False
+        self.suspect = False
+        self.normalized = ' '.join(self.prompt.split())
+        self.check(capture['rows'])
+
+    def check(self, rows):
+        # A partial echo prevents retirement even though it cannot authenticate
+        # the turn. Continue trying to find the full prompt in this case.
+        for row in rows:
+            text = row.get('text') or ''
+            if (self.payload['marker'] in text or any(stamp in text for stamp in self.stamps)
+                    or ' '.join(text.split()) == self.normalized):
+                self.suspect = True
+
+    def order(self, ordered):
+        from .native_analysis_terminal import ended_initial_wait
+        self.titles = native_digest([[row['text'], row['label']] for row, _ in ordered])
+        self.count = len(ordered)
+        now = time.time()
+        self.allowed = (0 < self.count <= 512 and len(self.stamps) == 1
+                        and ended_initial_wait(self.ended) and now >= self.ended['value']['at'] + 45)
+        self.seen, self.started, self.index = {}, now, 0
+        folder = _directory(self.root)
+        try:
+            try:
+                old = json.loads(_private_file(folder, self.name, 65536), object_pairs_hook=pairs)
+            except FileNotFoundError:
+                return ordered
+        finally:
+            os.close(folder)
+        need(old['key'] == self.key and type(old['suspect']) is bool)
+        self.suspect |= old['suspect']
+        if old['titles'] == self.titles and self.count and 0 <= now - old['started'] <= 3500:
+            self.index = old['next'] % self.count
+            if not self.allowed or old['started'] < self.ended['value']['at'] + 45:
+                return ordered[self.index:] + ordered[:self.index]
+            self.seen, self.started = old['seen'], old['started']
+            keys = {str(i) for i in range(self.count)}
+            need(all(k in keys and re.fullmatch('[0-9a-f]{64}', v)
+                     for k,v in self.seen.items()))
+        return ordered[self.index:] + ordered[:self.index]
+
+    def save(self):
+        from .native_turn_batch import _write
+        _write(self.root, self.name, dict(key=self.key, titles=self.titles, seen=self.seen,
+            started=self.started, next=self.index, suspect=self.suspect), replace=True)
+
+    def advance(self):
+        # Move past even a slow candidate next time. It remains unverified
+        # until a later visit actually observes a stable change of room.
+        self.current = str(self.index)
+        self.index = (self.index + 1) % self.count
+        self.save()
+
+    def foreign(self, rows):
+        if (not self.allowed or self.suspect or self.room.bridge.page.url != self.record['url']
+                or len(rows) < 2 or rows[-2].get('role') != 'user'
+                or rows[-1].get('role') != 'assistant' or rows[-1].get('complete') is not True
+                or not all(row.get('text') for row in rows[-2:])):
+            return False
+        # Ignore presentation-only ID changes. The same content seen under
+        # two different sidebar buttons cannot account for two conversations.
+        token = native_digest([[row.get('role'), row.get('text')] for row in rows])
+        if self.seen.get(self.current, token) != token:
+            self.seen.clear()
+        self.seen[self.current] = token
+        self.save()
+        self.complete = len(set(self.seen.values())) == self.count
+        return self.complete
+
+    def seal(self, actor, capture):
+        from .native_screening_recovery import _room_record
+        raw = self.room.bridge
+        _gate(actor)
+        current = _room_record(self.root, self.payload['operation'][:10], allow_sent=True)
+        snapshot = current.pop('_journal_snapshot')
+        need(snapshot['state'] == 'SENT' and current == self.record and not self.suspect
+             and self.complete and capture['stable_snapshot_reads'] == 4
+             and not capture['room_witness']['native_room_matches']
+             and not capture['operation_scope']['verified'] and not capture['file_tiles']
+             and not capture['receipt_files'] and not capture['review_receipts']
+             and not capture.get('manual_context_receipts') and len(capture['prepared_materials']) == 1
+             and not _has_analysis_continuation_admission(self.root, self.payload)
+             and raw.page.url == self.record['url'] and raw.status(maintenance_allowed=lambda: False) == 'CONNECTED')
+        capture['session_observation'] = copy.deepcopy(raw.session_observation())
+        choices = self.room.history.rows()
+        _gate(actor)
+        need(capture['session_observation'].get('reason') == 'CONNECTED'
+             and native_digest([[row['text'], row['label']] for row in choices]) == self.titles
+             and self.room.full_turns() == capture['rows'] and raw.page.url == self.record['url'])
+        capture['analysis_ended_return'] = self.ended
+        capture['analysis_history_absence'] = dict(kind='NATIVE_INITIAL_ANALYSIS_EXHAUSTED_V1',
+            started_at=self.started, finished_at=time.time(), choices_sha256=self.titles,
+            choices_count=self.count, selected_count=self.count, stable_count=self.count,
+            target_matches=0, marker_mentions=0, stamp_mentions=0, actor_owned=True, sidebar_unchanged=True,
+            observations_sha256=native_digest(self.seen))
+
+
 def observe(actor, delegated, value):
     payload = validate(value); _gate(actor)
     screening = value['action']=='SCREENING_RECEIVED_OBSERVE'
@@ -1154,6 +1267,7 @@ def observe(actor, delegated, value):
             search = None
             analysis_search = False
             analysis_marker_seen = False
+            first_search = None
             initial_search_exhausted = False
             if (generic and not screening and history_state == 'BOUND'
                     and capture['status'] == 'CONNECTED' and not restore_needed
@@ -1282,7 +1396,22 @@ def observe(actor, delegated, value):
                     # Leave time for the existing final source and session checks.
                     if screening:
                         raw.operation_deadline -= 2
+                    if (generic and not screening and 'target' not in restore_options
+                            and restore_state == 'SENT' and record['anchors'] == []
+                            and record['marker'] == payload['marker']
+                            and record['first_prompt_sha256'] == text_sha(cached['rendered_prompt'].replace('\r\n', '\n').strip())
+                            and analysis_prompt_bound(payload, cached['rendered_prompt'])):
+                        # Pre-Send titles describe earlier conversations. A long
+                        # sidebar must not restart from the same button every tick.
+                        first_search = _FirstAnalysisHistory(room, payload, record, capture)
+                        restore_options['first_search'] = first_search
+                        def passive_status():
+                            _gate(actor)
+                            return raw.status(maintenance_allowed=lambda: False)
+                        restore_options['check_status'] = passive_status
                     rows = room.restore(record['anchors'], binding, history_state, **restore_options)
+                    if first_search is not None and first_search.complete:
+                        initial_search_exhausted = True
                 except BaseException as error:
                     # A history load can expose a challenge or another room.
                     # Retain that actual observation without hiding the refusal.
@@ -1454,6 +1583,8 @@ def observe(actor, delegated, value):
                                 and analysis_target(rows) is False):
                             capture['analysis_history_absence'] = dict(
                                 rows_count=len(rows), rows_sha256=digest(rows), marker_mentions=0)
+                if first_search is not None and first_search.complete:
+                    first_search.seal(actor, capture)
                 if (snapshot['state']=='SENT' and capture['status']=='CONNECTED'
                         and scope.get('verified')is True and scope.get('reply_complete')is True):
                     _seal_sent_room(actor,room,raw,payload,capture,snapshot,screening=screening)
@@ -1516,6 +1647,10 @@ def observe(actor, delegated, value):
                 capture['continuation_not_sent_error'] = dict(exception_class=type(error).__name__,
                     reason=code if re.fullmatch('[A-Z][A-Z0-9_]{0,119}',code) else None)
         saved = _save(room.store.root, capture)
+        if (not capture['errors'] and not screening and first_search is not None and first_search.complete
+                and capture.get('analysis_history_absence')):
+            from .native_daily_room import retain_initial_absence
+            retain_initial_absence(room.store.root, payload, record, capture)
         if failure_observed and value['action'] == GENERIC_ACTION:
             try:
                 retained = _expired_sent_lookup(actor, room, payload, capture, saved, snapshot)
