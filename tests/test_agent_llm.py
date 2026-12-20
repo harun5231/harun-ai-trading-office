@@ -444,6 +444,18 @@ class LLMTests(unittest.TestCase):
         with self.assertRaisesRegex(AgentError, 'MODEL_RESPONSE_INVALID'):
             self.model(old).plan([], reply, phase='ANALYSIS', jakarta_day='2026-12-15', context=context)
 
+    def test_final_hold_still_allows_material_uncertainty_but_never_a_transport_complete(self):
+        context = self.context()
+        reply = ('Chart 15M belum terbaca.\n' +
+                 json.dumps(dict(COIN=context['symbol'], ARAH='HOLD', ENTRY=None, SL=None)))
+        draft = dict(action='CLARIFY', symbols=[], question='Bagian mana pada chart 15M yang belum terbaca?')
+        result = self.model(draft).plan([], reply, phase='ANALYSIS', jakarta_day='2026-12-20', context=context)
+        self.assertEqual((result.action, result.question), ('CLARIFY', draft['question']))
+        self.assertIn(reply, self.calls[0]['input'][-1]['content'])
+        with self.assertRaisesRegex(AgentError, 'MODEL_RESPONSE_INVALID'):
+            self.model(dict(action='COMPLETE', symbols=[], question='')).plan(
+                [], reply, phase='ANALYSIS', jakarta_day='2026-12-20', context=context)
+
     def test_explicit_hold_and_complete_actions_stay_available_on_their_own_reply(self):
         context = self.context()
         for text in ('Keputusan tetap hold.', '{"ARAH":"HOLD"}', '**HOLD** menunggu retest.'):
