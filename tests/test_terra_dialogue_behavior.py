@@ -51,7 +51,7 @@ class TerraDialogueTests(unittest.TestCase):
         self.calls.append(payload)
         action, question = self.outputs.pop(0)
         decision = dict(action=action, question=question, symbols=[])
-        return dict(status='completed', model='gpt-6.1-terra', output=[
+        return dict(status='completed', model='gpt-5.4-mini', output=[
             dict(type='message', content=[dict(type='output_text', text=json.dumps(decision))])])
 
     def test_ranked_hold_review_has_full_room_and_does_not_repeat_limit_after_restart(self):
@@ -69,7 +69,7 @@ class TerraDialogueTests(unittest.TestCase):
         self.assertTrue(followup.endswith(FINAL_JSON_REQUEST_ENDING))
         self.assertEqual(followup.count(FINAL_JSON_REQUEST_ENDING), 1)
         payload = self.calls[-1]
-        self.assertEqual(payload['model'], 'gpt-6.1-terra')
+        self.assertEqual(payload['model'], 'gpt-5.4-mini')
         self.assertIs(payload['store'], False)
         self.assertEqual([item['role'] for item in payload['input']], ['user', 'user'])
         quoted = json.loads(payload['input'][0]['content'].split('\n', 1)[1])
@@ -134,8 +134,10 @@ class TerraDialogueTests(unittest.TestCase):
         self.outputs = [('CLARIFY', question), ('COMPLETE', '')]
         result = case.ask()
         followup = case.bridge.messages[2]['text']
-        self.assertIn(question, followup)
-        self.assertNotRegex(followup, r'(?i)\b(?:TP|RR)\b|1:2|risk reward')
+        # Neither a swing low nor a wick was mentioned in this reply.
+        self.assertNotIn(question, followup)
+        self.assertTrue(followup.startswith('Bagaimana letak invalidasi'))
+        self.assertNotRegex(followup, r'(?i)\b(?:TP|RR|wick|swing)\b|1:2|risk reward')
         self.assertEqual(followup.count(FINAL_JSON_REQUEST_ENDING), 1)
         self.assertTrue(followup.endswith(FINAL_JSON_REQUEST_ENDING))
         self.assertEqual((case.bridge.clicks, len(self.calls)), (2, 2))
@@ -259,16 +261,16 @@ class TerraResponseIdentityTests(unittest.TestCase):
             send.assert_called_once()
             wire = send.call_args.args[0]
             self.assertEqual(wire.full_url, 'https://api.openai.com/v1/responses')
-            self.assertEqual(json.loads(wire.data)['model'], 'gpt-6.1-terra')
+            self.assertEqual(json.loads(wire.data)['model'], 'gpt-5.4-mini')
             self.assertIs(model.evidence()['verified'], accepted)
 
     def test_exact_alias_and_dated_snapshot_are_accepted(self):
-        for index, identity in enumerate(('gpt-6.1-terra', 'gpt-6.1-terra-2026-12-01')):
+        for index, identity in enumerate(('gpt-5.4-mini', 'gpt-5.4-mini-2026-12-01')):
             with self.subTest(identity=identity):
                 self.verify_response(identity, index, accepted=True)
 
     def test_other_models_and_malformed_snapshots_fail_despite_valid_hold_body(self):
-        for index, identity in enumerate(('gpt-5-mini', 'gpt-6.1-terra-other',
-                                         'gpt-6.1-terra-2026-12-01-extra', 'gpt-6x1-terra', None)):
+        for index, identity in enumerate(('gpt-5-mini', 'gpt-5.4-mini-other',
+                                         'gpt-5.4-mini-2026-12-01-extra', 'gpt-6x1-terra', None)):
             with self.subTest(identity=identity):
                 self.verify_response(identity, index, accepted=False)

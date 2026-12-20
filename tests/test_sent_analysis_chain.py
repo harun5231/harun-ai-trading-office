@@ -217,6 +217,32 @@ class SentAnalysisChainTests(unittest.TestCase):
         self.c.raw.messages[-3] = dict(self.c.raw.messages[-3], id='22222222-2222-4222-8222-222222222222')
         return self.c.root/(prefix(p)+request_id+'.json')
 
+    def test_posted_followup_survives_manual_verification_and_reopens_without_send(self):
+        from agent.native_daily_room import DailyRoom
+        from agent.native_prompt_composition import PromptCompositionCache
+
+        review = self.reviewed_pair()
+        original = review.read_bytes(), self.intent_file().read_bytes()
+        for state in ('UNAVAILABLE', 'CHALLENGE_REQUIRED'):
+            self.c.status = state
+            blocked = self.test.invoke()
+            self.assertEqual(blocked['status'], state)
+            self.assertFalse(blocked['operation_completed'])
+            self.assertFalse(blocked['history_restore_attempted'])
+            self.assertEqual(self.journal(), ('SENT', self.before))
+        self.c.actor.mode = 'MANUAL'
+        with self.assertRaises(ValueError):
+            self.test.invoke()
+        self.c.actor.mode = 'AUTOMATION'
+        self.c.status = 'CONNECTED'
+        # A fresh helper must use the retained room, review and follow-up
+        # intent. The fixture forbids uploads, Send and opening a new chat.
+        self.c.delegated.daily_room = DailyRoom(
+            self.c.raw, self.c.native, self.c.root, history=self.c.room.history)
+        self.c.delegated.prompt_cache = PromptCompositionCache(self.c.native, self.c.root)
+        self.assert_sealed()
+        self.assertEqual((review.read_bytes(), self.intent_file().read_bytes()), original)
+
     def test_uuid_reload_of_older_prefix_and_reviewed_turn_preserves_both_receipts(self):
         from agent.native_daily_room import retain_prefix_snapshot
         for i in range(4):

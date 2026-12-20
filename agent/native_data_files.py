@@ -146,11 +146,16 @@ def final_json_prompt(payload, rendered, *, entry_sl_followup=False, advisory_fo
                     rendered += 'Acuan percakapan: ' + payload['marker']
             if advisory_followup:
                 _need(not re.search(r'(?i)HARUN_|(?:acuan|referensi)\s+percakapan|\b1\s*[:/]\s*2\b', rendered))
-            contract = ('Isi arah LONG/SHORT dan harga aktualmu: '
-                + json.dumps({'COIN': symbol, 'ARAH': 'LONG/SHORT', 'ENTRY': 'harga',
-                    'SL': 'harga'}, separators=(',', ':'))
-                + '. Jika HOLD: ' + json.dumps({'COIN': symbol, 'ARAH': 'HOLD',
-                    'ENTRY': None, 'SL': None}, separators=(',', ':')) + '.')
+                # Ask for the same four fields without putting a decision
+                # in the analyst's mouth. Historical posted text is immutable.
+                contract = (f'Gunakan kunci COIN ("{symbol}"), ARAH, ENTRY, SL. '
+                            'Isi keputusanmu sendiri dan gunakan null untuk harga yang tidak berlaku.')
+            else:
+                contract = ('Isi arah LONG/SHORT dan harga aktualmu: '
+                    + json.dumps({'COIN': symbol, 'ARAH': 'LONG/SHORT', 'ENTRY': 'harga',
+                        'SL': 'harga'}, separators=(',', ':'))
+                    + '. Jika HOLD: ' + json.dumps({'COIN': symbol, 'ARAH': 'HOLD',
+                        'ENTRY': None, 'SL': None}, separators=(',', ':')) + '.')
         else:
             contract = ('Isi arah LONG/SHORT dan harga aktualmu: '
                 + json.dumps({'COIN': symbol, 'ARAH': 'LONG/SHORT', 'ENTRY': 'harga',

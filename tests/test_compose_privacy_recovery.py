@@ -60,7 +60,7 @@ class ComposePrivacyRecoveryTests(unittest.TestCase):
     def test_terra_recovers_prior_model_compose_without_a_second_call(self):
         with patch.object(self.model, 'model', 'gpt-5-mini'):
             self.seed_unknown()
-        self.assertEqual(self.model.model, 'gpt-6.1-terra')
+        self.assertEqual(self.model.model, 'gpt-5.4-mini')
         result = self.engine.process(self.request)
         self.assertEqual(result['decision']['question'], outbound_question(FIXTURE['question']))
         self.assertEqual(self.engine.process(self.request), result)
@@ -70,7 +70,7 @@ class ComposePrivacyRecoveryTests(unittest.TestCase):
         with patch.object(self.model, 'model', 'gpt-5-mini'):
             self.seed_unknown()
         self.update_metadata('dialogue-model-api-result:',
-            lambda row: row.update(model='gpt-6.1-terra'), rehash=True)
+            lambda row: row.update(model='gpt-5.4-mini'), rehash=True)
         with self.assertRaisesRegex(d.DialogueError, 'DIALOGUE_OPERATION_UNKNOWN'):
             self.engine.process(self.request)
         self.assertEqual(len(self.calls), 1)

@@ -16,7 +16,7 @@
   let online = false, refreshRequested = false, message = 'Hubungkan worker untuk membaca akun dan status robot.';
   let calendarMonth = null, selectedDay = null;
   let loginBusy = false, loginMessage = '', loginAccess = null, loginExpiryTimer = null;
-  let researchOwnerNotice = null;
+  let researchOwnerNotice = null, pendingAnnouncement = null, failedAccessStatus = null;
   let billingEditing = null, billingScheduleDrafts = {};
   let billingMonth = null, billingRecord = null, billingDraft = null, billingBusy = false, billingMessage = '', billingHistory = null;
 
@@ -280,6 +280,7 @@
     if (research.provider === 'NEUROAPI') return { status: 'API_ACTIVE', label: 'Browser belum diaktifkan', login: false };
     const at = timestamp(research.checked_at);
     if (research.provider !== 'NEUROBRO_WEB' || at === null || at > Date.now() + 5000 || Date.now() - at >= RESEARCH_FRESH_MS ||
+        (research.status === 'CHALLENGE_REQUIRED' && (research.profile_persistent !== true || at > Date.now())) ||
         !['CONNECTED', 'LOGIN_REQUIRED', 'LOGIN_IN_PROGRESS', 'UNAVAILABLE', 'CHALLENGE_REQUIRED', 'BUSY'].includes(research.status)) {
       return { status: 'UNAVAILABLE', label: 'Status perlu diperbarui', login: true };
     }
@@ -292,15 +293,45 @@
     const research = snapshot?.research;
     if (!research || research.provider !== 'NEUROBRO_WEB') return null;
     const at = timestamp(research.checked_at), previous = timestamp(researchOwnerNotice?.checkedAt);
+    const state = researchState().status;
     const labels = { LOGIN_REQUIRED: 'MENUNGGU LOGIN NEUROBRO', CHALLENGE_REQUIRED: 'MENUNGGU VERIFIKASI MANUSIA' };
-    if (at !== null && at <= Date.now() + 5000 && (previous === null || at >= previous)) {
-      if (Object.hasOwn(labels, research.status)) {
-        researchOwnerNotice = { label: labels[research.status], checkedAt: research.checked_at };
-      } else if (['CONNECTED', 'BUSY'].includes(research.status) && Date.now() - at < RESEARCH_FRESH_MS) {
+    const action = snapshot.research_owner_action, observed = timestamp(action?.checked_at);
+    if (action?.action === 'VERIFY' && action.requires_owner === true && observed !== null &&
+        observed <= Date.now() + 5000 && (previous === null || observed >= previous) &&
+        typeof action.incident_id === 'string' && /^[a-f0-9]{64}$/.test(action.incident_id) &&
+        !(state === 'CONNECTED' && at > observed)) {
+      researchOwnerNotice = { label: labels.CHALLENGE_REQUIRED, checkedAt: action.checked_at, incident: action.incident_id };
+      return researchOwnerNotice;
+    }
+    if (at !== null && (previous === null || at >= previous)) {
+      if (researchOwnerNotice?.incident && !(state === 'CONNECTED' && at > previous)) return researchOwnerNotice;
+      if (Object.hasOwn(labels, state)) {
+        researchOwnerNotice = { label: labels[state], checkedAt: research.checked_at };
+      } else if (['CONNECTED', 'BUSY'].includes(state)) {
         researchOwnerNotice = null;
       }
     }
     return researchOwnerNotice;
+  }
+  // The worker owns the durable claim. A restored incident is a passive note,
+  // and polling the same incident must never recreate the live region.
+  function syncOwnerNotice() {
+    const node = document.getElementById('neurobroOwnerNotice');
+    const active = researchOwnerAction();
+    if (!node) return;
+    if (!active?.incident) {
+      pendingAnnouncement = null;
+      node.hidden = true; node.textContent = ''; delete node.dataset.incident; delete node.dataset.announced;
+      return;
+    }
+    const announce = !document.hidden && pendingAnnouncement === active.incident;
+    if (!document.hidden) pendingAnnouncement = null;
+    if (node.dataset.incident === active.incident && (!announce || node.dataset.announced === active.incident)) return;
+    node.dataset.incident = active.incident;
+    if (announce) node.dataset.announced = active.incident;
+    node.setAttribute('role', announce ? 'alert' : 'note');
+    node.hidden = false;
+    node.textContent = 'Neurobro meminta verifikasi manusia. Buka MENU → LOGIN NEURO → BUKA BROWSER LOGIN. Selesaikan verifikasi di browser VPS, tekan SELESAI LOGIN, lalu tutup tab browser VPS.';
   }
   function protectionObservations(robot) {
     const supplied = robot?.protection_observations;
@@ -470,7 +501,7 @@
     const incomplete = protectionObservations(robot).find(row => protectionLabel(row).startsWith('PROTEKSI BELUM LENGKAP'));
     const status = element('p', 'BOT STATUS: '+(ownerAction ? ownerAction.label : incomplete ? protectionLabel(incomplete) : robot?.bot_status ?? 'BELUM TERSEDIA')+
       (robot?.failure_code ? ' · '+robot.failure_code : ''), 'dashboard-status');
-    status.id = 'robotStatus'; status.setAttribute('role', 'status'); main.append(status);
+    status.id = 'robotStatus'; status.setAttribute('role', ownerAction?.incident ? 'note' : 'status'); main.append(status);
     const verifying = online && robot?.robot_on && fresh(robot.checked_at) && !ownerAction && !incomplete &&
       !robot.failure_code && robot.bot_status === 'WAITING' && robot.wait_reason === 'ANALYSIS_CLARIFICATION_RECOVERY_PENDING';
     main.append(element('p', 'WAIT: '+(verifying
@@ -532,20 +563,24 @@
     const browserAccess = state.status === 'CONNECTED' || access?.browserAccess;
     const main = section('SESI NEUROBRO');
     const status = element('p', access ? (browserAccess ? 'Akses browser siap' : 'Akses login siap') : state.label, 'dashboard-status neurobro-status');
-    status.id = 'neurobroStatus'; status.dataset.status = state.status; status.setAttribute('role', 'status'); main.append(status);
+    status.id = 'neurobroStatus'; status.dataset.status = state.status;
+    status.setAttribute('role', researchOwnerNotice?.incident ? 'note' : 'status'); main.append(status);
     if (online && research?.provider === 'NEUROBRO_WEB' && timestamp(research.checked_at) !== null) {
       main.append(notice('Diperiksa '+date(research.checked_at), state.status === 'UNAVAILABLE' ? 'warning' : 'normal'));
     }
     if (state.status === 'API_ACTIVE') main.append(notice('Worker masih memakai koneksi sebelumnya. Login browser tersedia setelah pembaruan worker.', 'warning'));
     else if (state.status === 'CONNECTED' || state.status === 'BUSY') {
       main.append(notice('Robot memakai chatbot Neurobro di browser VPS. Sesi login disimpan agar tetap dapat digunakan setelah worker dimulai ulang, sampai sesi berakhir di situs Neurobro.'));
-      if (state.status === 'CONNECTED') main.append(notice('Jika halaman chat meminta verifikasi keamanan, tekan BUKA BROWSER NEUROBRO untuk menyelesaikannya pada browser VPS yang sama. Sesi dan percakapan yang ada tetap digunakan.'));
+      if (state.status === 'CONNECTED') main.append(notice('Tekan BUKA BROWSER NEUROBRO untuk membuka browser VPS yang sama. Sesi dan percakapan yang ada tetap digunakan.'));
     } else if (access) {
-      main.append(notice(browserAccess ? 'Tekan BUKA BROWSER NEUROBRO untuk membuka browser VPS yang sama dan menyelesaikan verifikasi keamanan. Tautan ini hanya dapat digunakan sekali dan berlaku paling lama 60 detik.' : 'Tekan BUKA BROWSER LOGIN untuk membuka tab browser VPS, lalu selesaikan login Neurobro di sana. Tautan ini hanya dapat digunakan sekali dan berlaku paling lama 60 detik.'));
+      main.append(notice(browserAccess ? 'Tekan BUKA BROWSER NEUROBRO untuk membuka browser VPS yang sama. Tautan ini hanya dapat digunakan sekali dan berlaku paling lama 60 detik.' : 'Tekan BUKA BROWSER LOGIN, selesaikan langkah yang diminta di browser VPS, lalu tekan SELESAI LOGIN. Tautan ini hanya dapat digunakan sekali dan berlaku paling lama 60 detik.'));
     } else if (state.status === 'LOGIN_IN_PROGRESS') {
       main.append(notice('Akses login masih aktif di VPS. Jika tab login tidak terbuka, tunggu sampai tombol LOGIN NEURO tersedia kembali. Tautan awal berlaku 60 detik; akses browser yang sudah dibuka berlaku 10 menit.'));
+    } else if (state.status === 'CHALLENGE_REQUIRED') {
+      main.append(notice('Tekan LOGIN NEURO lalu BUKA BROWSER LOGIN. Selesaikan verifikasi di browser VPS, lalu tekan SELESAI LOGIN.', 'warning'));
     } else {
-      main.append(notice(origin && online ? 'Buka browser VPS untuk login Neurobro. Jika ada verifikasi akun, selesaikan pada tab login tersebut.' : 'Hubungkan worker privat untuk membaca sesi dan membuka login Neurobro.', 'warning'));
+      main.append(notice(!origin || !online ? 'Hubungkan worker privat untuk membaca sesi dan membuka login Neurobro.' :
+        state.status === 'LOGIN_REQUIRED' ? 'Buka browser VPS untuk login Neurobro.' : 'Status sesi diperiksa ulang secara otomatis.', 'warning'));
     }
     if (access) {
       const actions = element('div', undefined, 'dashboard-actions');
@@ -562,8 +597,8 @@
       button.onclick = startNeurobroLogin; actions.append(button); main.append(actions);
     }
     if (loginMessage) main.append(element('p', loginMessage, 'dashboard-message'));
-    main.append(notice('Untuk coin yang dipilih, robot mengirim dua gambar chart realtime Binance Futures: 15 menit dan 1 jam. Login dan CAPTCHA diselesaikan langsung oleh pengguna pada browser VPS.'));
-    main.append(notice('Saat sesi logout atau membutuhkan verifikasi, screening dan analisis baru menunggu login. Login tidak mengaktifkan robot atau mengubah posisi Binance.'));
+    main.append(notice('Untuk coin yang dipilih, robot mengirim dua gambar chart realtime Binance Futures 15 menit dan 1 jam.'));
+    main.append(notice('Saat sesi siap, robot yang ON akan melanjutkan otomatis. Login tidak mengaktifkan robot atau mengubah posisi Binance.'));
     content.append(main);
   }
   function clearLoginAccess() {
@@ -590,7 +625,7 @@
     if (!origin || !online || loginBusy || currentLoginAccess(state) || !state.login) return;
     const browserAccess = state.status === 'CONNECTED';
     const currentGeneration = generation, loginOrigin = origin, startedAt = performance.now();
-    clearLoginAccess(); loginBusy = true; loginMessage = browserAccess ? 'Menyiapkan akses browser Neurobro…' : 'Menyiapkan akses login Neurobro…'; paint();
+    clearLoginAccess(); failedAccessStatus = null; loginBusy = true; loginMessage = browserAccess ? 'Menyiapkan akses browser Neurobro…' : 'Menyiapkan akses login Neurobro…'; paint();
     try {
       const result = await request('/neurobro/login/start', 'POST', {});
       if (currentGeneration !== generation || origin !== loginOrigin) return;
@@ -605,9 +640,21 @@
       }, expiresAt - performance.now());
       loginMessage = '';
     } catch (error) {
-      if (currentGeneration === generation) { clearLoginAccess(); loginMessage = error.message+(browserAccess ? ' Akses browser belum tersedia.' : ' Login belum terhubung.'); }
+      if (currentGeneration === generation) {
+        clearLoginAccess();
+        // A failed ticket request says nothing about the signed-in session.
+        failedAccessStatus = { status: state.status, checkedAt: timestamp(snapshot?.research?.checked_at) };
+        if (error.status === 409) loginMessage = 'Browser sedang digunakan. Tunggu sampai sesi tersedia.';
+        else if (error.status === 503) loginMessage = 'Tautan browser belum tersedia (HTTP 503). Status sesi diperiksa ulang otomatis.';
+        else if ([401, 403].includes(error.status)) loginMessage = 'Akses worker ditolak. Hubungkan ulang melalui menu Robot.';
+        else loginMessage = error.message;
+      }
     } finally {
-      if (currentGeneration === generation) { loginBusy = false; paint(); poll(); }
+      if (currentGeneration === generation) {
+        loginBusy = false; paint();
+        if (polling || saving) refreshRequested = true;
+        else poll();
+      }
     }
   }
   function wibDay(value = Date.now()) {
@@ -830,10 +877,11 @@
   }
   async function request(path, method = 'GET', value) {
     const headers = { Authorization: 'Bearer '+token };
+    if (path === '/office/status' && !document.hidden) headers.Accept = 'application/json;profile=harun-visible';
     if (value !== undefined) headers['Content-Type'] = 'application/json';
     const response = await fetch(origin+path, { method, headers, body: value === undefined ? undefined : JSON.stringify(value),
       credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10000) });
-    if (!response.ok) throw Error('Worker HTTP '+response.status);
+    if (!response.ok) throw Object.assign(Error('Worker HTTP '+response.status), { status: response.status });
     return response.json();
   }
   async function poll() {
@@ -841,8 +889,21 @@
     const currentGeneration = generation, currentRevision = revision; polling = true;
     try {
       const data = validate(await request('/office/status'));
-      if (currentGeneration !== generation || currentRevision !== revision || saving) return;
+      if (currentGeneration !== generation) return;
+      // A concurrent settings save can invalidate this snapshot while the
+      // worker has already delivered the incident to this dashboard.
+      const action = data.research_owner_action;
+      if (action?.notify === true && action.action === 'VERIFY' && action.requires_owner === true &&
+          data.research?.provider === 'NEUROBRO_WEB' && data.research.profile_persistent === true &&
+          data.research.status === 'CHALLENGE_REQUIRED') pendingAnnouncement = action.incident_id;
+      if (currentRevision !== revision || saving) return;
       snapshot = data; online = true;
+      syncOwnerNotice();
+      const state = researchState();
+      if (failedAccessStatus && state.status !== 'UNAVAILABLE' && (state.status !== failedAccessStatus.status ||
+          (state.status === 'CONNECTED' && timestamp(data.research.checked_at) > failedAccessStatus.checkedAt))) {
+        failedAccessStatus = null; loginMessage = '';
+      }
       if (resetRiskOnRefresh !== null) {
         if (riskDraft === resetRiskOnRefresh) riskDraft = null;
         resetRiskOnRefresh = null;
@@ -878,7 +939,7 @@
   function disconnect() {
     clearLoginAccess();
     generation++; revision++; clearInterval(timer); timer = null; token = ''; origin = ''; snapshot = null;
-    researchOwnerNotice = null;
+    researchOwnerNotice = null; pendingAnnouncement = null; failedAccessStatus = null; syncOwnerNotice();
     billingMonth = billingRecord = billingDraft = billingHistory = null; billingEditing = null; billingScheduleDrafts = {}; billingBusy = false; billingMessage = '';
     polling = false; saving = false; refreshRequested = false; online = false;
     riskDraft = null; resetRiskOnRefresh = null; calendarMonth = null; selectedDay = null;

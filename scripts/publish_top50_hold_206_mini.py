@@ -29,6 +29,7 @@ ORIGINAL_STAGE_ID = "sha256:cfc70f11552446a841929fc336359c6a6290b57ab09fb7c5eeed
 SOURCE = "https://github.com/harun5231/harun-ai-trading-office"
 CONTRACT = "e761f33a1575ff404535d71dc512d959eb80aca17b34a028b78640ee74d114fd"
 TERRA_CONTRACT = "34cb134a5f2785b01e7ce9ba48714c899c5f4547dcf7f96748fa802d3c0deaf9"
+LOGIN_MINI_CONTRACT = "5b357b14933e0a829058525e620f6cefcc6cde9bbaa0c9a754a976be7c9c8e21"
 CONTRACT_PATH = "contracts/neurobro-dialogue.contract.json"
 BRIDGE = "agent/native_status_bridge.py"
 BRIDGE_BEFORE = "f6ad632038414188572d5de9a53c5d71ac2cd6d5cf7f08c559e6300787bede9c"
@@ -174,9 +175,22 @@ TERRA = Publication(
     "TOP50_DIALOGUE_TERRA_V9", "dialogue-top50-terra",
     "sha256:f3eb2c61953de0ff1609be69662ef27a53f75d3a4ead3be18849091d380fa6b4",
     "0b4a395e9e61049fcfc9a01bd009d3cad72fdd4d",
-    TERRA_V8.after, {**TERRA_V8.after, SERVICE: runtime.SOURCE_SHA256, LLM: runtime.MODEL_SOURCE_SHA256},
+    TERRA_V8.after, {**TERRA_V8.after, SERVICE: "74c3f4772de372299a71c0671a2f652e0cc02c7891fdd88b165f017d0e813a3e",
+                     LLM: "f9e20c5daf4ce83632eefd358b8acc8c31c0892aaa6b4413b8da5d1a4ad5a2bf"},
     dict(model="gpt-6.1-terra", parent_activation_run=49518123255),
     contract=TERRA_CONTRACT,
+)
+
+
+# V9 was published but never activated. Derive only from the live two-chart
+# image. Retain all historical profiles for provenance, not publication.
+LOGIN_MINI = Publication(
+    "TOP50_DIALOGUE_LOGIN_MINI", "dialogue-top50-login-mini",
+    TERRA.parent_id, TERRA.parent_revision, TERRA_V8.after,
+    {**TERRA_V8.after, SERVICE: runtime.SOURCE_SHA256, LLM: runtime.MODEL_SOURCE_SHA256,
+     BRIDGE: runtime.UNCHANGED_SOURCES[BRIDGE], CONTRACT_PATH: LOGIN_MINI_CONTRACT},
+    dict(model="gpt-5.4-mini", parent_activation_run=49518123255),
+    contract=LOGIN_MINI_CONTRACT,
 )
 
 
@@ -194,8 +208,10 @@ def inputs():
     need(digest(packed) == PAYLOAD, "STAGED_PAYLOAD_MISMATCH")
     # Retain the old profile's exact contract by undoing the two approved changes.
     contract = (ROOT / "deploy/neurobro-dialogue.contract.json").read_bytes()
-    retained = contract.replace(b"gpt-6.1-terra", b"gpt-5-mini").replace(b"GPT_6_1_TERRA", b"GPT_5_MINI")
-    need(digest(contract) == TERRA_CONTRACT and digest(retained) == CONTRACT,
+    chart = contract.replace(b"gpt-5.4-mini", b"gpt-6.1-terra").replace(b"GPT_5_4_MINI", b"GPT_6_1_TERRA")
+    retained = chart.replace(b"gpt-6.1-terra", b"gpt-5-mini").replace(b"GPT_6_1_TERRA", b"GPT_5_MINI")
+    need(digest(contract) == LOGIN_MINI_CONTRACT and digest(chart) == TERRA_CONTRACT
+         and digest(retained) == CONTRACT,
          "STAGED_PROVIDER_CONTRACT_MISMATCH")
     need(digest((ROOT / "scripts/smoke_top50_hold_206_mini.py").read_bytes()) == SMOKE_SHA,
          "OFFLINE_SMOKE_FIXTURE_MISMATCH")
@@ -232,20 +248,22 @@ def discussion_structure_inputs():
     return {SERVICE: candidate}
 
 
-def terra_inputs():
-    # The bridge, provider contract and deployed native composer stay inherited.
+def login_mini_inputs():
     discussion_structure_inputs()
-    need(digest((ROOT / BRIDGE).read_bytes()) == TERRA.before[BRIDGE], "TERRA_BRIDGE_CHANGED")
-    result = {SERVICE: runtime.build_source(), LLM: (ROOT / LLM).read_bytes()}
-    need(set(result) == {name for name in TERRA.before if TERRA.before[name] != TERRA.after[name]},
-         "TERRA_OVERLAY_SCOPE_CHANGED")
+    result = {SERVICE: runtime.build_source(), LLM: (ROOT / LLM).read_bytes(),
+              BRIDGE: (ROOT / BRIDGE).read_bytes(),
+              CONTRACT_PATH: (ROOT / "deploy/neurobro-dialogue.contract.json").read_bytes()}
+    p = LOGIN_MINI
+    need(set(result) == {name for name in p.before if p.before[name] != p.after[name]},
+         "LOGIN_MINI_OVERLAY_SCOPE_CHANGED")
     for path, raw in result.items():
-        need(digest(raw) == TERRA.after[path], "TERRA_BYTES_UNVERIFIED")
-        compile(raw, path, "exec")
-    pin = TERRA.after[LLM].encode()
-    need(result[SERVICE].count(pin) == 1 and TERRA.before[LLM].encode() not in result[SERVICE]
-         and digest(runtime.build_terra_v8_source()) == TERRA.before[SERVICE],
-         "TERRA_SERVICE_PIN_MISMATCH")
+        need(digest(raw) == p.after[path], "LOGIN_MINI_BYTES_UNVERIFIED")
+        if path == CONTRACT_PATH:
+            need(json.loads(raw)["model"] == p.evidence["model"], "LOGIN_MINI_MODEL_CHANGED")
+        else:
+            compile(raw, path, "exec")
+    need(result[SERVICE].count(p.after[LLM].encode()) == 1 and p.before[LLM].encode() not in result[SERVICE]
+         and digest(runtime.build_terra_v8_source()) == p.before[SERVICE], "LOGIN_MINI_SERVICE_PIN_MISMATCH")
     return result
 
 
@@ -330,13 +348,14 @@ def smoke_fixture(publication):
     for old, new in standard.items():
         need(fixture.count(old) == 1, "OFFLINE_SMOKE_HASH_PROFILE_MISMATCH")
         fixture = fixture.replace(old, new)
-    if publication in (TERRA_V1, TERRA_V2, TERRA_V3, TERRA_V4, TERRA_V5, TERRA_V6, TERRA_V8, TERRA):
+    if publication in (TERRA_V1, TERRA_V2, TERRA_V3, TERRA_V4, TERRA_V5, TERRA_V6, TERRA_V8, TERRA, LOGIN_MINI):
         need(fixture.count("gpt-5-mini") == 3, "OFFLINE_SMOKE_MODEL_PROFILE_MISMATCH")
         fixture = fixture.replace("gpt-5-mini", publication.evidence["model"])
     return fixture
 
 
 def publish(overlays, publication=HOLD_206):
+    need(publication is LOGIN_MINI and overlays == login_mini_inputs(), "LOGIN_MINI_PUBLICATION_REQUIRED")
     revision = os.environ["GITHUB_SHA"]
     need(re.fullmatch("[0-9a-f]{40}", revision) is not None and revision != OFFICE_FIX,
          "PACKAGING_REVISION_MISMATCH")
@@ -362,7 +381,6 @@ def publish(overlays, publication=HOLD_206):
          and labels.get("org.opencontainers.image.source") == SOURCE
          and labels.get("io.harun.agent.contract.sha256") == parent_contract,
          "STAGED_PARENT_IDENTITY_MISMATCH")
-    need(publication is TERRA and overlays == terra_inputs(), "TERRA_PUBLICATION_REQUIRED")
     hashes(base, publication.before)
     with tempfile.TemporaryDirectory(prefix="top50-hold-206-") as tmp:
         tmp = Path(tmp)
@@ -428,13 +446,13 @@ def publish(overlays, publication=HOLD_206):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    profile = args[0] if args and args[0] in ("--discussion-structure", "--terra") else None
+    profile = args[0] if args and args[0] in ("--discussion-structure", "--login-mini") else None
     if profile:
         args = args[1:]
     need(args in (["--check"], ["--publish"]), "EXPLICIT_PROFILE_MODE_REQUIRED")
     publication, build = {None: (HOLD_206, inputs), "--discussion-structure": (DISCUSSION_STRUCTURE, discussion_structure_inputs),
-                          "--terra": (TERRA, terra_inputs)}[profile]
-    need(args == ["--check"] or publication is TERRA, "TERRA_PUBLICATION_REQUIRED")
+                          "--login-mini": (LOGIN_MINI, login_mini_inputs)}[profile]
+    need(args == ["--check"] or publication is LOGIN_MINI, "LOGIN_MINI_PUBLICATION_REQUIRED")
     overlays = build()
     compile(smoke_fixture(publication), "offline-smoke.py", "exec")
     if args == ["--publish"]:

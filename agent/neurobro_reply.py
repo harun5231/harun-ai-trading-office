@@ -584,6 +584,50 @@ _ENTRY_CONFIRMATION = re.compile(
     r'konfirmasi|pengesahan|penolakan|rejection|reject|candle\s+(?:close|tutup))\b', re.I)
 
 
+# A pending market trigger can be in a different paragraph from the JSON.
+# Do not mistake an active limit waiting for a fill for a future setup.
+_ENTRY_PENDING = re.compile(
+    r'\b(?:entry|setup|limit|long|short)\s+(?:ini\s+)?(?:masih\s+)?belum\s+(?:aktif|valid|terkonfirmasi)\b'
+    r'|\b(?:syarat|konfirmasi|pemicu|trigger)\b[^.!?;\n]{0,55}\bbelum\s+(?:terpenuhi|terkonfirmasi|terjadi|ada)\b'
+    r'|\b(?:entry|setup|limit|long|short)\s+(?:(?:ini|baru|aktif|valid|berlaku|boleh|bisa|dilakukan)\s+){0,4}'
+    r'(?:hanya\s+(?:jika|setelah)|baru\s+(?:setelah|jika)|bersyarat)\b'
+    r'|\b(?:tunggu|menunggu|perlu|butuh|wajib|harus\s+ada|baru\s+setelah|hanya\s+setelah|'
+    r'(?:entry|long|short)\s+(?:setelah|selepas|jika|bila|kalau|apabila))\s+'
+    r'(?:(?:ada|hasil|satu|15m|1h)\s+){0,2}'
+    r'(?:konfirmasi|pengesahan|rejection|penolakan|reclaim|breakout|candle|close|penutupan|'
+    r'gagal\s+reclaim)\b', re.I)
+_TRIGGER_MET = re.compile(
+    r'(?:^|[.!;\n])\s*(?:ya,?\s+)?(?:syarat|konfirmasi|pemicu|trigger|candle|rejection|penolakan|reclaim|breakout)\b'
+    r'[^.!?;\n]{0,60}\b(?:sudah|telah)\s+(?:terpenuhi|terjadi|terkonfirmasi|tutup|ditutup|close|selesai|valid|'
+    r'dikonfirmasi)\b', re.I)
+
+
+def _pending_trigger(text):
+    scope = re.sub(r'\b(?:tanpa|tidak|tak)\s+(?:perlu\s+|harus\s+)?(?:menunggu|tunggu|butuh|perlu)\b', '', text,
+                   flags=re.I)
+    return _ENTRY_CONFIRMATION.search(scope) or _ENTRY_PENDING.search(scope)
+
+
+def parse_reviewed_analysis(turns, payload):
+    """The same operation's prior trigger also binds a recovered follow-up.
+
+    A repeated price card cannot discharge an explicit outstanding condition.
+    Confirmation in the author's prose is still subject to the existing Mini,
+    material, source and Risk Manager checks.
+    """
+    latest = turns[-1]['text']
+    output = parse_reply_for_payload(latest, payload)
+    if output.get('side') not in ('LONG', 'SHORT') or not advisory_analysis(payload):
+        return output
+    for turn in reversed(turns[1::2]):
+        text = clean(turn['text'])
+        if _pending_trigger(text):
+            raise ReplyIncomplete('NEUROBRO_SETUP_CONDITIONAL')
+        if _TRIGGER_MET.search(text):
+            break
+    return output
+
+
 def _conditional_json_intro(scope, allowed):
     """A condition on the decision differs from a separate future caveat."""
     intro = scope.strip().split('\n')[-1]
@@ -680,7 +724,7 @@ def _final_json_analysis(reply, *, readable_hold_caveats=False, entry_sl=False):
         else:
             if prior_direction != direction:
                 raise ReplyIncomplete('NEUROBRO_DECISION_CONFLICT')
-        if (entry_sl and direction != 'HOLD' and _ENTRY_CONFIRMATION.search(scope)
+        if (entry_sl and direction != 'HOLD' and _pending_trigger(scope)
                 or _conditional_json_intro(scope, ('LONG', 'SHORT', 'HOLD'))):
             raise ReplyIncomplete('NEUROBRO_SETUP_CONDITIONAL')
     if direction == 'HOLD':
@@ -723,7 +767,8 @@ def parse_analysis_reply(reply, requested, *, readable_hold_caveats=False, entry
     if decision == 'HOLD':
         return fields
     # Conditional alternatives are not an active order. Ask for a final summary.
-    if re.search(r'\b(?:jika|apabila|bersyarat|alternatif|skenario)\b', block, re.I):
+    if (entry_sl and _pending_trigger(block)
+            or re.search(r'\b(?:jika|apabila|bersyarat|alternatif|skenario)\b', block, re.I)):
         raise ReplyIncomplete('NEUROBRO_SETUP_CONDITIONAL')
     entry = _level(block, ('ENTRY', 'LIMIT ENTRY', 'ENTRY LIMIT', 'ENTRY_PRICE'))
     stop = _level(block, ('SL', 'STOP LOSS', 'STOP_LOSS'))

@@ -6,6 +6,11 @@ import signal
 import sqlite3
 import threading
 import time
+from datetime import datetime
+import fcntl
+import hashlib
+import stat
+import tempfile
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit
 from .core import Ledger,Review,validated_risk_target,DYNAMIC_RISK_MODEL
@@ -326,18 +331,146 @@ class Controller:
         finally:
             if ledger is not None:ledger.db.close()
 
+class LoginBusy(Exception):
+    """The actor explicitly refused a grant before issuing a ticket."""
+
+
+def login_transport(method,path,value):
+    """One private grant request. Preserve the actor's explicit busy response.
+
+    The older generic control transport discards all non-200 responses.
+    Keep the native grant validator and never replay an ambiguous POST.
+    """
+    from urllib.error import HTTPError
+    from urllib.request import Request,build_opener,ProxyHandler
+    from .http_client import NoRedirect,unique
+    from .neurobrowser import BASE,helper_token
+    if (method,path,value)!=('POST','/v1/login/grant',{}):
+        raise Review('NEUROBRO_BROWSER_ENDPOINT_DENIED')
+    token=helper_token()
+    if not token:raise Review('NEUROBRO_BROWSER_NOT_CONFIGURED')
+    request=Request(BASE+path,data=b'{}',method=method,headers={
+        'Authorization':'Bearer '+token,'Accept':'application/json','Content-Type':'application/json'})
+    opener=build_opener(ProxyHandler({}),NoRedirect())
+    try:response=opener.open(request,timeout=5)
+    except HTTPError as error:response=error
+    with response:
+        raw=response.read(16385)
+        if response.code not in (200,409) or len(raw)>16384:
+            raise Review('NEUROBRO_BROWSER_UNAVAILABLE')
+        data=json.loads(raw,object_pairs_hook=unique,
+            parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+        if response.code==409:
+            if data=={'error':'BROWSER_BUSY'}:raise LoginBusy()
+            raise Review('NEUROBRO_BROWSER_UNAVAILABLE')
+        return data
+
+
+def verification_fact(research,now):
+    """Only fresh facts from the persistent native browser open or close a request."""
+    if (not isinstance(research,dict) or research.get('provider')!='NEUROBRO_WEB'
+            or research.get('profile_persistent') is not True
+            or research.get('status') not in ('CHALLENGE_REQUIRED','CONNECTED')):
+        return None
+    try:
+        instant=datetime.fromisoformat(research['checked_at'].replace('Z','+00:00'))
+        if instant.tzinfo is not None and 0<=now-instant.timestamp()<90:
+            return research['status'],instant.timestamp(),research['checked_at']
+    except (KeyError,ValueError,AttributeError,TypeError,OverflowError,OSError):
+        pass
+    return None
+
+
+def verification_notice(directory,research,visible):
+    """Claim one alert per challenge, leaving a passive notice until recovery.
+
+    Private metadata is separate from the trading ledger. Serialize callers
+    across tabs/processes and commit the claim durably before returning it.
+    A stale browser observation, failed grant or HTTP 503 cannot re-arm it.
+    """
+    name='neurobro-owner-notice.json'
+    fact=verification_fact(research,time.time())
+    parent=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        fcntl.flock(parent,fcntl.LOCK_EX)
+        try:
+            fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
+        except FileNotFoundError:
+            old=None
+        else:
+            with os.fdopen(fd,'rb') as handle:
+                info=os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or
+                        info.st_nlink!=1 or info.st_mode&0o077 or not 0<info.st_size<=1024):
+                    raise ValueError('Invalid owner notice')
+                old=json.loads(handle.read(1025))
+                if (type(old) is not dict or set(old)!={'first','seen','claimed'}
+                        or type(old['claimed']) is not bool or type(old['seen']) is not float
+                        or old['first'] is not None and type(old['first']) is not str):
+                    raise ValueError('Invalid owner notice state')
+        state=old
+        notify=False
+        if fact is not None:
+            status,at,stamp=fact
+            if status=='CHALLENGE_REQUIRED' and (old is None or at>old['seen']
+                    or at==old['seen'] and old['first'] is not None):
+                if old is None or old['first'] is None:
+                    state=dict(first=stamp,seen=at,claimed=False)
+                notify=visible and not state['claimed']
+                state=dict(state,seen=at,claimed=state['claimed'] or notify)
+            elif status=='CONNECTED' and old and old['first'] is not None and at>old['seen']:
+                state=dict(first=None,seen=at,claimed=False)
+        if state!=old:
+            fd,tmp=tempfile.mkstemp(dir=directory,prefix='.owner-notice-')
+            try:
+                with os.fdopen(fd,'w') as handle:
+                    json.dump(state,handle,allow_nan=False)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp,name,dst_dir_fd=parent)
+                os.fsync(parent)
+            finally:
+                try:os.unlink(tmp)
+                except FileNotFoundError:pass
+        if state and state['first'] is not None:
+            return dict(action='VERIFY',requires_owner=True,label='MENUNGGU VERIFIKASI MANUSIA',
+                checked_at=state['first'],incident_id=hashlib.sha256(state['first'].encode()).hexdigest(),
+                notify=notify,instructions='Buka Trading Office → MENU → LOGIN NEURO → BUKA BROWSER LOGIN. '
+                'Selesaikan verifikasi manusia di browser VPS, lalu tekan SELESAI LOGIN.')
+    finally:
+        os.close(parent)
+
+
+def office_response(controller,visible):
+    # The pre-existing status bridge also provides passive login guidance.
+    # Claim alerts only here, after authentication, never on a health probe.
+    value=controller.office()
+    try:notice=verification_notice(controller.directory,value.get('research'),visible)
+    except (OSError,TypeError,ValueError,OverflowError):
+        # Uncertain delivery history must not issue a second alert or take
+        # down account information. Keep the native research status visible.
+        notice=None
+    previous=value.get('research_owner_action')
+    if notice or isinstance(previous,dict) and previous.get('action')=='VERIFY':
+        value=dict(value,research_owner_action=notice)
+    return value
+
+
 def handler(controller,read_token,control_token,origin):
     u=urlsplit(origin)
     if u.scheme!='https' or not u.netloc or u.path not in ('','/') or u.query or u.fragment or u.username:raise ValueError('INVALID_ORIGIN')
     if min(len(read_token),len(control_token))<32 or hmac.compare_digest(read_token,control_token):raise ValueError('INVALID_WORKER_AUTH')
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args):pass
+        def allowed_headers(self):
+            # Some WebKit versions preflight the visible dashboard's Accept profile.
+            return 'Authorization, Content-Type'+(', Accept' if self.path=='/office/status' else '')
         def reply(self,code,data):
             raw=json.dumps(data).encode();self.send_response(code)
             self.send_header('Content-Type','application/json');self.send_header('Cache-Control','no-store')
             if self.headers.get('Origin')==origin:
                 self.send_header('Access-Control-Allow-Origin',origin);self.send_header('Vary','Origin')
-            self.send_header('Access-Control-Allow-Headers','Authorization, Content-Type');self.send_header('Access-Control-Allow-Methods','GET, POST, OPTIONS')
+            self.send_header('Access-Control-Allow-Headers',self.allowed_headers());self.send_header('Access-Control-Allow-Methods','GET, POST, OPTIONS')
             self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
         def authorized(self,control=False):
             value=self.headers.get('Authorization','')
@@ -347,7 +480,7 @@ def handler(controller,read_token,control_token,origin):
             self.send_response(204)
             if self.headers.get('Origin')==origin:
                 self.send_header('Access-Control-Allow-Origin',origin);self.send_header('Vary','Origin')
-            self.send_header('Access-Control-Allow-Headers','Authorization, Content-Type')
+            self.send_header('Access-Control-Allow-Headers',self.allowed_headers())
             self.send_header('Access-Control-Allow-Methods','GET, POST, OPTIONS');self.end_headers()
         def do_GET(self):
             if not self.authorized():return self.reply(403,{'error':'FORBIDDEN'})
@@ -359,7 +492,9 @@ def handler(controller,read_token,control_token,origin):
                 return self.reply(200,{'status':'ONLINE' if controller.healthy() else 'OFFLINE',
                     'mode':'ORDER_PIPELINE','gateway_connected':connected})
             if self.path in ('/robot/status','/office/status'):
-                try:return self.reply(200,controller.office() if self.path=='/office/status' else controller.robot())
+                visible=(self.headers.get('Origin')==origin and self.authorized(True)
+                    and self.headers.get('Accept')=='application/json;profile=harun-visible')
+                try:return self.reply(200,office_response(controller,visible) if self.path=='/office/status' else controller.robot())
                 except Exception:return self.reply(503,{'error':'WORKER_STATE_UNAVAILABLE','mode':'ORDER_PIPELINE'})
             if self.path=='/neurobro/status':return self.reply(200,session_status())
             return self.reply(404,{'error':'NOT_FOUND'})
@@ -399,8 +534,10 @@ def handler(controller,read_token,control_token,origin):
                 value=self.json_body()
                 if self.path=='/neurobro/login/start':
                     if value!={}:raise ValueError
-                    try:return self.reply(200,login_grant())
+                    try:grant=login_grant(transport=login_transport)
+                    except LoginBusy:return self.reply(409,{'error':'NEUROBRO_LOGIN_BUSY'})
                     except Exception:return self.reply(503,{'error':'NEUROBRO_LOGIN_UNAVAILABLE'})
+                    return self.reply(200,grant)
                 validate_settings(value)
                 return self.reply(200,controller.robot(value))
             except Exception:return self.reply(400,{'error':'ROBOT_CONTROL_REJECTED'})

@@ -84,7 +84,7 @@ class TerraQuotaRecoveryTests(unittest.TestCase):
                                      {'x-request-id': 'req_test_' + str(self.http.call_count)}, ErrorBody(raw))
 
     def success(self, *_args, **_kwargs):
-        body = dict(status='completed', model='gpt-6.1-terra', id='resp_offline_recovered',
+        body = dict(status='completed', model='gpt-5.4-mini', id='resp_offline_recovered',
                     output=[dict(type='message', content=[dict(type='output_text', text=json.dumps(self.answer))])])
         return CompletedBody(json.dumps(body).encode())
 
@@ -119,7 +119,7 @@ class TerraQuotaRecoveryTests(unittest.TestCase):
         dispatch, result = self.memory.get(link['dispatch_key']), self.memory.get(link['result_key'])
         for record in (dispatch, result):
             self.assertEqual(record['operation_id'], parent)
-            self.assertEqual(record['model'], 'gpt-6.1-terra')
+            self.assertEqual(record['model'], 'gpt-5.4-mini')
             self.assertEqual(record['phase'], self.value['phase'])
         self.assertEqual((result['dispatch_key'], result['http_status']), (link['dispatch_key'], 429))
         child = 'delegated-model:' + digest(link)

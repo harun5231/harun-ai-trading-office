@@ -1,8 +1,17 @@
-name: Build and publish Top 50 Terra dialogue
+name: Build and publish Top 50 Mini dialogue
 on:
   pull_request:
     paths:
       - '.github/workflows/top50-hold-206-mini-image.yml'
+      - 'assets/dashboard.js'
+      - 'agent/native_browser_hook.py'
+      - 'agent/native_data_files.py'
+      - 'agent/neurobro_reply.py'
+      - 'vps_native/worker/api_service.py'
+      - 'tests/test_dashboard_login.py'
+      - 'tests/test_native_login_notice.py'
+      - 'tests/test_mini_open_analysis.py'
+      - 'tests/test_sent_analysis_chain.py'
       - 'agent/dialogue_service.py'
       - 'agent/llm.py'
       - 'agent/native_status_bridge.py'
@@ -22,8 +31,8 @@ on:
         required: true
         type: choice
         options:
-          - terra
-        default: terra
+          - login-mini
+        default: login-mini
 permissions: {}
 defaults:
   run:
@@ -44,7 +53,9 @@ jobs:
       - run: |
           python3 scripts/publish_top50_hold_206_mini.py --check
           python3 scripts/publish_top50_hold_206_mini.py --discussion-structure --check
-          python3 scripts/publish_top50_hold_206_mini.py --terra --check
+          python3 scripts/publish_top50_hold_206_mini.py --login-mini --check
+          node --check assets/dashboard.js
+          PYTHONPATH=.:tests python3 -m unittest tests.test_dashboard_login tests.test_native_login_notice tests.test_neurobro_owner_notice tests.test_mini_open_analysis tests.test_sent_analysis_chain -v
           python3 -m unittest tests.test_top50_hold_206_mini_publication tests.test_terra_quota_recovery tests.test_terra_entrysl -v
 
   publish-top50-hold-206:
@@ -63,7 +74,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify the installed parent, exercise Terra offline, and publish
+      - name: Verify the installed parent, exercise Mini offline, and publish
         env:
           REGISTRY_TOKEN: ${{ github.token }}
           MINI_PUBLICATION_PROFILE: ${{ inputs.profile }}
@@ -73,7 +84,7 @@ jobs:
           printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u harun5231 --password-stdin
           unset REGISTRY_TOKEN
           case "$MINI_PUBLICATION_PROFILE" in
-            terra) python3 scripts/publish_top50_hold_206_mini.py --terra --publish ;;
+            login-mini) python3 scripts/publish_top50_hold_206_mini.py --login-mini --publish ;;
             *) exit 2 ;;
           esac
       - name: Retain Mini-only publication evidence

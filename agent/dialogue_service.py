@@ -415,7 +415,7 @@ def compose_recovery_payload(request,history,max_output_tokens):
     """Reconstruct only the source-pinned existing COMPOSE input; never dispatch."""
     from .llm import COMPOSE_TASK_HEADER,dialogue_schema,MAX_MODEL_INPUT_BYTES
     need(hashlib.sha256(Path(__file__).with_name('llm.py').read_bytes()).hexdigest()
-        =='f9e20c5daf4ce83632eefd358b8acc8c31c0892aaa6b4413b8da5d1a4ad5a2bf',
+        =='58c60080d0a3b462c2f5535ed323021a8c83fdd90f7371d3e2952dd1d308483d',
         'DIALOGUE_OPERATION_UNKNOWN')
     need(request['phase'] in {'COMPOSE_ANALYSIS','COMPOSE_PENDING_REVIEW'}and type(history)is list
         and len(history)<=12 and all(type(row)is dict and set(row)=={'role','content'}
@@ -746,7 +746,7 @@ def validate_runtime_config(value, legacy, *, backend=None):
         and all(value[name] == child for name,child in legacy.items()
             if name not in {'schema_version','model'})
         and type(value['model']) is str and MODEL_IDENTITY.fullmatch(value['model'])
-        and not re.search(r'(?:gpt-5-mini|gpt-6[.]1-terra)(?:$|-)', value['model'], re.I),
+        and not re.search(r'(?:gpt-5-mini|gpt-6[.]1-terra|gpt-5[.]4-mini)(?:$|-)', value['model'], re.I),
         'DIALOGUE_AUTHENTICATION_FAILED')
     hermes = value['hermes']
     need(type(hermes) is dict and set(hermes) == {'socket_path','token_file','server_uid',
@@ -862,7 +862,7 @@ class DialogueEngine:
                 bound(len(candidates)==1);api_key,api=candidates[0]
                 bound(api_key=='dialogue-model-api-result:'+hashlib.sha256(canonical(api).encode()).hexdigest()
                     and api.get('schema_version')==1 and api.get('authority')=='OPENAI_API_OBSERVATION'
-                    and api.get('model') in (OpenAIDialogue.model,'gpt-5-mini') and type(api.get('provider_response_id'))is str
+                    and api.get('model') in (OpenAIDialogue.model,'gpt-5-mini','gpt-6.1-terra') and type(api.get('provider_response_id'))is str
                     and re.fullmatch('resp_[A-Za-z0-9_-]{1,160}',api['provider_response_id'])
                     and type(api.get('dispatch_key'))is str and re.fullmatch('dialogue-model-api-dispatch:[a-f0-9]{64}',api['dispatch_key']))
                 # Only reconstruct the recorded HTTP 200 payload. A historical

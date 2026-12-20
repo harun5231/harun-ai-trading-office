@@ -58,7 +58,7 @@ class PublicationScopeTests(unittest.TestCase):
                          candidate_path: publisher.digest(publisher.discussion_structure_inputs()[candidate_path])})
         self.assertEqual(publication.after[candidate_path], publisher.TERRA_V1.before[candidate_path])
 
-    def test_terra_overlays_client_on_deployed_two_chart_image_with_same_provider(self):
+    def test_login_mini_binds_the_installed_chart_parent_and_unmodified_compose_history(self):
         original, deployed, p = publisher.TERRA_V1, publisher.TERRA_V2, publisher.TERRA
         self.assertEqual(original.parent_id, "sha256:36257872f68b81d92d4af116f5b4b266fbc413e5469a10f1053fd4465dc0f9d3")
         self.assertEqual(original.parent_revision, "06273d79cf03c93a82d49ee95d151a23a4eec9ef")
@@ -115,10 +115,22 @@ class PublicationScopeTests(unittest.TestCase):
         self.assertEqual(p.before, charts.after)
         prior_service = standard.build_terra_v8_source()
         self.assertEqual(publisher.digest(prior_service), p.before[publisher.SERVICE])
-        files = publisher.terra_inputs()
-        self.assertEqual(files[publisher.SERVICE], prior_service.replace(
-            p.before[publisher.LLM].encode(), p.after[publisher.LLM].encode(), 1))
-        self.assertEqual(set(files), {publisher.SERVICE, publisher.LLM})
+        v9_service = prior_service.replace(p.before[publisher.LLM].encode(), p.after[publisher.LLM].encode(), 1)
+        self.assertEqual(publisher.digest(v9_service), p.after[publisher.SERVICE])
+        v9, p = p, publisher.LOGIN_MINI
+        self.assertEqual(p.name, "TOP50_DIALOGUE_LOGIN_MINI")
+        self.assertEqual(p.tag, "dialogue-top50-login-mini")
+        self.assertEqual((p.base, p.parent_revision), (v9.base, v9.parent_revision))
+        self.assertEqual(p.before, charts.after)
+        self.assertNotEqual(p.before, v9.after)
+        self.assertEqual(p.evidence, dict(model="gpt-5.4-mini", parent_activation_run=49518123255))
+        files = publisher.login_mini_inputs()
+        expected = prior_service.replace(p.before[publisher.LLM].encode(), p.after[publisher.LLM].encode(), 1)
+        old_receipt = b"api.get('model') in (OpenAIDialogue.model,'gpt-5-mini')"
+        read_receipt = b"api.get('model') in (OpenAIDialogue.model,'gpt-5-mini','gpt-6.1-terra')"
+        self.assertEqual(files[publisher.SERVICE], expected.replace(old_receipt, read_receipt, 1))
+        self.assertEqual(files[publisher.SERVICE].count(read_receipt), 1)
+        self.assertEqual(set(files), {publisher.SERVICE, publisher.LLM, publisher.BRIDGE, publisher.CONTRACT_PATH})
         self.assertEqual(p.after, {**p.before, **{path: publisher.digest(raw) for path, raw in files.items()}})
         self.assertTrue(all(p.before[path] != p.after[path] for path in files))
         self.assertEqual(files[publisher.SERVICE], standard.build_source())
@@ -133,15 +145,21 @@ class PublicationScopeTests(unittest.TestCase):
                          publisher.DISCUSSION_STRUCTURE.after["agent/native_prompt_composition.py"])
         contract_bytes = (publisher.ROOT / "deploy/neurobro-dialogue.contract.json").read_bytes()
         contract = json.loads(contract_bytes)
-        self.assertEqual(contract["model"], "gpt-6.1-terra")
+        self.assertEqual(contract["model"], "gpt-5.4-mini")
         self.assertEqual(p.contract, publisher.digest(contract_bytes))
-        self.assertEqual(p.contract, original.after[publisher.CONTRACT_PATH])
+        self.assertEqual(v9.contract, original.after[publisher.CONTRACT_PATH])
+        self.assertEqual(p.before[publisher.CONTRACT_PATH], v9.contract)
+        self.assertEqual(files[publisher.CONTRACT_PATH], contract_bytes)
+        self.assertEqual(publisher.digest(files[publisher.BRIDGE].replace(b"gpt-5.4-mini", b"gpt-6.1-terra")),
+                         charts.after[publisher.BRIDGE])
         self.assertEqual(p.after[publisher.BRIDGE], publisher.digest((publisher.ROOT / publisher.BRIDGE).read_bytes()))
         for field in ("trading_authority", "model_price_authority", "browser_dispatch_authority"):
             self.assertIs(contract[field], False)
         fixture = publisher.smoke_fixture(p)
         self.assertNotIn("gpt-5-mini", fixture)
-        self.assertEqual(fixture.count("gpt-6.1-terra"), 3)
+        self.assertNotIn("gpt-6.1-terra", fixture)
+        self.assertEqual(fixture.count("gpt-5.4-mini"), 3)
+        self.assertEqual(publisher.smoke_fixture(v9).count("gpt-6.1-terra"), 3)
         for path in (publisher.SERVICE, publisher.LLM, "agent/native_prompt_composition.py"):
             self.assertIn(p.after[path], fixture)
             self.assertIn(original.after[path], publisher.smoke_fixture(original))
@@ -158,7 +176,7 @@ class PublicationScopeTests(unittest.TestCase):
 
         client = types.ModuleType("agent.published_client")
         client.__package__ = "agent"
-        raw = publisher.terra_inputs()[publisher.LLM]
+        raw = publisher.login_mini_inputs()[publisher.LLM]
         exec(compile(raw, publisher.LLM, "exec"), vars(client))
         current = prompt("EVAAUSDT")
         self.assertNotIn("CSV", current)
@@ -169,15 +187,21 @@ class PublicationScopeTests(unittest.TestCase):
         archived = ADVISORY_CSV_PROMPT.replace("[COIN]", "EVAAUSDT")
         self.assertIn("chart, CSV", client.OpenAIDialogue.instructions("COMPOSE_ANALYSIS", archived))
 
-    def test_terra_requires_exact_chart_parent_before_publication(self):
+    def test_login_mini_requires_exact_chart_parent_before_publication(self):
         service = standard.build_source()
         with patch.object(standard, "build_source", return_value=service), \
                 patch.object(standard, "build_terra_v8_source", return_value=b"stale parent"):
-            with self.assertRaisesRegex(RuntimeError, "TERRA_SERVICE_PIN_MISMATCH"):
-                publisher.terra_inputs()
+            with self.assertRaisesRegex(RuntimeError, "LOGIN_MINI_SERVICE_PIN_MISMATCH"):
+                publisher.login_mini_inputs()
 
-    def test_terra_refuses_legacy_oci_contract_label(self):
-        p = publisher.TERRA
+    def test_retired_terra_cannot_be_published(self):
+        with patch.object(publisher, "docker") as docker:
+            with self.assertRaisesRegex(RuntimeError, "LOGIN_MINI_PUBLICATION_REQUIRED"):
+                publisher.publish({}, publisher.TERRA)
+            docker.assert_not_called()
+
+    def test_login_mini_refuses_legacy_oci_contract_label(self):
+        p = publisher.LOGIN_MINI
         revision = "1" * 40
         parent = {"RootFS": {"Layers": ["old"]}, "Config": {
             "Env": ["HARUN_SOURCE_COMMIT=" + p.parent_revision],
@@ -319,7 +343,7 @@ class PublicationScopeTests(unittest.TestCase):
             publisher.inherited(base, candidate, revision)
 
     def test_invalid_parent_fails_before_build_smoke_and_push(self):
-        p = publisher.TERRA
+        p = publisher.LOGIN_MINI
         # The previous publication workflow expected the pre-Terra contract.
         # A valid image and revision with that obsolete label must be refused.
         record = {"Id": p.parent_id, "RepoDigests": [p.base]}
@@ -330,8 +354,8 @@ class PublicationScopeTests(unittest.TestCase):
                 patch.object(publisher, "registry_config", return_value="sha256:"+"1"*64), \
                 patch.object(publisher, "docker") as docker:
             with self.assertRaisesRegex(RuntimeError, "STAGED_PARENT_IDENTITY_MISMATCH"):
-                publisher.publish(publisher.terra_inputs(), publisher.TERRA)
-            docker.assert_called_once_with("pull", "--platform", "linux/amd64", publisher.TERRA.base)
+                publisher.publish(publisher.login_mini_inputs(), publisher.LOGIN_MINI)
+            docker.assert_called_once_with("pull", "--platform", "linux/amd64", publisher.LOGIN_MINI.base)
 
     def test_publish_workflow_preserves_owner_main_scope(self):
         text = (Path(__file__).resolve().parents[1] /
@@ -340,11 +364,15 @@ class PublicationScopeTests(unittest.TestCase):
                        "github.actor_id == '325709525'", "github.triggering_actor == 'harun5231'",
                        "github.ref == 'refs/heads/main'", "needs: check-top50-hold-206"):
             self.assertIn(needle, text)
+        for module in ("test_dashboard_login", "test_native_login_notice", "test_neurobro_owner_notice",
+                       "test_mini_open_analysis", "test_sent_analysis_chain"):
+            self.assertIn("tests." + module, text)
         self.assertIn("tests.test_terra_entrysl", text)
         self.assertIn("tests.test_terra_quota_recovery", text)
         self.assertEqual(text.count("packages: write"), 1)
-        self.assertIn("default: terra", text)
-        self.assertIn("--terra --publish", text)
+        self.assertIn("default: login-mini", text)
+        self.assertIn("--login-mini --publish", text)
+        self.assertNotIn("--terra --publish", text)
         self.assertNotIn(" --discussion-structure --publish", text)
         self.assertNotIn("publish_top50_hold_206_mini.py --publish", text)
         self.assertNotIn("pull_request_target", text)
