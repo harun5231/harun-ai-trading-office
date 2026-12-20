@@ -888,6 +888,11 @@ def _has_analysis_continuation_admission(root, payload):
 
 def _prior_sent_capture(root, payload):
     """Find the last failed seal for this one operation, even after many empty restores."""
+    from .native_screening_recovery import _room_record
+    record = _room_record(root, payload['operation'][:10], allow_sent=True)
+    need(record.pop('_journal_snapshot')['state'] == 'SENT', 'EXPIRED_SENT_ROOM_CHANGED')
+    end = len(record['anchors']) + 4
+    newer = ()
     directory = _directory(root)
     try:
         deadline = time.monotonic() + 4
@@ -899,8 +904,11 @@ def _prior_sent_capture(root, payload):
                 if time.monotonic() >= deadline:
                     return None
                 if pattern.fullmatch(entry.name):
-                    candidates.append((entry.stat(follow_symlinks=False).st_mtime_ns, entry.name))
-        for _, name in sorted(candidates, reverse=True):
+                    info = entry.stat(follow_symlinks=False)
+                    candidates.append((info.st_mtime_ns, entry.name, info.st_size))
+        candidates.sort()
+        while candidates:
+            _, name, _ = candidates.pop()
             if time.monotonic() >= deadline:
                 return None
             # Canonical captures start with the disposition and errors. Read
@@ -919,7 +927,22 @@ def _prior_sent_capture(root, payload):
             pin = hashlib.sha256(raw).hexdigest()
             prior = json.loads(raw, object_pairs_hook=pairs)
             need(pattern.fullmatch(name)[1] == pin and canonical(prior) == raw, 'EXPIRED_SENT_HASH_CHANGED')
-            return prior, dict(capture_name=name, capture_bytes=len(raw), capture_sha256=pin)
+            ref = dict(capture_name=name, capture_bytes=len(raw), capture_sha256=pin)
+            need(prior['room'] == record and prior['operation'] == payload['operation']
+                 and prior['request_sha256'] == payload['request_sha256']
+                 and prior['payload_sha256'] == native_digest(payload), 'EXPIRED_SENT_ROOM_CHANGED')
+            if len(prior['rows']) == end:
+                return prior, ref, *newer
+            # A later capture can include one unowned pair. Never trim it,
+            # relabel it, or select a different reply from it. Verify this
+            # latest view against an independent full pre-extension capture.
+            need(len(prior['rows']) == end + 2, 'EXPIRED_SENT_HISTORY_UNVERIFIED')
+            if not newer:
+                newer = (prior, ref)
+                # Identical repeated restores can dominate the archive. Try
+                # shorter captures first as a hint only. Both sizes still
+                # require the full private digest and transcript checks.
+                candidates.sort(key=lambda item: (item[2] + 64 < len(raw), item[0]))
     finally:
         os.close(directory)
 
@@ -939,7 +962,7 @@ def _expired_sent_lookup(actor, room, payload, current, saved, snapshot):
     return result
 
 
-def _validate_expired_sent_lookup(room, payload, current, saved, snapshot, prior, archived):
+def _validate_expired_sent_lookup(room, payload, current, saved, snapshot, prior, archived, *later):
     """Recheck the two private captures without invoking the browser."""
     from datetime import datetime
     from zoneinfo import ZoneInfo
@@ -956,7 +979,11 @@ def _validate_expired_sent_lookup(room, payload, current, saved, snapshot, prior
             or payload['operation'][:10] >= datetime.fromtimestamp(
                 current['observed_at'], ZoneInfo('Asia/Jakarta')).date().isoformat()):
         return None
-    for doc, ref in ((current, saved), (prior, archived)):
+    need(len(later) in (0, 2), 'EXPIRED_SENT_HISTORY_UNVERIFIED')
+    captures = [(current, saved), (prior, archived)]
+    if later:
+        captures.append(later)
+    for doc, ref in captures:
         raw = canonical(doc)
         pin = hashlib.sha256(raw).hexdigest()
         key = digest({k: payload[k] for k in ('operation', 'request_sha256')})[:16]
@@ -990,6 +1017,34 @@ def _validate_expired_sent_lookup(room, payload, current, saved, snapshot, prior
     scope = _operation_scope(prior['rows'], witness, prior['receipt_files'], payload=payload)
     need(scope == prior['operation_scope'] and scope['verified'] is scope['reply_complete'] is True,
          'EXPIRED_SENT_SCOPE_UNVERIFIED')
+    if later:
+        from .native_received_screening import same_historical_prefix
+        latest, latest_ref = later
+        end = start + 4
+        rows = latest['rows']
+        need(len(rows) == end + 2 and all(latest[k] == prior[k] for k in fields)
+             and all(latest[k] == prior[k] for k in ('kind', 'schema_version', 'native_source_sha256',
+                 'status', 'page_url', 'room_initial_state', 'room_witness', 'operation_completed',
+                 'stable_snapshot_reads', 'orders_sent', 'model_calls', 'provider_messages', 'uploads'))
+             and prior['finished_at'] <= latest['observed_at'] <= latest['finished_at'] <= current['observed_at']
+             and latest['errors'] == prior['errors'] and latest['stage'] == prior['stage']
+             and not any(latest.get(k) for k in ('manual_context_receipts', 'continuation_not_sent',
+                                               'continuation_not_sent_error', 'room_recovery'))
+             and _operation_scope(rows, witness, latest['receipt_files'], payload=payload) == latest['operation_scope'] == scope
+             and same_historical_prefix(prior['rows'], rows[:end], end),
+             'EXPIRED_SENT_PREFIX_CHANGED')
+        user, answer = rows[end:]
+        identifiers = [r['id'] for r in rows if r['role'] == 'assistant']
+        need(user.get('role') == 'user' and user.get('attachments', []) == []
+             and type(user.get('text')) is str and user['text'].strip()
+             and payload['marker'] not in user['text']
+             and all(r['text'] not in user['text'] for r in prior['rows'][start::2])
+             and answer.get('role') == 'assistant' and answer.get('complete') is True
+             and type(answer.get('text')) is str and answer['text'].strip()
+             and type(answer.get('id')) is str and re.fullmatch('[A-Za-z0-9_.:-]{1,160}', answer['id'])
+             and len(set(identifiers)) == len(identifiers)
+             and [tile['row'] for tile in latest['file_tiles']] == [start, start+2],
+             'EXPIRED_SENT_UNOWNED_TAIL_UNVERIFIED')
     _sent_prefix_authority(room, prior, snapshot, start)
     _sent_analysis_tail(prior, payload, require_review=True)
     need(_room_record(root, record['day'], allow_sent=True) == dict(record, _journal_snapshot=snapshot)
@@ -1007,6 +1062,9 @@ def _validate_expired_sent_lookup(room, payload, current, saved, snapshot, prior
         **{k: current[k] for k in ('operation', 'request_sha256', 'observed_at', 'finished_at',
             'status', 'stage', 'errors', 'history_restore_attempted', 'history_restored',
             'room_initial_state', 'operation_completed', 'orders_sent', 'model_calls', 'provider_messages', 'uploads')})
+    if later:
+        result['expired_sent_history'] = dict(latest_ref, historical_capture_sha256=archived['capture_sha256'],
+            owned_end=end, rows=len(latest['rows']), finished_at=latest['finished_at'])
     need(len(canonical(result)) <= 690000)
     return result
 

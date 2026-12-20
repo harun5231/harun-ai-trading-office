@@ -54,6 +54,46 @@ class ArchivedRoomTests(TestCase):
             self.assertEqual(self.fixture.journal(), ('SENT', self.fixture.before))
             self.assertEqual(self.c.raw.clicks, 0)
 
+    def later_capture(self, edit=lambda doc: None):
+        import json
+        original = self.c.root / self.original['capture_name']
+        capture = json.loads(original.read_bytes())
+        capture.update(observed_at=self.then+120, finished_at=self.then+121)
+        capture['rows'][-1]['id'] = '11111111-1234-4111-8111-000000000000'
+        capture['rows'].extend([
+            dict(role='user', text='Pesan tidak terkait', attachments=[]),
+            dict(role='assistant', text='Balasan lain', complete=True, id='33333333-4444-4000-8000-555555555555')])
+        edit(capture)
+        return observer._save(self.c.root, capture)
+
+    def test_later_unowned_pair_is_only_evidence_of_consistency(self):
+        extra = self.later_capture()
+        result = self.missing()
+        history = result.pop('expired_sent_history')
+        self.assertEqual(history['capture_sha256'], extra['capture_sha256'])
+        self.assertEqual(history['historical_capture_sha256'], self.original['capture_sha256'])
+        self.assertEqual(history['owned_end'] + 2, history['rows'])
+        del result['expired_sent_lookup']
+        self.assertEqual(result, self.original)
+        self.assertNotIn('Balasan lain', str(result))
+        self.assertEqual(self.fixture.journal(), ('SENT', self.fixture.before))
+
+    def test_changed_prefix_or_possible_owned_followup_blocks_expiry(self):
+        for change in (lambda d: d['rows'][-3].update(text='Revisi isi sebelumnya'),
+                       lambda d: d['rows'][-2].update(text=d['rows'][-4]['text']),
+                       lambda d: d['rows'][-2].update(text=self.fixture.payload['marker']),
+                       lambda d: d['rows'][-2].update(attachments=['new.png']),
+                       lambda d: d['rows'][-1].update(id=d['rows'][-3]['id']),
+                       lambda d: d['rows'][-1].update(complete=False),
+                       lambda d: d['rows'].pop(),
+                       lambda d: d['file_tiles'].pop(),
+                       lambda d: d['receipt_files'].clear()):
+            with self.subTest(change=change):
+                extra = self.later_capture(change)
+                self.assertNotIn('expired_sent_lookup', self.missing())
+                (self.c.root / extra['capture_name']).unlink()
+        self.assertEqual(self.c.raw.clicks, 0)
+
     def test_reject_wrong_day_other_room_failure_or_changed_journal(self):
         self.assertNotIn('expired_sent_lookup', self.missing(now=self.then + 60))
         self.assertNotIn('expired_sent_lookup', self.missing(reason='OTHER'))
