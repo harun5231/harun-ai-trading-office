@@ -91,6 +91,72 @@ class ProtectionActorTests(unittest.TestCase):
         controller.lock=threading.Lock();controller.worker_failure=None;controller.account_failure=None
         return controller
 
+    def test_continuous_limit_recovery_publishes_progress_and_admits_new_fills(self):
+        # The account reader can enqueue more work while a prior check completes.
+        controller = self.api_controller({})
+        clock = [0]
+        actor = ProtectionActor(controller, None, None, monotonic=lambda: clock[0])
+        controller.protection = actor
+        controller.thread = controller.account_thread = controller.protection_thread = threading.current_thread()
+        actor.db = sqlite3.connect(':memory:', isolation_level=None)
+        self.addCleanup(actor.db.close)
+        actor.db.execute('CREATE TABLE order_intents(id TEXT,state TEXT)')
+        actor.priority = FillPriority(actor.db)
+        actor._samples = lambda: None
+        completed = []
+        consumed = []
+        consume = actor._consume
+
+        def observe_events():
+            if not actor.events.empty():
+                consumed.append(len(completed))
+            consume()
+
+        def check_health():
+            controller.worker_progress = controller.account_progress = clock[0]
+            with patch.object(time, 'monotonic', return_value=clock[0]):
+                return controller.healthy()
+
+        def run_one(reconcile, record):
+            if len(completed) == 24:
+                return None
+            clock[0] += 15
+            self.assertTrue(check_health())
+            completed.append(clock[0])
+            if len(completed) == 3:
+                actor.on_event({})
+            return {'state': 'POSITION_OPEN_PROTECTED', 'retry_required': False}
+
+        actor.priority.run_one = run_one
+        actor._consume = observe_events
+        # Mirror the actor's immediate wake-up path without HTTP or a live feed.
+        for _ in range(26):
+            actor.step()
+            if not actor.wakeup.is_set():
+                break
+            actor.wakeup.clear()
+        self.assertEqual((len(completed), consumed), (24, [3]))
+        self.assertEqual(actor.progress_at, 360)
+        self.assertTrue(check_health())
+        # A genuinely blocked next operation still trips the same watchdog.
+        clock[0] += 180
+        self.assertFalse(check_health())
+
+    def test_limit_recovery_keeps_existing_wait_on_retry_or_idle(self):
+        actor = ProtectionActor(self.api_controller({}), None, None)
+        actor.db = sqlite3.connect(':memory:', isolation_level=None)
+        self.addCleanup(actor.db.close)
+        actor.db.execute('CREATE TABLE order_intents(id TEXT,state TEXT)')
+        actor.priority = FillPriority(actor.db)
+        actor._samples = lambda: None
+        results = iter([{'state': 'RECONCILIATION_REQUIRED', 'retry_required': True}, None])
+        actor.priority.run_one = lambda *args: next(results)
+        actor.step()
+        self.assertFalse(actor.wakeup.is_set())
+        self.assertEqual(actor.status, 'RECONCILIATION_REQUIRED')
+        actor.step()
+        self.assertFalse(actor.wakeup.is_set())
+
     def test_actual_api_analysis_admits_v4_policy_without_changing_gateway(self):
         calls=[];closed=[];sentinel=object();policy='DYNAMIC_NET_2R_V4'
         ledger=types.SimpleNamespace(db=types.SimpleNamespace(close=lambda:closed.append(True)))
