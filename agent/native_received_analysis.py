@@ -1128,6 +1128,14 @@ class _FirstAnalysisHistory:
             keys = {str(i) for i in range(self.count)}
             need(all(k in keys and re.fullmatch('[0-9a-f]{64}', v)
                      for k,v in self.seen.items()))
+            # Give an unfinished selection a full window on the next tick.
+            # Keep the rotation among gaps so a slow one cannot starve others.
+            if len(self.seen) < self.count:
+                for step in range(self.count):
+                    candidate = (self.index + step) % self.count
+                    if str(candidate) not in self.seen:
+                        self.index = candidate
+                        break
         return ordered[self.index:] + ordered[:self.index]
 
     def save(self):

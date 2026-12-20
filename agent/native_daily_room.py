@@ -735,7 +735,13 @@ class DailyRoom:
                 self.history.select(row, occurrence=occurrence, **navigation)
                 selected = True
                 started_wait = self.bridge.clock()
-                until = self.bridge._until(5)
+                # Reading four stable native snapshots of a long transcript
+                # can outlast five seconds. Preserve the overall actor deadline
+                # and reserve time for the final session and identity checks.
+                budget = 5
+                if first_search is not None and first_search.current not in first_search.seen:
+                    budget = min(12, max(1, self.bridge.operation_deadline - started_wait - 4))
+                until = self.bridge._until(budget)
                 complete_window = until >= started_wait + 5
                 previous, stable = None, 0
                 older_attempted = False
