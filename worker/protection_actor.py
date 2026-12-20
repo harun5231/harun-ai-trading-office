@@ -161,14 +161,14 @@ class ProtectionActor:
             self.controller.account_wakeup.set()
         self.db.execute("UPDATE fill_priority SET state='COMPLETE',claim=NULL WHERE state='PENDING' "
             "AND EXISTS(SELECT 1 FROM order_intents o WHERE o.id=fill_priority.intent_id AND o.state IN ('CLOSED','REJECTED'))")
-        while True:
-            result = self.priority.run_one(self._reconcile, self._record)
-            if result is None:
-                break
+        # A recovery scan can refill the queue before it drains. Finish one
+        # claim per pass so progress and incoming fills never wait for idle.
+        result = self.priority.run_one(self._reconcile, self._record)
+        if result is not None:
             self.status = result['state']
             self._samples()
-            if result.get('retry_required'):
-                break  # Next event/wakeup retries; no analysis scheduler delay.
+            if not result.get('retry_required'):
+                self.wakeup.set()  # Continue immediately. Retries keep their existing backoff.
         self.progress_at = self.monotonic()
         self.checked_at = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat()
 
