@@ -67,9 +67,171 @@ def robot_snapshot(controller,result):
         usdt_available_balance=None,account_checked_at=None)
     return result
 
+def office_rank(db, operation, symbol, cache=None):
+    """Resolve the original binding, even after the cycle's live marker has moved."""
+    from .futures_top50 import SYMBOL, verify_snapshot
+    from .top50_screening import MODE, _round_view
+    if cache is None:cache={}
+    try:
+        if not SYMBOL.fullmatch(symbol):return None
+        cycle,coin=operation.rsplit(':analysis-v9:',1)
+        day=cycle.split(':',1)[0]
+        if coin!=symbol:return None
+        if day not in cache:
+            row=db.execute('SELECT data FROM robot_cycles WHERE day=? ORDER BY entry_epoch,rowid LIMIT 1',
+                           (day,)).fetchone()
+            cache[day]=None
+            if not row:return None
+            top=json.loads(row[0])['top50_day']
+            if top['mode']!=MODE:return None
+            snap=verify_snapshot(top['snapshot'],day)
+            ranks={s:i for i,(s,_) in enumerate(snap['ranking'],1)}
+            if len(ranks)!=len(snap['ranking']):return None
+            cache[day]=top,ranks
+        top,ranks=cache[day]
+        rank=ranks[symbol]
+        part=_round_view(top,cycle)
+        key=str(rank)
+        binding=part['bindings'][key]
+        if (type(binding['rank']) is int and binding==dict(cycle=cycle,day=day,rank=rank,
+                symbol=symbol,operation=operation,sha=top['snapshot']['sha'])
+                and part['outcomes'].get(key) in (None,'HOLD','SETUP_VALIDATED','RISK_REJECTED','VALIDATION_REJECTED')):
+            return rank
+    except (sqlite3.Error,Review,KeyError,TypeError,ValueError,AttributeError,RecursionError):
+        return None
+
+
+def office_rankings(db):
+    """Select by receipt time, then present those five decisions by their original ranks."""
+    query="""SELECT j.operation,j.symbol,a.output,r.output_sha256,c.status
+        FROM research_browser_responses r JOIN robot_jobs j ON j.operation=r.operation
+        JOIN api_requests a ON a.operation=r.operation
+        JOIN robot_candidates c ON c.id=j.operation AND c.symbol=j.symbol AND c.cycle=j.cycle
+        JOIN research_browser_requests b ON b.operation=j.operation
+        WHERE r.rowid IN (SELECT rowid FROM research_browser_responses ORDER BY rowid DESC LIMIT 128)
+        AND j.kind='ANALYSIS' AND j.operation=j.cycle||':analysis-v9:'||j.symbol
+        AND j.state='COMPLETE' AND a.state='COMPLETE' AND a.attempts=1
+        AND a.failure_code IS NOT 'STALE_MARKET_CONTEXT' AND c.failure_code IS NOT 'STALE_MARKET_CONTEXT'
+        AND b.provider='NEUROBRO_WEB' AND b.request_sha256=a.body_hash
+        AND r.received_at>=a.created AND r.response_id<>'' AND r.assistant_text<>''
+        ORDER BY r.received_at DESC,r.rowid DESC"""
+    found={};cache={}
+    try:
+        for op,symbol,raw,digest,status in db.execute(query):
+            if symbol in found:continue
+            try:
+                output=json.loads(raw)
+                side=output['side']
+                if (output['symbol']!=symbol or side not in ('LONG','SHORT','HOLD')
+                        or (side=='HOLD')!=(status=='HOLD') or hashlib.sha256(raw.encode()).hexdigest()!=digest):
+                    continue
+                rank=office_rank(db,op,symbol,cache)
+                if not rank:continue
+                body,request_hash,reply,reply_hash=db.execute("""SELECT b.request_body,b.request_sha256,
+                    r.assistant_text,r.assistant_sha256 FROM research_browser_requests b
+                    JOIN research_browser_responses r USING(operation) WHERE b.operation=?""",(op,)).fetchone()
+                request=json.loads(body)
+                if (request['operation']!=op or request['context']['symbol']!=symbol
+                        or hashlib.sha256(body.encode()).hexdigest()!=request_hash
+                        or hashlib.sha256(reply.encode()).hexdigest()!=reply_hash):continue
+            except (KeyError,TypeError,ValueError,AttributeError,RecursionError):
+                continue
+            found[symbol]=dict(rank=rank,symbol=symbol,status=side)
+            if len(found)==5:break
+    except sqlite3.Error:
+        return []
+    return sorted(found.values(),key=lambda item:item['rank'])
+
+
+
+def office_research(result):
+    """Read the actor's optional display fields on the existing status GET only."""
+    from . import neurobrowser_control as control
+    transport=getattr(control,'helper_control',None)
+    if not callable(transport):
+        return session_status()
+    def observe(method,path,*args,**kwargs):
+        reply=transport(method,path,*args,**kwargs)
+        if method=='GET' and type(reply) is dict and 'office_dialogue' in reply:
+            reply=reply.copy()
+            item=reply.pop('office_dialogue')
+            if (reply.get('provider')=='NEUROBRO_WEB' and reply.get('status') in ('BUSY','CONNECTED')
+                    and type(item) is dict and item.get('phase') in ('COMPOSE','SEND','ANALYZE','REVIEW')
+                    and type(item.get('symbol')) is str):
+                result['_dialogue']=(item['phase'],item['symbol'])
+        return reply
+    return session_status(observe)
+
+
+def office_work(db, result, busy, dialogue):
+    """Project actual work separately from an idle LIMIT or protected position."""
+    from .futures_top50 import SYMBOL
+    robot=result['robot']
+    state=robot['bot_status']
+    tasks=[]
+    def focus(pair):
+        if pair and SYMBOL.fullmatch(pair[1]):
+            return dict(symbol=pair[1],rank=office_rank(db,*pair))
+    if robot['robot_on'] is not True or state=='OFF':
+        return tasks,None
+    if not robot.get('account_failure_code'):
+        # Only an owned, claimed reconciliation counts as protection work.
+        running=db.execute("""SELECT o.candidate_id,o.symbol FROM fill_priority f
+            JOIN order_intents o ON o.id=f.intent_id AND o.symbol=f.symbol
+            WHERE f.state='RUNNING' AND f.claim IS NOT NULL AND o.state NOT IN ('CLOSED','REJECTED')
+            LIMIT 1""").fetchone()
+        protection=focus(running)
+        if protection:tasks.append(dict(phase='PROTECT',**protection))
+    current=None
+    if busy and not robot.get('failure_code'):
+        if dialogue and result['research'].get('status') in ('CONNECTED','BUSY'):
+            phase,symbol=dialogue
+            job=db.execute("""SELECT operation,symbol FROM robot_jobs WHERE symbol=?
+                AND kind='ANALYSIS' AND state IN ('PENDING','NEEDS_REVIEW') ORDER BY rowid DESC LIMIT 1""",
+                (symbol,)).fetchone()
+            if SYMBOL.fullmatch(symbol):
+                current=focus(job) or dict(symbol=symbol,rank=None)
+                tasks.insert(0,dict(phase=phase,**current))
+        elif state in ('ANALYZING','VALIDATING'):
+            job=db.execute("""SELECT operation,symbol FROM robot_jobs WHERE kind='ANALYSIS'
+                AND state='PENDING' ORDER BY rowid DESC LIMIT 2""").fetchall()
+            if len(job)==1:current=focus(job[0])
+            if current and state=='VALIDATING':
+                tasks.insert(0,dict(phase='VALIDATE',**current))
+        elif state=='EXECUTING':
+            current=focus(db.execute("""SELECT candidate_id,symbol FROM order_intents
+                WHERE state='SUBMITTING' ORDER BY updated DESC LIMIT 1""").fetchone())
+            if current:tasks.insert(0,dict(phase='EXECUTE',**current))
+    if not current and tasks:
+        current={key:tasks[0][key] for key in ('symbol','rank')}
+    if not current and state in ('ENTRY_PENDING','POSITION_PROTECTED','PROTECTION_INCOMPLETE'):
+        rows=db.execute('SELECT candidate_id,symbol FROM order_intents WHERE state=? LIMIT 2',(state,)).fetchall()
+        if len(rows)==1:current=focus(rows[0])
+    return tasks,current
+
+
+def office_live(db,controller,result):
+    dialogue=result.pop('_dialogue',None)
+    # Never hold the read snapshot open during the browser status request.
+    live=dict(tasks=[],focus=None,rankings=[],checked_at=datetime.now().astimezone().isoformat())
+    result['office_live']=live
+    try:
+        db.execute('BEGIN')
+        with controller.lock:
+            busy=controller.busy and not controller.worker_failure
+        live['rankings']=office_rankings(db)
+        live['tasks'],live['focus']=office_work(db,result,busy,dialogue)
+    except Exception:
+        # Optional display data must not disrupt account reports or login.
+        pass
+    finally:
+        if db.in_transaction:db.rollback()
+    return result
+
+
 def office_snapshot(controller,result):
     result['robot']=robot_snapshot(controller,result['robot'])
-    result['research']=session_status()
+    result['research']=office_research(result)
     try:
         from .trade_evaluation import read_status
         result['trade_evaluation']=read_status(controller.directory)
@@ -200,7 +362,8 @@ class Controller:
         try:
             db.row_factory=sqlite3.Row;db.execute('PRAGMA query_only=ON')
             store=RobotStore(db,initialize=False)
-            return office_snapshot(self,store.office_snapshot()) if office else robot_snapshot(self,store.snapshot())
+            if not office:return robot_snapshot(self,store.snapshot())
+            return office_live(db,self,office_snapshot(self,store.office_snapshot()))
         finally:db.close()
     def robot(self,value=None):
         if value is None:return self.read_state()

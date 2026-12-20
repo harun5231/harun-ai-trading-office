@@ -1,10 +1,14 @@
 // Display only: consume the existing workerSnapshot bridge without new requests.
-import { createStatusController } from './office3d/status-controller.js?v=2';
+import { createStatusController } from './office3d/status-controller.js?v=3';
 
-const roleIds = { agent: ['market', 'reviewer'], neuro: ['neuro'], risk: ['risk'], binance: ['trading', 'position'] };
+const work = {
+  COMPOSE: ['agent','Susun prompt'], SEND: ['agent','Kirim prompt'], REVIEW: ['agent','Baca balasan'],
+  ANALYZE: ['neuro','Analisis'], VALIDATE: ['risk','Hitung risiko'],
+  EXECUTE: ['binance','Eksekusi'], PROTECT: ['binance','Proteksi']
+};
 const phaseLabels = {
   OFF: 'OFF', IDLE: 'Siaga', WAITING: 'Menunggu', SCREENING: 'Screening',
-  ANALYZING: 'Analisis', VALIDATING: 'Validasi risiko', EXECUTING: 'Eksekusi',
+  ANALYZING: 'Analisis', VALIDATING: 'Hitung risiko', EXECUTING: 'Eksekusi',
   HOLD: 'HOLD', ENTRY_PENDING: 'LIMIT menunggu', POSITION_PROTECTED: 'Posisi terlindungi',
   NEEDS_REVIEW: 'Perlu ditinjau', EXECUTION_BLOCKED: 'Eksekusi terhambat',
   PROTECTION_INCOMPLETE: 'Proteksi belum lengkap', READY_FOR_EXECUTION: 'Siap eksekusi',
@@ -66,21 +70,42 @@ function change(parent, ids, render, animate, axis = 'Y') {
 export function terminalView(roles, telemetry) {
   const known = typeof telemetry.robot_on === 'boolean';
   const running = known && telemetry.robot_on && telemetry.status !== 'OFF';
-  const phase = known ? phaseLabels[telemetry.status] ?? 'Belum diketahui' :
+  const {office, status} = telemetry;
+  const tasks = running ? office?.tasks ?? [] : [];
+  const task = tasks[0];
+  const active = {agent:false,neuro:false,risk:false,binance:false};
+  const stagesNow = new Set();
+  for (const {phase} of tasks) {
+    const [role] = work[phase];
+    active[role] = true;
+    stagesNow.add(role === 'binance' ? 'execution' : 'analysis');
+  }
+  if (running && status === 'SCREENING' && roles.market?.active) stagesNow.add('top50');
+  // Older workers only have coordinator and employee telemetry. A position by
+  // itself never confirms an order submission or an ongoing protection check.
+  if (running && !office && stages[status]) {
+    active.neuro = status === 'ANALYZING' && !telemetry.analysisBlocked && !!roles.neuro?.active;
+    active.risk = status === 'VALIDATING' && !!roles.risk?.active;
+    active.binance = status === 'EXECUTING' && !!roles.trading?.active;
+    if (Object.values(active).some(Boolean)) stagesNow.add(stages[status]);
+  }
+  const phase = task ? work[task.phase][1] : known ? phaseLabels[status] ?? 'Belum diketahui' :
     telemetry.connected && telemetry.stale ? 'Status kedaluwarsa' : 'Worker belum terhubung';
-  const stage = running && !(telemetry.analysisBlocked && telemetry.status === 'ANALYZING') ? stages[telemetry.status] : null;
-  const recovering = running && !telemetry.analysisBlocked && telemetry.status === 'WAITING' && recoveryWaits.has(telemetry.waitReason);
-  const active = Object.fromEntries(Object.entries(roleIds).map(([key, ids]) =>
-    [key, running && (Boolean(stage) || (key === 'binance' && telemetry.status === 'POSITION_PROTECTED'))
-      && ids.some(id => roles[id]?.active)]));
+  const recovering = running && !task && !telemetry.analysisBlocked && status === 'WAITING' && recoveryWaits.has(telemetry.waitReason);
+  const symbols = status === 'ENTRY_PENDING' ? telemetry.pending_entry_symbols :
+    ['POSITION_PROTECTED','PROTECTION_INCOMPLETE'].includes(status) ? telemetry.positionSymbols : null;
+  const current = task ?? (running && office?.focus) ?? null;
+  const symbol = current?.symbol ?? (running && symbols?.length === 1 ? symbols[0] : null);
+  const rankings = office?.rankings ?? [];
   const decision = known ? telemetry.last_decision : null;
   const events = (telemetry.events ?? []).slice(-12).reverse();
-  const recentSymbols = [...new Set([...(decision?.symbol?.match(tickerSymbol) ?? []),
+  const recentSymbols = [...new Set([...(symbol ? [symbol] : []), ...rankings.map(row=>row.symbol), ...(decision?.symbol?.match(tickerSymbol) ?? []),
     ...events.flatMap(event => event.message.match(tickerSymbol) ?? [])])].slice(0, 12);
-  return {known,running,phase,stage,active,recovering,decision,events,recentSymbols};
+  return {known,running,phase,stagesNow,active,recovering,decision,events,recentSymbols,
+    symbol,rank:current?.rank,rankings,review:task?.phase === 'REVIEW'};
 }
 function paint({roles, telemetry}) {
-  const {known,running,phase,stage,active,recovering,decision,events,recentSymbols} = terminalView(roles, telemetry);
+  const {known,running,phase,stagesNow,active,recovering,decision,events,recentSymbols,symbol,rank,rankings,review} = terminalView(roles, telemetry);
   const wasLive = live;
   live = running && !['IDLE', 'UNKNOWN'].includes(telemetry.status);
   if (!live) cancelTransitions();
@@ -98,7 +123,20 @@ function paint({roles, telemetry}) {
     });
   }
   text('terminalRobot', known ? (running ? 'ON' : 'OFF') : 'Belum diketahui');
+  text('terminalCoin', symbol ?? '—');
+  text('terminalRank', rank ?? '—');
   text('terminalPhase', phase);
+  change(byId('terminalRanking'),rankings.map(row=>JSON.stringify(row)),()=>{
+    if (!rankings.length) {
+      const tr=node('tr',''), td=node('td','Belum ada keputusan terverifikasi.');
+      td.colSpan=3; tr.append(td); return [tr];
+    }
+    return rankings.map(row=>{
+      const tr=node('tr','');
+      tr.append(node('td',row.rank),node('td',row.symbol),node('td',row.status));
+      return tr;
+    });
+  },animate);
   text('terminalLastCoin', decision?.symbol ?? '—');
   text('terminalDecision', decision?.status ?? '—');
   text('terminalPending', telemetry.pending_entry_symbols === null || telemetry.pending_entry_symbols === undefined ? '—' :
@@ -111,22 +149,23 @@ function paint({roles, telemetry}) {
   for (const card of roleCards) {
     const key = card.dataset.role;
     card.dataset.active = String(active[key]);
-    const status = !known ? 'Belum diketahui' : !running ? 'OFF' : active[key] ? 'Sedang bekerja'
-      : roleIds[key].some(id => roles[id]?.known) ? 'Tidak aktif' : 'Belum diketahui';
-    card.querySelector('[data-role-label]').textContent = status;
+    const label = card.querySelector('[data-role-label]');
+    const status = active[key] ? 'Aktif' : 'Tidak Aktif';
+    if (label.textContent !== status) label.textContent = status;
   }
-  const operator = { SCREENING:'market', ANALYZING:'neuro', VALIDATING:'risk', EXECUTING:'trading' }[telemetry.status];
   for (const ring of rings) {
-    ring.dataset.active = String(ring.dataset.stage === stage && Boolean(roles[operator]?.active));
+    ring.dataset.active = String(stagesNow.has(ring.dataset.stage));
+    ring.dataset.returning = String(review && ring.dataset.stage === 'analysis');
     ring.dataset.recovering = String(recovering && ring.dataset.stage === 'analysis');
   }
   const ticker = byId('terminalTicker');
   const changed = change(ticker, recentSymbols, () => recentSymbols.map(symbol => {
     const chip = node('span',symbol);
     chip.className='terminal-chip';
-    if (symbol === decision?.symbol) chip.setAttribute('aria-current','true');
     return chip;
   }), animate, 'X');
+  if (ticker) for (const chip of ticker.children)
+    chip.setAttribute('aria-current',String(chip.textContent === (symbol ?? decision?.symbol)));
   if (changed && ticker && recentSymbols.length && running) ticker.scrollTo?.({left:0,behavior:animate?'smooth':'instant'});
   change(byId('terminalHistory'), events.map(event => JSON.stringify(event)), () => events.length ? events.map(event => {
     const item=node('li',''), time=node('time',wibClock.format(new Date(event.at)));

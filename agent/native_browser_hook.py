@@ -216,6 +216,7 @@ class DelegatedDOMBridge:
         self.native_turn_batch = native_turn_batch
         self.native = native or importlib.import_module(type(bridge).__module__)
         self.bridge, self.client = bridge, client
+        self._office_dialogue = None
         from .native_evaluation_protocol import install_dom_protocol
         if callable(getattr(self.native, 'request_kind', None)):
             install_dom_protocol(vars(self.native))
@@ -335,6 +336,13 @@ class DelegatedDOMBridge:
             evaluation = HistoricalEvaluation(self, payload, until)
         file_mode = data_file_mode(self.native, payload)
         delivery = None
+        context = payload.get('context')
+        office_symbol = context.get('symbol') if type(context) is dict else None
+
+        def display(phase):
+            # Replace a single immutable observation for the actor's status
+            # reader. Never put it into native transaction state or receipts.
+            self._office_dialogue = (phase, office_symbol)
 
         def unknown():
             raise self.native.OutcomeUnknown()
@@ -613,6 +621,7 @@ class DelegatedDOMBridge:
         def send_followup(question, market, observed_turns, answer, phase):
             if _received is not None and _received.get('review_only')is True:
                 raise ValueError('SCREENING_RECOVERY_RECEIVED_REPLY_INCOMPLETE')
+            display('COMPOSE')
             if phase == 'SCREENING':
                 question = final_json_prompt(payload, question)
             _require_web_prompt(question)
@@ -637,6 +646,7 @@ class DelegatedDOMBridge:
                 unknown()
             composer = composers[0]
             gate()
+            display('SEND')
             composer.fill(question, timeout=self.bridge._timeout(5000))
             if (not _same_text(composer.input_value(), question)
                     or transcript() != prefix):
@@ -658,8 +668,10 @@ class DelegatedDOMBridge:
                 gate()
             _require_web_prompt(question)  # Recheck the exact text at the click boundary.
             buttons[0].click(timeout=self.bridge._timeout(5000))
+            display('ANALYZE')
 
         def review(answer):
+            display('REVIEW')
             gate()
             observed_turns = transcript()
             if not observed_turns or observed_turns[-1].get('text') != answer:
@@ -1092,6 +1104,8 @@ class DelegatedDOMBridge:
             if delivery is not None:
                 attachment_names = delivery.attachment_names(attachment_names)
             if not state['turn_names']:
+                # The native initial Send has returned and answer polling began.
+                display('ANALYZE')
                 state.update(prompt=prompt, attachments=attachment_names)
                 state['turn_names'] = [list(attachment_names)]
             answer = (final_answer() if state['prefix'] is not None
@@ -1187,6 +1201,7 @@ class DelegatedDOMBridge:
                     if facts: compose['source_facts'] = facts
                     from .dialogue_service import validate_request
                     validate_request(compose, now=self.wall_clock())
+                    display('COMPOSE')
                     question, refusal = _compose_question(self.client, compose)
                     gate(check_material=True)
                     _store_new_composed_prompt(self.prompt_cache, payload, question, identity)
@@ -1224,6 +1239,7 @@ class DelegatedDOMBridge:
                     _render_web_prompt(self.native, payload)
                 except ValueError:
                     raise self.native.NotSubmitted('UNAVAILABLE') from None
+                display('SEND')
                 result = self.bridge.ask(payload, final_dispatch, chart_images=chart_images,
                     chart_evidence=chart_evidence, deadline=deadline, receipt_callback=None)
             else:
@@ -1293,6 +1309,7 @@ class DelegatedDOMBridge:
                 pass
             raise
         finally:
+            self._office_dialogue = None
             self.bridge._answer = original_answer
             self.native.exact_json = original_exact_json
             if delivery is not None:

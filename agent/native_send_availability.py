@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 
@@ -269,6 +270,37 @@ class SendAvailability:
         raise self.delegated.native.NotSubmitted('UNAVAILABLE')
 
 
+def _install_office_status(actor):
+    """Attach only an observation still active when native status returns."""
+    original = getattr(actor, 'status', None)
+    if not callable(original) or getattr(original, '_office_status', False) is True:
+        return
+
+    def observation():
+        # Reopening automation replaces the bridge. Never retain a previous
+        # bridge or consult the DOM from a status request thread.
+        bridge = getattr(actor, '_bridge', None)
+        return getattr(bridge, '_office_dialogue', None)
+
+    def status(*args, **kwargs):
+        current = observation()
+        value = original(*args, **kwargs)
+        if (type(value) is dict and value.get('provider') == 'NEUROBRO_WEB'
+                and value.get('status') in ('CONNECTED', 'BUSY')
+                and type(current) is tuple and len(current) == 2 and current is observation()):
+            phase, symbol = current
+            if (type(phase) is str and phase in ('COMPOSE', 'SEND', 'ANALYZE', 'REVIEW')
+                    and type(symbol) is str and re.fullmatch(r'[A-Z0-9]{1,20}USDT', symbol)):
+                return {**value, 'office_dialogue': {'phase': phase, 'symbol': symbol}}
+        return value
+
+    status._office_status = True
+    try:
+        actor.status = status
+    except AttributeError:
+        pass  # Older actors may not permit instance-level status extensions.
+
+
 def install_send_availability(delegated, actor, archive_root):
     guard = SendAvailability(delegated, actor, archive_root)
     original = delegated.ask
@@ -291,4 +323,5 @@ def install_send_availability(delegated, actor, archive_root):
     delegated.status = status
     delegated.ask = ask
     delegated.fresh_charts.send_availability = guard
+    _install_office_status(actor)
     return guard
