@@ -606,7 +606,7 @@ def _sent_chart_tiles(capture, offset, names):
             for image in tile['images']),'RECEIVED_ANALYSIS_SENT_MATERIAL_UNVERIFIED')
 
 
-def _sent_review_transcript(capture, payload, transcript, intent, context):
+def _sent_review_transcript(capture, payload, transcript, intent, context, *, require_review=False):
     """Prove only a changed assistant UUID from the original private review.
 
     The original request and the pre-click intent independently commit to
@@ -618,7 +618,7 @@ def _sent_review_transcript(capture, payload, transcript, intent, context):
     from .native_market_context import convert_native_market_context
     error = 'RECEIVED_ANALYSIS_SENT_REVIEW_UNVERIFIED'
     digest_before = intent['initial_turns_sha256']
-    if digest_before == native_digest(transcript):
+    if not require_review and digest_before == native_digest(transcript):
         return
     identity = native_digest(dict(operation=payload['operation'], request_sha256=payload['request_sha256'],
         reply_sha256=intent['initial_reply_sha256'], phase='ANALYSIS', transcript_sha256=digest_before))
@@ -667,7 +667,7 @@ def _sent_review_transcript(capture, payload, transcript, intent, context):
             need(uuid.fullmatch(identifier) and uuid.fullmatch(current['id']) and identifier not in live_ids, error)
 
 
-def _sent_analysis_tail(capture, payload):
+def _sent_analysis_tail(capture, payload, *, require_review=False):
     """Prove every pair since the pre-ask checkpoint, including followups.
 
     DailyRoom.before_send changes state only. When the original ask exits
@@ -726,7 +726,7 @@ def _sent_analysis_tail(capture, payload):
                  and intent['initial_reply_sha256'] == text_sha(transcript[-1]['text'])
                  and intent['followup_prompt_sha256'] == text_sha(user['text'])
                  and intent['closed_candles_per_timeframe'] == 200 and intent['closed_candles_total'] == 400, error)
-            _sent_review_transcript(capture, payload, transcript, intent, review_context)
+            _sent_review_transcript(capture, payload, transcript, intent, review_context, require_review=require_review)
             facts = validate_material_send_check(intent, now=None, check_freshness=False)
             names = intent['followup_attachment_names']
             charts = intent['followup_chart_evidence']
@@ -886,6 +886,193 @@ def _has_analysis_continuation_admission(root, payload):
         os.close(directory)
 
 
+def _prior_sent_capture(root, payload):
+    """Find the last failed seal for this one operation, even after many empty restores."""
+    from .native_screening_recovery import _room_record
+    record = _room_record(root, payload['operation'][:10], allow_sent=True)
+    need(record.pop('_journal_snapshot')['state'] == 'SENT', 'EXPIRED_SENT_ROOM_CHANGED')
+    end = len(record['anchors']) + 4
+    newer = ()
+    directory = _directory(root)
+    try:
+        deadline = time.monotonic() + 4
+        key = digest({k: payload[k] for k in ('operation', 'request_sha256')})[:16]
+        pattern = re.compile('received-analysis-observation-' + key + r'-([a-f0-9]{64})\.json')
+        candidates = []
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if time.monotonic() >= deadline:
+                    return None
+                if pattern.fullmatch(entry.name):
+                    info = entry.stat(follow_symlinks=False)
+                    candidates.append((info.st_mtime_ns, entry.name, info.st_size))
+        candidates.sort()
+        while candidates:
+            _, name, _ = candidates.pop()
+            if time.monotonic() >= deadline:
+                return None
+            # Canonical captures start with the disposition and errors. Read
+            # only that hint on misses, then authenticate the entire file.
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            try:
+                info = os.fstat(fd)
+                need(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                     and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
+                     and 0 < info.st_size <= MAX_CAPTURE, 'EXPIRED_SENT_FILE_UNVERIFIED')
+                if b'"reason":"RECEIVED_ANALYSIS_SENT_ROOM_UNVERIFIED"' not in os.read(fd, 512):
+                    continue
+            finally:
+                os.close(fd)
+            raw = _private_file(directory, name, MAX_CAPTURE)
+            pin = hashlib.sha256(raw).hexdigest()
+            prior = json.loads(raw, object_pairs_hook=pairs)
+            need(pattern.fullmatch(name)[1] == pin and canonical(prior) == raw, 'EXPIRED_SENT_HASH_CHANGED')
+            ref = dict(capture_name=name, capture_bytes=len(raw), capture_sha256=pin)
+            need(prior['room'] == record and prior['operation'] == payload['operation']
+                 and prior['request_sha256'] == payload['request_sha256']
+                 and prior['payload_sha256'] == native_digest(payload), 'EXPIRED_SENT_ROOM_CHANGED')
+            if len(prior['rows']) == end:
+                return prior, ref, *newer
+            # A later capture can include one unowned pair. Never trim it,
+            # relabel it, or select a different reply from it. Verify this
+            # latest view against an independent full pre-extension capture.
+            need(len(prior['rows']) == end + 2, 'EXPIRED_SENT_HISTORY_UNVERIFIED')
+            if not newer:
+                newer = (prior, ref)
+                # Identical repeated restores can dominate the archive. Try
+                # shorter captures first as a hint only. Both sizes still
+                # require the full private digest and transcript checks.
+                candidates.sort(key=lambda item: (item[2] + 64 < len(raw), item[0]))
+    finally:
+        os.close(directory)
+
+
+def _expired_sent_lookup(actor, room, payload, current, saved, snapshot):
+    """A missing old room can prove only non-execution, never a live reply or Send."""
+    if (current.get('stage') != 'SENT_ROOM_RESTORE' or current.get('status') != 'CONNECTED'
+            or current.get('rows') != [] or len(current.get('review_receipts', [])) != 1
+            or len(current.get('receipt_files', {})) != 1):
+        return None
+    _gate(actor)
+    found = _prior_sent_capture(room.store.root, payload)
+    if found is None:
+        return None
+    result = _validate_expired_sent_lookup(room, payload, current, saved, snapshot, *found)
+    _gate(actor)
+    return result
+
+
+def _validate_expired_sent_lookup(room, payload, current, saved, snapshot, prior, archived, *later):
+    """Recheck the two private captures without invoking the browser."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from .native_screening_recovery import _room_record
+    from .native_analysis_material import read_prepared
+    from .native_analysis_receipt import read_reviews
+
+    root = room.store.root
+    if (current['kind'] != GENERIC_KIND or current.get('room_initial_state') != 'SENT'
+            or current['status'] != 'CONNECTED' or current.get('rows') != []
+            or not current['history_restore_attempted'] or current['history_restored']
+            or current['errors'] != [dict(exception_class='DailyRoomUnavailable',
+                reason='NEUROBRO_DAILY_ROOM_NOT_FOUND', stage='SENT_ROOM_RESTORE')]
+            or payload['operation'][:10] >= datetime.fromtimestamp(
+                current['observed_at'], ZoneInfo('Asia/Jakarta')).date().isoformat()):
+        return None
+    need(len(later) in (0, 2), 'EXPIRED_SENT_HISTORY_UNVERIFIED')
+    captures = [(current, saved), (prior, archived)]
+    if later:
+        captures.append(later)
+    for doc, ref in captures:
+        raw = canonical(doc)
+        pin = hashlib.sha256(raw).hexdigest()
+        key = digest({k: payload[k] for k in ('operation', 'request_sha256')})[:16]
+        need(ref == dict(capture_name=f'received-analysis-observation-{key}-{pin}.json',
+                         capture_bytes=len(raw), capture_sha256=pin)
+             and doc['operation'] == payload['operation'] and doc['request_sha256'] == payload['request_sha256']
+             and doc['payload_sha256'] == native_digest(payload), 'EXPIRED_SENT_CAPTURE_UNVERIFIED')
+    record = current['room']
+    start = len(record['anchors'])
+    witness = prior['room_witness']
+    fields = ('operation', 'request_sha256', 'payload_sha256', 'room', 'rendered_prompt_receipt',
+              'prepared_materials', 'review_receipts', 'receipt_files')
+    need(all(current[k] == prior[k] for k in fields)
+         and prior['kind'] == GENERIC_KIND and prior['schema_version'] == 2
+         and prior['native_source_sha256'] == current['native_source_sha256']
+         and prior['room_initial_state'] == snapshot['state'] == 'SENT'
+         and prior['status'] == 'CONNECTED' and prior['page_url'] == record['url']
+         and record['updated_at'] <= prior['observed_at'] <= prior['finished_at'] <= current['observed_at']
+         and prior['stable_snapshot_reads'] == 4 and prior['operation_completed'] is False
+         and prior['stage'] in ('CURRENT_ATTACHMENT_WITNESSES', 'AFTER_IMAGE_MATERIALIZATION')
+         and prior['errors'] == [dict(exception_class='ValueError',
+             reason='RECEIVED_ANALYSIS_SENT_ROOM_UNVERIFIED', stage=prior['stage'])]
+         and all(prior[k] == current[k] == 0 for k in ('orders_sent','model_calls','provider_messages','uploads'))
+         and not any(doc.get(k) for doc in (prior, current) for k in ('manual_context_receipts',
+             'manual_context_tail', 'continuation_not_sent', 'continuation_not_sent_error', 'room_recovery'))
+         and start > 0 and start % 2 == 0 and len(prior['rows']) == start + 4
+         and len(prior['review_receipts']) == len(prior['receipt_files']) == 1
+         and witness['same_loaded_room_verified'] is witness['native_room_matches'] is witness['journal_url_matches'] is True
+         and witness['initial_analysis_user_rows'] == [start] and witness['followup_user_rows'] == [start+2],
+         'EXPIRED_SENT_PAIR_UNVERIFIED')
+    scope = _operation_scope(prior['rows'], witness, prior['receipt_files'], payload=payload)
+    need(scope == prior['operation_scope'] and scope['verified'] is scope['reply_complete'] is True,
+         'EXPIRED_SENT_SCOPE_UNVERIFIED')
+    if later:
+        from .native_received_screening import same_historical_prefix
+        latest, latest_ref = later
+        end = start + 4
+        rows = latest['rows']
+        need(len(rows) == end + 2 and all(latest[k] == prior[k] for k in fields)
+             and all(latest[k] == prior[k] for k in ('kind', 'schema_version', 'native_source_sha256',
+                 'status', 'page_url', 'room_initial_state', 'room_witness', 'operation_completed',
+                 'stable_snapshot_reads', 'orders_sent', 'model_calls', 'provider_messages', 'uploads'))
+             and prior['finished_at'] <= latest['observed_at'] <= latest['finished_at'] <= current['observed_at']
+             and latest['errors'] == prior['errors'] and latest['stage'] == prior['stage']
+             and not any(latest.get(k) for k in ('manual_context_receipts', 'continuation_not_sent',
+                                               'continuation_not_sent_error', 'room_recovery'))
+             and _operation_scope(rows, witness, latest['receipt_files'], payload=payload) == latest['operation_scope'] == scope
+             and same_historical_prefix(prior['rows'], rows[:end], end),
+             'EXPIRED_SENT_PREFIX_CHANGED')
+        user, answer = rows[end:]
+        identifiers = [r['id'] for r in rows if r['role'] == 'assistant']
+        # _turns reports ['UNCONFIRMED'] for a bubble that cannot be
+        # matched to the uploader's current list. This later, unowned row
+        # supplies no attachment or decision evidence. The original chart
+        # witnesses at start and start+2 remain mandatory and unchanged.
+        need(user.get('role') == 'user' and user.get('attachments', []) in ([], ['UNCONFIRMED'])
+             and type(user.get('text')) is str and user['text'].strip()
+             and payload['marker'] not in user['text']
+             and all(r['text'] not in user['text'] for r in prior['rows'][start::2])
+             and answer.get('role') == 'assistant' and answer.get('complete') is True
+             and type(answer.get('text')) is str and answer['text'].strip()
+             and type(answer.get('id')) is str and re.fullmatch('[A-Za-z0-9_.:-]{1,160}', answer['id'])
+             and len(set(identifiers)) == len(identifiers)
+             and [tile['row'] for tile in latest['file_tiles']] == [start, start+2],
+             'EXPIRED_SENT_UNOWNED_TAIL_UNVERIFIED')
+    _sent_prefix_authority(room, prior, snapshot, start)
+    _sent_analysis_tail(prior, payload, require_review=True)
+    need(_room_record(root, record['day'], allow_sent=True) == dict(record, _journal_snapshot=snapshot)
+         and _receipts(root, payload) == prior['receipt_files']
+         and read_prepared(root, payload) == prior['prepared_materials']
+         and read_reviews(root, payload) == prior['review_receipts']
+         and not _has_analysis_continuation_admission(root, payload), 'EXPIRED_SENT_CUSTODY_CHANGED')
+    # Preserve the actual failure, old capture hash and original timestamps.
+    # The second receipt is evidence of a failed lookup, not a new observation
+    # of the old answer. Only the worker's rollover fence may consume it.
+    result = _observation_result(prior, archived, generic=True)
+    result['expired_sent_lookup'] = dict(saved, kind='NATIVE_EXPIRED_SENT_LOOKUP_V1',
+        historical_capture_sha256=archived['capture_sha256'],
+        shared_sha256=native_digest({key: current[key] for key in fields}),
+        **{k: current[k] for k in ('operation', 'request_sha256', 'observed_at', 'finished_at',
+            'status', 'stage', 'errors', 'history_restore_attempted', 'history_restored',
+            'room_initial_state', 'operation_completed', 'orders_sent', 'model_calls', 'provider_messages', 'uploads')})
+    if later:
+        result['expired_sent_history'] = dict(latest_ref, historical_capture_sha256=archived['capture_sha256'],
+            owned_end=end, rows=len(latest['rows']), finished_at=latest['finished_at'])
+    need(len(canonical(result)) <= 690000)
+    return result
+
+
 def observe(actor, delegated, value):
     payload = validate(value); _gate(actor)
     screening = value['action']=='SCREENING_RECEIVED_OBSERVE'
@@ -910,6 +1097,7 @@ def observe(actor, delegated, value):
     observed_technical_idle = None
     observed_legacy_idle = None
     technical_result = None
+    failure_observed = False
     with room.lock:
         try:
             raw.operation_deadline = raw.clock() + 25
@@ -1328,6 +1516,13 @@ def observe(actor, delegated, value):
                 capture['continuation_not_sent_error'] = dict(exception_class=type(error).__name__,
                     reason=code if re.fullmatch('[A-Z][A-Z0-9_]{0,119}',code) else None)
         saved = _save(room.store.root, capture)
+        if failure_observed and value['action'] == GENERIC_ACTION:
+            try:
+                retained = _expired_sent_lookup(actor, room, payload, capture, saved, snapshot)
+            except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+                retained = None  # Preserve the original unresolved failure.
+            if retained is not None:
+                return retained
         if observed_technical_idle is not None and not capture['errors']:
             from .native_analysis_technical import terminal_from_idle
             technical_result=_observation_result(capture,saved,generic=True)

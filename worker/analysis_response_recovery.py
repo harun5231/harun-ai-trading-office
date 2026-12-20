@@ -324,7 +324,7 @@ def _approval(proof,payload,context_sha,output,*,require_mini=False,sealed_final
 
 
 def validate_observation(provider,envelope,payload,created,*,now,retained=False,repair=False,
-        require_approval=False,require_mini=False,sealed_final=False):
+        require_approval=False,require_mini=False,sealed_final=False,expired_lookup=False):
     from agent.neurobro_reply import parse_reviewed_analysis, ReplyIncomplete, analysis_input_unreadable
     need(type(envelope) is dict and envelope.get('kind')==KIND and envelope.get('operation_completed') is False
         and envelope.get('operation')==payload['operation'] and envelope.get('request_sha256')==payload['request_sha256'])
@@ -339,8 +339,12 @@ def validate_observation(provider,envelope,payload,created,*,now,retained=False,
         and proof.get('operation_completed') is False
         and all(proof.get(key)==0 for key in ('orders_sent','model_calls','provider_messages','uploads')))
     need(proof.get('status')=='CONNECTED','NEUROBRO_'+str(proof.get('status','UNAVAILABLE')))
-    need(proof.get('stage')=='OBSERVED_WITHOUT_COMPLETION' and proof.get('errors')==[]
-        and finite(proof.get('observed_at')) and finite(proof.get('finished_at'))
+    if expired_lookup:
+        need(retained and repair and 'expired_sent_lookup' in envelope)
+    else:
+        need('expired_sent_lookup' not in envelope and proof.get('stage')=='OBSERVED_WITHOUT_COMPLETION'
+            and proof.get('errors')==[])
+    need(finite(proof.get('observed_at')) and finite(proof.get('finished_at'))
         and created<=proof['observed_at']<=proof['finished_at']<=now
         and (retained or now-proof['finished_at']<=120))
     scope=proof.get('operation_scope',{})
@@ -372,6 +376,7 @@ def validate_observation(provider,envelope,payload,created,*,now,retained=False,
         expected=[item['descriptor']for item in contexts if item['after_owned_pairs']<=sequence]
         need(intent.get('manual_context_receipts',[])==expected)
     charts,context_sha,stale=_material(proof,payload,provider,created)
+    need(not expired_lookup or stale)
     reviewed=copy.deepcopy(proof)
     for item in reviewed['file_tiles']:
         index=item['row']
@@ -1180,6 +1185,13 @@ def resume_uncertain_analysis(coordinator,today,account,*,only_operation=None):
             envelope=json.loads(journal['proof'])
         else:
             envelope=observe(operation)
+            if isinstance(envelope,dict) and 'expired_sent_lookup' in envelope:
+                from .analysis_initial_expiry import expire
+                need(api['state']=='NEEDS_REVIEW' and operation[:10]<today
+                    and envelope.get('operation')==operation and envelope.get('request_sha256')==api['body_hash']
+                    and 'technical_terminal_receipt' not in envelope and 'legacy_unknown_idle_pair' not in envelope)
+                expire(coordinator.neuro,envelope,now=time.time(),permitted=lambda:coordinator.allowed(today))
+                return coordinator.store.report('WAITING',account,wait_reason='ANALYSIS_TECHNICAL_NOEXEC_REPLACEMENT_PENDING')
             terminal=(envelope.get('technical_terminal_receipt') if isinstance(envelope,dict) else None)
             if terminal is not None:
                 from .analysis_technical_settlement import settle_technical_terminal
