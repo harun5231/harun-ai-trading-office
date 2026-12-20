@@ -235,6 +235,17 @@ def _terminal(co, binding, *, historical=False):
             return 'HOLD'
         if candidate['status'] in VALIDATED:
             return 'SETUP_VALIDATED'
+        # A submitted LIMIT can occupy the last slot until its first review.
+        # Its zero-fill cancellation may precede this rank's first advance.
+        if (not historical and candidate['status'] == 'REJECTED' and candidate['failure_code'] is None
+                and candidate['plan'] is not None and api['failure_code'] is None):
+            from agent.native_pending_review import confirmed_cancel_result
+            from .analysis_technical_settlement import _rank
+            cycle = _existing(co, 'robot_cycles', 'id', binding['cycle'])
+            if (cycle and cycle['state'] == 'ACTIVE' and _data(co, cycle).get('queue') == []
+                    and _rank(co.db, cycle, operation, pending=True)[0] == binding
+                    and confirmed_cancel_result(co, candidate)):
+                return 'SETUP_VALIDATED'
     if (candidate and not job and not api and candidate['status'] == 'REJECTED'
             and candidate['failure_code'] == 'INVALID_SCREENING_SYMBOL'):
         return 'NOT_TRADABLE'
