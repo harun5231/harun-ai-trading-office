@@ -292,10 +292,10 @@ def _current_hold_card(reply, symbol):
     except (ValueError, RecursionError):
         return False
     return (isinstance(value, dict) and set(value) in (
-                {'COIN', 'ARAH', 'ENTRY', 'SL'}, {'COIN', 'ARAH', 'ENTRY', 'TP', 'SL'})
+                {'COIN', 'ARAH'}, {'COIN', 'ARAH', 'ENTRY', 'SL'}, {'COIN', 'ARAH', 'ENTRY', 'TP', 'SL'})
             and value['COIN'] == symbol and isinstance(value['ARAH'], str)
-            and value['ARAH'].upper() == 'HOLD' and value['ENTRY'] is None
-            and value['SL'] is None and value.get('TP') is None)
+            and value['ARAH'].upper() == 'HOLD' and value.get('ENTRY') is None
+            and value.get('SL') is None and value.get('TP') is None)
 
 
 def dialogue_schema(phase, reply, *, context=None):

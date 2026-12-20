@@ -240,7 +240,7 @@ def generic_attachment_question(question):
 
 def _analysis_hold_summary(value):
     return (type(value) is dict and set(value) in (
-            {'COIN', 'ARAH', 'ENTRY', 'TP', 'SL'}, {'COIN', 'ARAH', 'ENTRY', 'SL'})
+            {'COIN', 'ARAH'}, {'COIN', 'ARAH', 'ENTRY', 'TP', 'SL'}, {'COIN', 'ARAH', 'ENTRY', 'SL'})
         and type(value['COIN']) is str and re.fullmatch(PAIR, value['COIN'], re.I) is not None
         and type(value['ARAH']) is str and value['ARAH'].upper() == 'HOLD'
         and all(value.get(key) is None for key in ('ENTRY', 'TP', 'SL')))
@@ -693,7 +693,11 @@ def _final_json_analysis(reply, *, readable_hold_caveats=False, entry_sl=False):
     no_target = (entry_sl and value.get('TP') is None or
                  readable_hold_caveats and _analysis_hold_summary(value) and 'TP' not in value)
     keys = ('ENTRY', 'SL') if no_target else ('ENTRY', 'TP', 'SL')
-    if (set(value) != fields | {'TP'} and not (no_target and set(value) == fields)
+    # An explicit, price-free HOLD for a ranked coin carries no trade levels.
+    # Partial price cards and every directional setup still need the full shape.
+    compact_hold = (readable_hold_caveats and set(value) == {'COIN', 'ARAH'}
+                    and _analysis_hold_summary(value))
+    if (not compact_hold and set(value) != fields | {'TP'} and not (no_target and set(value) == fields)
             or type(value['COIN']) is not str or type(value['ARAH']) is not str
             or re.fullmatch(PAIR, value['COIN'], re.I) is None
             or value['ARAH'].upper() not in {'LONG', 'SHORT', 'HOLD'}):
@@ -728,7 +732,7 @@ def _final_json_analysis(reply, *, readable_hold_caveats=False, entry_sl=False):
                 or _conditional_json_intro(scope, ('LONG', 'SHORT', 'HOLD'))):
             raise ReplyIncomplete('NEUROBRO_SETUP_CONDITIONAL')
     if direction == 'HOLD':
-        if any(value[key] is not None for key in keys):
+        if not compact_hold and any(value[key] is not None for key in keys):
             raise ReplyIncomplete('NEUROBRO_DECISION_CONFLICT')
         return 'COIN: ' + value['COIN'] + '\nARAH: HOLD'
     levels = {}

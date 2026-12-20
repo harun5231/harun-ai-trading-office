@@ -300,13 +300,13 @@
         observed <= Date.now() + 5000 && (previous === null || observed >= previous) &&
         typeof action.incident_id === 'string' && /^[a-f0-9]{64}$/.test(action.incident_id) &&
         !(state === 'CONNECTED' && at > observed)) {
-      researchOwnerNotice = { label: labels.CHALLENGE_REQUIRED, checkedAt: action.checked_at, incident: action.incident_id };
+      researchOwnerNotice = { verify: true, label: labels.CHALLENGE_REQUIRED, checkedAt: action.checked_at, incident: action.incident_id };
       return researchOwnerNotice;
     }
     if (at !== null && (previous === null || at >= previous)) {
       if (researchOwnerNotice?.incident && !(state === 'CONNECTED' && at > previous)) return researchOwnerNotice;
       if (Object.hasOwn(labels, state)) {
-        researchOwnerNotice = { label: labels[state], checkedAt: research.checked_at };
+        researchOwnerNotice = { verify: state === 'CHALLENGE_REQUIRED', label: labels[state], checkedAt: research.checked_at };
       } else if (['CONNECTED', 'BUSY'].includes(state)) {
         researchOwnerNotice = null;
       }
@@ -453,9 +453,13 @@
     robotMenu.dataset.robotOn = snapshot ? String(snapshot.robot.robot_on) : '';
     robotMenu.dataset.status = online ? snapshot?.robot.bot_status ?? 'WAITING' : 'OFFLINE';
     const research = researchState(), researchMenu = document.getElementById('neurobroMenu');
-    if (researchMenu) researchMenu.dataset.status = research.status;
+    // Keep the worker's outstanding verification visible even while the browser
+    // hands control to its owner. Only syncOwnerNotice may announce it.
+    const verify = researchOwnerNotice?.verify === true;
+    if (researchMenu) researchMenu.dataset.status = verify ? 'CHALLENGE_REQUIRED' : research.status;
     const researchLabel = document.getElementById('neurobroMenuStatus');
-    if (researchLabel) researchLabel.textContent = research.label;
+    const menuText = verify ? '⚠ Verifikasi manusia diperlukan' : research.label;
+    if (researchLabel && researchLabel.textContent !== menuText) researchLabel.textContent = menuText;
   }
   function notice(text, tone = 'normal') { return element('p', text, 'dashboard-notice '+tone); }
   function section(label) {
@@ -568,7 +572,16 @@
     const main = section('SESI NEUROBRO');
     const status = element('p', access ? (browserAccess ? 'Akses browser siap' : 'Akses login siap') : state.label, 'dashboard-status neurobro-status');
     status.id = 'neurobroStatus'; status.dataset.status = state.status;
-    status.setAttribute('role', researchOwnerNotice?.incident ? 'note' : 'status'); main.append(status);
+    const verify = researchOwnerNotice?.verify === true;
+    status.setAttribute('role', verify ? 'note' : 'status'); main.append(status);
+    if (verify) {
+      const step = state.status === 'LOGIN_IN_PROGRESS' && !access
+        ? 'Kembali ke tab browser VPS yang sudah dibuka.'
+        : access ? 'Tekan '+(browserAccess ? 'BUKA BROWSER NEUROBRO' : 'BUKA BROWSER LOGIN')+'.'
+        : 'Tekan LOGIN NEURO lalu BUKA BROWSER LOGIN.';
+      const warning = notice('Verifikasi manusia diperlukan. '+step+' Selesaikan verifikasi di browser VPS lalu tekan SELESAI LOGIN.', 'warning');
+      warning.id = 'neurobroVerifyHelp'; warning.setAttribute('role', 'note'); main.append(warning);
+    }
     if (online && research?.provider === 'NEUROBRO_WEB' && timestamp(research.checked_at) !== null) {
       main.append(notice('Diperiksa '+date(research.checked_at), state.status === 'UNAVAILABLE' ? 'warning' : 'normal'));
     }
@@ -577,12 +590,10 @@
       main.append(notice('Robot memakai chatbot Neurobro di browser VPS. Sesi login disimpan agar tetap dapat digunakan setelah worker dimulai ulang, sampai sesi berakhir di situs Neurobro.'));
       if (state.status === 'CONNECTED') main.append(notice('Tekan BUKA BROWSER NEUROBRO untuk membuka browser VPS yang sama. Sesi dan percakapan yang ada tetap digunakan.'));
     } else if (access) {
-      main.append(notice(browserAccess ? 'Tekan BUKA BROWSER NEUROBRO untuk membuka browser VPS yang sama. Tautan ini hanya dapat digunakan sekali dan berlaku paling lama 60 detik.' : 'Tekan BUKA BROWSER LOGIN, selesaikan langkah yang diminta di browser VPS, lalu tekan SELESAI LOGIN. Tautan ini hanya dapat digunakan sekali dan berlaku paling lama 60 detik.'));
+      main.append(notice(verify ? 'Tautan ini hanya dapat digunakan sekali dan berlaku paling lama 60 detik.' : browserAccess ? 'Tekan BUKA BROWSER NEUROBRO untuk membuka browser VPS yang sama. Tautan ini hanya dapat digunakan sekali dan berlaku paling lama 60 detik.' : 'Tekan BUKA BROWSER LOGIN, selesaikan langkah yang diminta di browser VPS, lalu tekan SELESAI LOGIN. Tautan ini hanya dapat digunakan sekali dan berlaku paling lama 60 detik.'));
     } else if (state.status === 'LOGIN_IN_PROGRESS') {
       main.append(notice('Akses login masih aktif di VPS. Jika tab login tidak terbuka, tunggu sampai tombol LOGIN NEURO tersedia kembali. Tautan awal berlaku 60 detik; akses browser yang sudah dibuka berlaku 10 menit.'));
-    } else if (state.status === 'CHALLENGE_REQUIRED') {
-      main.append(notice('Tekan LOGIN NEURO lalu BUKA BROWSER LOGIN. Selesaikan verifikasi di browser VPS, lalu tekan SELESAI LOGIN.', 'warning'));
-    } else {
+    } else if (!verify || !online) {
       main.append(notice(!origin || !online ? 'Hubungkan worker privat untuk membaca sesi dan membuka login Neurobro.' :
         state.status === 'LOGIN_REQUIRED' ? 'Buka browser VPS untuk login Neurobro.' : 'Status sesi diperiksa ulang secara otomatis.', 'warning'));
     }
