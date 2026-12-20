@@ -613,7 +613,7 @@ def _analysis_absence(envelope,payload,created,now):
 
 
 def _analysis_posted_timeout(ended,payload,created,observed):
-    from .screening_response_recovery import ENDED_RETURN_KIND,ENDED_RETURN_SOURCES
+    from .screening_response_recovery import ENDED_RETURN_KIND,ENDED_RETURN_SOURCES,TOP50_OPEN_ENDED_RETURN_HOOK
     value=_entry(ended)
     need(ended.get('kind')==ENDED_RETURN_KIND
         and ended.get('name')=='native-return-failure-'+payload['request_sha256']+'.json'
@@ -634,8 +634,15 @@ def _analysis_posted_timeout(ended,payload,created,observed):
         for item in chain))
     outer,inner=chain
     hook='/app/agent/native_browser_hook.py';dom='/app/browser_runtime/dom.py'
-    need([(frame.get('file'),frame.get('function')) for frame in outer['frames']]==[(hook,'_ask'),(dom,'ask')]
+    # The delegated answer deadline can expire just before the DOM polling
+    # deadline. Only this pinned hook and its exact deadline branch qualify.
+    delegated=(ended['hook_source_sha256']==TOP50_OPEN_ENDED_RETURN_HOOK
+        and outer['frames']==[dict(file=hook,function='_ask',line=1227),dict(file=dom,function='ask',line=544)]
+        and inner['frames']==[dict(file=dom,function='ask',line=522),
+            dict(file=hook,function='delegated_answer',line=1091),dict(file=hook,function='unknown',line=340)])
+    native=([(frame.get('file'),frame.get('function')) for frame in outer['frames']]==[(hook,'_ask'),(dom,'ask')]
         and outer['frames'][-1].get('line')==544 and inner['frames']==[dict(file=dom,function='ask',line=537)])
+    need(native or delegated)
     return value['at']
 
 

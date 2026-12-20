@@ -1282,7 +1282,17 @@ def observe(actor, delegated, value):
                     # Leave time for the existing final source and session checks.
                     if screening:
                         raw.operation_deadline -= 2
-                    rows = room.restore(record['anchors'], binding, history_state, **restore_options)
+                    restore_binding = binding
+                    if (generic and not screening and restore_state == 'SENT' and record['anchors'] == []
+                            and record['marker'] == payload['marker']
+                            and record['first_prompt_sha256'] == text_sha(cached['rendered_prompt'].replace('\r\n', '\n').strip())
+                            and analysis_prompt_bound(payload, cached['rendered_prompt'])):
+                        # Before the first Send, the sidebar contains older chats.
+                        # Prioritizing those titles can exhaust every recovery
+                        # window before reaching the new chat. Keep native order,
+                        # including duplicate titles, for this search only.
+                        restore_binding = dict(binding, history_titles=[])
+                    rows = room.restore(record['anchors'], restore_binding, history_state, **restore_options)
                 except BaseException as error:
                     # A history load can expose a challenge or another room.
                     # Retain that actual observation without hiding the refusal.
