@@ -37,6 +37,9 @@ LEGACY_SIGNIN = "[data-tour='sign-in']"
 LEGACY_MARKERS = "[data-tour='user-menu'], [data-tour='sign-in'], [data-tour='chat-area']"
 CURRENT_PROFILE_MARKER = "[data-analytics-id='nav.rail.profile']"
 CURRENT_MARKERS = "[data-analytics-id='nav.rail.profile'], [data-slot='input-group']"
+# Public layout-4f3506ccffbb57ad renders this branch only after auth
+# readiness for a guest. Missing profile alone also occurs while loading.
+CURRENT_GUEST = "[data-analytics-id='sidebar.chats.guest']"
 CURRENT_CHAT_NAV = "button[data-analytics-id='nav.chat']"
 CURRENT_NEW_CHAT = "button[data-analytics-id='nav.chat.new']"
 CURRENT_PREVIEWS = ":scope > [data-slot='attachment-group']"
@@ -138,7 +141,14 @@ def detect(page, visible, observation=None):
             return LEGACY_TOUR, 'CONNECTED'
         reason('LEGACY_CONTRACT_UNVERIFIED')
         return None, 'UNAVAILABLE'
-    if (count('current_profile_markers', page.locator(CURRENT_PROFILE_MARKER).count()) == 1
+    profiles = count('current_profile_markers', page.locator(CURRENT_PROFILE_MARKER).count())
+    if current_seen and profiles == 0 and page.locator(CURRENT_GUEST).count() == 1:
+        # This is a login request only. A challenge needs the separate
+        # visible human-gate check. Never admit this layout for a Send.
+        if len(visible(CURRENT_GUEST)) == 1 and len(visible(RAIL_INPUT_GROUP.composer)) == 1:
+            reason('CURRENT_LOGIN_REQUIRED')
+            return None, 'LOGIN_REQUIRED'
+    if (profiles == 1
             and count('current_account', current_account.count()) == 1
             and count('current_visible_accounts', len(visible(RAIL_INPUT_GROUP.account))) == 1
             and _current_composer_contract(page, current_composer, visible, count)):
