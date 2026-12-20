@@ -22,6 +22,42 @@ class OpenAnalysisTests(unittest.TestCase):
         self.harness.setUp()
         self.case = self.harness.case
 
+    def test_conditional_long_then_explicit_hold_cannot_be_marked_as_setup(self):
+        self.case.bridge.initial = CONDITION
+        self.case.bridge.final = ('Syarat konfirmasi belum terpenuhi. Belum ada entry aktif.\n' + HOLD)
+        self.harness.outputs = [('CLARIFY', 'Bagaimana status penutupan candle 15M yang kamu sebutkan?'),
+                                ('HOLD', '')]
+        result = self.case.ask()
+        self.assertEqual(result['output']['side'], 'HOLD')
+        self.assertEqual((self.case.bridge.clicks, len(self.harness.calls)), (2, 2))
+        self.assertEqual(len(self.case.bridge.uploads), 1)
+        first, last = self.harness.calls
+        def actions(call):
+            return call['text']['format']['schema']['properties']['action']['enum']
+        self.assertIn('COMPLETE', actions(first))
+        self.assertEqual(actions(last), ['CLARIFY', 'HOLD'])
+        self.assertIn(self.case.bridge.final, last['input'][-1]['content'])
+        self.assertEqual(json.loads(last['input'][0]['content'].split('\n', 1)[1])[1]['text'], CONDITION)
+        self.assertIn('HOLD', last['instructions'])
+        self.case.refresh.assert_called_once()  # Fresh data for the one clarification.
+        request = self.case.reasoner.request.call_args.args[0]
+        self.assertEqual(self.harness.engine.process(request)['decision']['action'], 'HOLD')
+        self.assertEqual(len(self.harness.calls), 2)
+
+    def test_hold_restriction_selects_only_the_last_current_coin_card(self):
+        from agent.llm import dialogue_schema
+        def actions(text):
+            schema = dialogue_schema('ANALYSIS', text, context={'symbol':'BTCUSDT'})
+            return schema['properties']['action']['enum']
+        for hold in (HOLD, 'Penjelasan\n```json\n'+HOLD+'\n```',
+                     HOLD.replace('"SL"', '"TP":null,"SL"'), SETUP+'\nKeputusan terakhir\n'+HOLD):
+            self.assertEqual(actions(hold), ['CLARIFY', 'HOLD'])
+        for other in (HOLD+'\n'+SETUP, HOLD+' masih hipotesis', HOLD.replace('BTC', 'ETH'),
+                      HOLD.replace('null', '9', 1), HOLD.replace('"SL"', '"SL":7,"SL"'),
+                      HOLD.replace('"SL":null', '"TP":null'), 'HOLD tadi, kini LONG.', SETUP):
+            self.assertIn('COMPLETE', actions(other))
+        self.assertIn('COMPLETE',dialogue_schema('ANALYSIS',HOLD)['properties']['action']['enum'])
+
     def test_choice_or_invented_condition_never_reaches_the_chart_message(self):
         self.case.bridge.initial = CONDITION
         self.case.bridge.final = 'Konfirmasi penutupan candle sudah terpenuhi.\n' + SETUP

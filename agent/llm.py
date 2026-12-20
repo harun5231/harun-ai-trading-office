@@ -261,6 +261,43 @@ def _after_analysis_question(history):
                     for i, turn in enumerate(turns)))
 
 
+def _current_hold_card(reply, symbol):
+    """Exclude a setup action only for the latest same-coin, null-price card.
+
+    The isolated model image has no browser parser. This is a restriction on
+    its response vocabulary only. Full prose review, CLARIFY, and the native
+    author, material and decision checks remain mandatory.
+    """
+    if not isinstance(symbol, str) or not re.fullmatch(r'[A-Z0-9]{1,20}USDT', symbol):
+        return False
+    # Only the flat, terminal public schema, optionally in a JSON fence.
+    text = reply.rstrip()
+    if text.endswith('```'):
+        before, fence, body = text[:-3].rpartition('```')
+        if not fence or before.count('```') % 2:
+            return False
+        text = re.sub(r'^json\s*', '', body.strip(), flags=re.I)
+    elif text.count('```') % 2:
+        return False
+    start = text.rfind('{')
+    if start < 0 or not text.endswith('}'):
+        return False
+    def unique(pairs):
+        fields = {k.upper(): v for k, v in pairs}
+        if len(fields) != len(pairs):
+            raise ValueError
+        return fields
+    try:
+        value = json.loads(text[start:], object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(value, dict) and set(value) in (
+                {'COIN', 'ARAH', 'ENTRY', 'SL'}, {'COIN', 'ARAH', 'ENTRY', 'TP', 'SL'})
+            and value['COIN'] == symbol and isinstance(value['ARAH'], str)
+            and value['ARAH'].upper() == 'HOLD' and value['ENTRY'] is None
+            and value['SL'] is None and value.get('TP') is None)
+
+
 def dialogue_schema(phase, reply, *, context=None):
     """Constrain format to this phase and explicitly attributed current symbols.
 
@@ -313,6 +350,9 @@ def dialogue_schema(phase, reply, *, context=None):
     # condition on a directional setup cannot supply an absent HOLD.
     if phase == "ANALYSIS" and context is not None and not re.search(r"\bHOLD\b", reply, re.I):
         actions = ["CLARIFY", "COMPLETE"]
+    elif phase == "ANALYSIS" and isinstance(context, dict) and _current_hold_card(reply, context.get("symbol")):
+        # COMPLETE denotes an executable direction, never the end of a discussion.
+        actions = ["CLARIFY", "HOLD"]
     # OpenAI Structured Outputs permits at most 1,000 enum values per schema.
     # Refuse an unrepresentable format without truncating attributed candidates.
     if len(symbols) + len(actions) > 1000:
@@ -1038,6 +1078,12 @@ class OpenAIDialogue:
                 'dalam jawaban Neurobro. Pertahankan istilah yang dipakai Neurobro. Jangan membuka '
                 'ulang setup yang jelas, meminta jawaban ya/tidak, menyodorkan pilihan jawaban, '
                 'menggiring ke HOLD maupun entry, meminta target atau mengutip angka harga.\n')
+            if 'COMPLETE' not in schema['properties']['action']['enum']:
+                instructions += (
+                    'Ringkasan terakhir untuk koin ini menyatakan HOLD tanpa harga. Baca seluruh jawaban. '
+                    'Jika keputusan itu jelas, gunakan HOLD dengan question kosong meski sebelumnya ada '
+                    'setup bersyarat. Jika data belum terbaca atau ada pertentangan nyata, gunakan CLARIFY. '
+                    'Selesainya diskusi tidak berarti ada setup aktif.\n')
             if _after_analysis_question(history):
                 instructions += (
                     'Kamu sudah bertanya pada analisis ini. Cocokkan jawaban dengan pertanyaan tadi. '
